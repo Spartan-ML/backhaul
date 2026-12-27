@@ -240,7 +240,7 @@ func (c *WsTransport) channelHandler() {
 				case msgChan <- msg:
 				case <-c.ctx.Done():
 					return
-				}[0]
+				}
 			}
 		}
 	})
@@ -298,8 +298,7 @@ func (c *WsTransport) tunnelDialer() {
 		c.logger.Errorf("tunnel server dialer: %v", err)
 		return
 	}
-	stopClose := stopClose := context.AfterFunc(c.ctx, func() { _ = tunnelConn.Close() })
-	defer stopClose()
+	stopClose := context.AfterFunc(c.ctx, func() { _ = tunnelConn.Close() })
 	defer stopClose()
 
 	// Increment active connections counter

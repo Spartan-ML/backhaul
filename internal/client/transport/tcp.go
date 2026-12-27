@@ -354,8 +354,7 @@ func (c *TcpTransport) tunnelDialer() {
 		c.logger.Errorf("secure tunnel handshake failed: %v", err)
 		return
 	}
-	stopClose := stopClose := context.AfterFunc(c.ctx, func() { _ = tcpConn.Close() })
-	defer stopClose()
+	stopClose := context.AfterFunc(c.ctx, func() { _ = tcpConn.Close() })
 	defer stopClose()
 
 	// Increment active connections counter

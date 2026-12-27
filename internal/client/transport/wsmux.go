@@ -152,8 +152,7 @@ func (c *WsMuxTransport) channelDialer() {
 				continue
 			}
 			c.controlChannel = tunnelWSConn
-				stopClose := stopClose := context.AfterFunc(c.ctx, func() { _ = tunnelWSConn.Close() })
-	defer stopClose()
+				stopClose := context.AfterFunc(c.ctx, func() { _ = tunnelWSConn.Close() })
 	defer stopClose()
 			c.logger.Info("control channel established successfully")
 
@@ -255,7 +254,7 @@ func (c *WsMuxTransport) channelHandler() {
 				case msgChan <- msg:
 				case <-c.ctx.Done():
 					return
-				}[0]
+				}
 			}
 		}
 	})

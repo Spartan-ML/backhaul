@@ -353,8 +353,7 @@ func (c *UdpTransport) tunnelDialer() {
 		return
 	}
 	defer tunConn.Close()
-	stopClose := stopClose := context.AfterFunc(c.ctx, func() { _ = tunConn.Close() })
-	defer stopClose()
+	stopClose := context.AfterFunc(c.ctx, func() { _ = tunConn.Close() })
 	defer stopClose()
 	if _, err := tunConn.Write([]byte(c.config.Token)); err != nil {
 		c.logger.Errorf("DTLS application authentication message failed: %v", err)
