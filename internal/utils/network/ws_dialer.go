@@ -46,7 +46,6 @@ func WebSocketDialer(
 		}
 		dialAddress = net.JoinHostPort(edgeIP, port)
 	}
-	
 
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+token)

@@ -10,10 +10,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/musix/backhaul/internal/utils"
 	"github.com/musix/backhaul/internal/security"
-	"github.com/pion/dtls/v3"
+	"github.com/musix/backhaul/internal/utils"
 	"github.com/musix/backhaul/internal/web"
+	"github.com/pion/dtls/v3"
 	"github.com/sirupsen/logrus"
 )
 
@@ -333,12 +333,12 @@ func (s *UdpTransport) acceptTunnelConn(listener net.Listener) {
 		key := conn.RemoteAddr().String()
 		tunnelConn := &TunnelUDPConn{
 			timeCreated: time.Now().UnixNano(),
-			payload: make(chan []byte, maxDTLSPayloadQueue),
-			conn: conn,
-			key: key,
-			ping: make(chan struct{}),
-			done: make(chan struct{}),
-			mu: &sync.Mutex{},
+			payload:     make(chan []byte, maxDTLSPayloadQueue),
+			conn:        conn,
+			key:         key,
+			ping:        make(chan struct{}),
+			done:        make(chan struct{}),
+			mu:          &sync.Mutex{},
 		}
 
 		s.activeMu.Lock()
@@ -643,8 +643,16 @@ func (s *UdpTransport) handleLoop(udpChan chan *LocalUDPConn, activeConnections 
 				case <-s.ctx.Done():
 					return
 				case tunnelConn := <-s.tunnelChannel:
-					select { case <-tunnelConn.done: continue; default: }
-					select { case <-tunnelConn.ping: default: close(tunnelConn.ping) }
+					select {
+					case <-tunnelConn.done:
+						continue
+					default:
+					}
+					select {
+					case <-tunnelConn.ping:
+					default:
+						close(tunnelConn.ping)
+					}
 					tunnelConn.mu.Lock()
 					_, err := tunnelConn.conn.Write([]byte(localConn.remoteAddr))
 					tunnelConn.mu.Unlock()
@@ -686,10 +694,14 @@ func (s *UdpTransport) udpLocalCopy(from *LocalUDPConn, to *TunnelUDPConn) {
 	defer timer.Stop()
 	for {
 		select {
-		case <-s.ctx.Done(): return
-		case <-to.done: return
+		case <-s.ctx.Done():
+			return
+		case <-to.done:
+			return
 		case data, ok := <-from.payload:
-			if !ok { return }
+			if !ok {
+				return
+			}
 			if _, err := to.conn.Write(data); err != nil {
 				s.logger.Debugf("DTLS write to tunnel %s failed: %v", to.key, err)
 				return
@@ -697,9 +709,15 @@ func (s *UdpTransport) udpLocalCopy(from *LocalUDPConn, to *TunnelUDPConn) {
 			if s.config.Sniffer {
 				s.usageMonitor.AddOrUpdatePort(from.listener.LocalAddr().(*net.UDPAddr).Port, uint64(len(data)))
 			}
-			if !timer.Stop() { select { case <-timer.C: default: } }
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
 			timer.Reset(60 * time.Second)
-		case <-timer.C: return
+		case <-timer.C:
+			return
 		}
 	}
 }
@@ -709,10 +727,14 @@ func (s *UdpTransport) udpTunnelCopy(from *TunnelUDPConn, to *LocalUDPConn) {
 	defer timer.Stop()
 	for {
 		select {
-		case <-s.ctx.Done(): return
-		case <-from.done: return
+		case <-s.ctx.Done():
+			return
+		case <-from.done:
+			return
 		case data := <-from.payload:
-			if len(data) == 0 { continue }
+			if len(data) == 0 {
+				continue
+			}
 			n, err := to.listener.WriteToUDP(data, to.addr)
 			if err != nil {
 				s.logger.Debugf("failed to forward DTLS payload to local UDP peer %s: %v", to.addr, err)
@@ -721,9 +743,15 @@ func (s *UdpTransport) udpTunnelCopy(from *TunnelUDPConn, to *LocalUDPConn) {
 			if s.config.Sniffer {
 				s.usageMonitor.AddOrUpdatePort(to.listener.LocalAddr().(*net.UDPAddr).Port, uint64(n))
 			}
-			if !timer.Stop() { select { case <-timer.C: default: } }
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
 			timer.Reset(60 * time.Second)
-		case <-timer.C: return
+		case <-timer.C:
+			return
 		}
 	}
 }
@@ -732,14 +760,20 @@ func (s *UdpTransport) keepAlive(conn *TunnelUDPConn) {
 	defer ticker.Stop()
 	for {
 		select {
-		case <-s.ctx.Done(): return
-		case <-conn.done: return
-		case <-conn.ping: return
+		case <-s.ctx.Done():
+			return
+		case <-conn.done:
+			return
+		case <-conn.ping:
+			return
 		case <-ticker.C:
 			conn.mu.Lock()
 			_, err := conn.conn.Write([]byte{utils.SG_Ping})
 			conn.mu.Unlock()
-			if err != nil { conn.Close(); return }
+			if err != nil {
+				conn.Close()
+				return
+			}
 		}
 	}
 }

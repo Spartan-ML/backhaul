@@ -8,20 +8,20 @@ import (
 	"time"
 
 	"github.com/musix/backhaul/config"
+	"github.com/musix/backhaul/internal/security"
 	"github.com/musix/backhaul/internal/server/transport"
 	"github.com/musix/backhaul/internal/utils"
-	"github.com/musix/backhaul/internal/security"
 	"github.com/pion/dtls/v3"
 
 	"github.com/sirupsen/logrus"
 )
 
 type Server struct {
-	config *config.ServerConfig
-	ctx    context.Context
-	cancel context.CancelFunc
-	logger *logrus.Logger
-	tlsConfig *tls.Config
+	config      *config.ServerConfig
+	ctx         context.Context
+	cancel      context.CancelFunc
+	logger      *logrus.Logger
+	tlsConfig   *tls.Config
 	dtlsOptions []dtls.ServerOption
 }
 
@@ -36,11 +36,11 @@ func NewServer(cfg *config.ServerConfig, parentCtx context.Context) (*Server, er
 	}
 	ctx, cancel := context.WithCancel(parentCtx)
 	return &Server{
-		config: cfg,
-		ctx: ctx,
-		cancel: cancel,
-		logger: utils.NewLogger(cfg.LogLevel),
-		tlsConfig: tlsConfig,
+		config:      cfg,
+		ctx:         ctx,
+		cancel:      cancel,
+		logger:      utils.NewLogger(cfg.LogLevel),
+		tlsConfig:   tlsConfig,
 		dtlsOptions: dtlsOptions,
 	}, nil
 }

@@ -237,8 +237,8 @@ func (s *WsMuxTransport) tunnelListener() {
 
 	// Create an HTTP server
 	server := &http.Server{
-		Addr:        addr,
-		IdleTimeout: -1,
+		Addr:              addr,
+		IdleTimeout:       -1,
 		ReadHeaderTimeout: 15 * time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			s.logger.Tracef("received http request from %s", r.RemoteAddr)
@@ -322,7 +322,6 @@ func (s *WsMuxTransport) tunnelListener() {
 			s.cancel()
 		}
 	}()
-
 
 	<-s.ctx.Done()
 

@@ -9,11 +9,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/musix/backhaul/internal/utils"
 	"github.com/musix/backhaul/internal/security"
-	"github.com/pion/dtls/v3"
+	"github.com/musix/backhaul/internal/utils"
 	"github.com/musix/backhaul/internal/utils/network"
 	"github.com/musix/backhaul/internal/web"
+	"github.com/pion/dtls/v3"
 	"github.com/sirupsen/logrus"
 )
 
@@ -348,7 +348,9 @@ func (c *UdpTransport) tunnelDialer() {
 		c.logger.Errorf("DTLS application authentication message failed: %v", err)
 		return
 	}
-	if c.ctx.Err() != nil { return }
+	if c.ctx.Err() != nil {
+		return
+	}
 	c.handleTunnelConn(tunConn)
 }
 
@@ -363,10 +365,14 @@ func (c *UdpTransport) handleTunnelConn(tunConn net.Conn) {
 		}
 		n, err := tunConn.Read(buffer)
 		if err != nil {
-			if c.ctx.Err() == nil { c.logger.Debugf("DTLS tunnel closed: %v", err) }
+			if c.ctx.Err() == nil {
+				c.logger.Debugf("DTLS tunnel closed: %v", err)
+			}
 			return
 		}
-		if n == 1 && buffer[0] == utils.SG_Ping { continue }
+		if n == 1 && buffer[0] == utils.SG_Ping {
+			continue
+		}
 		port, remoteAddr, err := network.ResolveRemoteAddr(string(buffer[:n]))
 		if err != nil {
 			c.logger.Errorf("invalid forwarding target received over DTLS: %v", err)
@@ -408,11 +414,15 @@ func (c *UdpTransport) udpCopy(srcConn, dstConn net.Conn, port int) {
 		}
 		n, err := srcConn.Read(buf)
 		if err != nil {
-			if netErr, ok := err.(net.Error); ok && netErr.Timeout() { return }
+			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+				return
+			}
 			c.logger.Debugf("UDP/DTLS read failed: %v", err)
 			return
 		}
-		if n == 0 { continue }
+		if n == 0 {
+			continue
+		}
 		written, err := dstConn.Write(buf[:n])
 		if err != nil {
 			c.logger.Debugf("UDP/DTLS write failed: %v", err)
@@ -422,6 +432,8 @@ func (c *UdpTransport) udpCopy(srcConn, dstConn net.Conn, port int) {
 			c.logger.Warnf("short UDP/DTLS write: wrote %d of %d bytes", written, n)
 			return
 		}
-		if c.config.Sniffer { c.usageMonitor.AddOrUpdatePort(port, uint64(written)) }
+		if c.config.Sniffer {
+			c.usageMonitor.AddOrUpdatePort(port, uint64(written))
+		}
 	}
 }

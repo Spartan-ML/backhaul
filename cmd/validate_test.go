@@ -1,9 +1,9 @@
 package cmd
 
 import (
-	"testing"
 	"path/filepath"
 	"strings"
+	"testing"
 
 	"github.com/BurntSushi/toml"
 
@@ -12,23 +12,23 @@ import (
 
 func validServerConfig() *config.Config {
 	return &config.Config{Server: config.ServerConfig{
-		BindAddr: ":3080",
-		Transport: config.TCP,
-		Token: "a-strong-application-secret-with-more-than-32-bytes",
-		TLSCertFile: "/etc/backhaul/server.crt",
-		TLSKeyFile: "/etc/backhaul/server.key",
+		BindAddr:        ":3080",
+		Transport:       config.TCP,
+		Token:           "a-strong-application-secret-with-more-than-32-bytes",
+		TLSCertFile:     "/etc/backhaul/server.crt",
+		TLSKeyFile:      "/etc/backhaul/server.key",
 		TLSClientCAFile: "/etc/backhaul/ca.crt",
 	}}
 }
 
 func validClientConfig() *config.Config {
 	return &config.Config{Client: config.ClientConfig{
-		RemoteAddr: "tunnel.example.test:3080",
-		Transport: config.TCP,
-		Token: "a-strong-application-secret-with-more-than-32-bytes",
+		RemoteAddr:  "tunnel.example.test:3080",
+		Transport:   config.TCP,
+		Token:       "a-strong-application-secret-with-more-than-32-bytes",
 		TLSCertFile: "/etc/backhaul/client.crt",
-		TLSKeyFile: "/etc/backhaul/client.key",
-		TLSCAFile: "/etc/backhaul/ca.crt",
+		TLSKeyFile:  "/etc/backhaul/client.key",
+		TLSCAFile:   "/etc/backhaul/ca.crt",
 	}}
 }
 

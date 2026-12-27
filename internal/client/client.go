@@ -5,8 +5,8 @@ import (
 	"crypto/tls"
 	"time"
 
-	"github.com/musix/backhaul/internal/utils"
 	"github.com/musix/backhaul/internal/security"
+	"github.com/musix/backhaul/internal/utils"
 	"github.com/pion/dtls/v3"
 
 	"github.com/musix/backhaul/config"
@@ -21,11 +21,11 @@ import (
 
 // Client encapsulates the client configuration and state
 type Client struct {
-	config *config.ClientConfig
-	ctx    context.Context
-	cancel context.CancelFunc
-	logger *logrus.Logger
-	tlsConfig *tls.Config
+	config      *config.ClientConfig
+	ctx         context.Context
+	cancel      context.CancelFunc
+	logger      *logrus.Logger
+	tlsConfig   *tls.Config
 	dtlsOptions []dtls.ClientOption
 }
 
@@ -40,11 +40,11 @@ func NewClient(cfg *config.ClientConfig, parentCtx context.Context) (*Client, er
 	}
 	ctx, cancel := context.WithCancel(parentCtx)
 	return &Client{
-		config: cfg,
-		ctx: ctx,
-		cancel: cancel,
-		logger: utils.NewLogger(cfg.LogLevel),
-		tlsConfig: tlsConfig,
+		config:      cfg,
+		ctx:         ctx,
+		cancel:      cancel,
+		logger:      utils.NewLogger(cfg.LogLevel),
+		tlsConfig:   tlsConfig,
 		dtlsOptions: dtlsOptions,
 	}, nil
 }

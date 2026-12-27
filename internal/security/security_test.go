@@ -20,7 +20,7 @@ import (
 )
 
 type testPKI struct {
-	dir string
+	dir        string
 	serverName string
 }
 
@@ -34,13 +34,13 @@ func newTestPKI(t *testing.T) testPKI {
 		t.Fatal(err)
 	}
 	caTemplate := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject: pkix.Name{CommonName: "Backhaul Test CA"},
-		NotBefore: now.Add(-time.Minute),
-		NotAfter: now.Add(24 * time.Hour),
-		IsCA: true,
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "Backhaul Test CA"},
+		NotBefore:             now.Add(-time.Minute),
+		NotAfter:              now.Add(24 * time.Hour),
+		IsCA:                  true,
 		BasicConstraintsValid: true,
-		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
 	}
 	caDER, err := x509.CreateCertificate(rand.Reader, caTemplate, caTemplate, &caKey.PublicKey, caKey)
 	if err != nil {
@@ -56,11 +56,11 @@ func newTestPKI(t *testing.T) testPKI {
 		}
 		template := &x509.Certificate{
 			SerialNumber: big.NewInt(serial),
-			Subject: pkix.Name{CommonName: name},
-			NotBefore: now.Add(-time.Minute),
-			NotAfter: now.Add(24 * time.Hour),
-			KeyUsage: x509.KeyUsageDigitalSignature,
-			ExtKeyUsage: []x509.ExtKeyUsage{extUsage},
+			Subject:      pkix.Name{CommonName: name},
+			NotBefore:    now.Add(-time.Minute),
+			NotAfter:     now.Add(24 * time.Hour),
+			KeyUsage:     x509.KeyUsageDigitalSignature,
+			ExtKeyUsage:  []x509.ExtKeyUsage{extUsage},
 		}
 		if dnsName != "" {
 			template.DNSNames = []string{dnsName}
