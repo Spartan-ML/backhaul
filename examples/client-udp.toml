@@ -1,0 +1,15 @@
+[client]
+remote_addr = "tunnel.example.net:3080"
+transport = "udp"
+token_env = "BACKHAUL_TOKEN"
+tls_cert = "/etc/backhaul/client.crt"
+tls_key = "/etc/backhaul/client.key"
+tls_ca = "/etc/backhaul/ca.crt"
+tls_server_name = "tunnel.example.net"
+connection_pool = 8
+retry_interval = 3
+keepalive_period = 75
+dial_timeout = 10
+log_level = "info"
+skip_optz = true
+web_port = 0

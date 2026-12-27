@@ -23,49 +23,48 @@ func Run(configPath string, ctx context.Context) {
 		logger.Fatalf("failed to load configuration: %v", err)
 	}
 
-	// Apply default values to the configuration
+	// Apply defaults and validate credentials before opening any listener.
 	applyDefaults(cfg)
-
-	configType := ""
-	if cfg.Server.BindAddr != "" {
-		configType = "server"
-	} else if cfg.Client.RemoteAddr != "" {
-		configType = "client"
-	} else {
-		logger.Fatalf("neither server nor client configuration is properly set.")
+	if err := validateConfig(cfg); err != nil {
+		logger.Errorf("invalid configuration: %v", err)
+		return
 	}
 
-	// Determine whether to run as a server or client
-	switch configType {
-	case "server":
+	// Determine whether to run as a server or client.
+	if cfg.Server.BindAddr != "" {
 		// Apply temporary TCP optimizations at startup
 		if !cfg.Server.SkipOptz {
 			ApplyTCPTuning()
 		}
 
-		srv := server.NewServer(&cfg.Server, ctx) // server
+		srv, err := server.NewServer(&cfg.Server, ctx)
+		if err != nil {
+			logger.Errorf("failed to initialize secure server: %v", err)
+			return
+		}
 		go srv.Start()
 
 		// Wait for shutdown signal
 		<-ctx.Done()
 		srv.Stop()
 		logger.Println("shutting down server...")
-	case "client":
+	} else {
 		// Apply temporary TCP optimizations at startup
 		if !cfg.Client.SkipOptz {
 			ApplyTCPTuning()
 		}
 
-		clnt := client.NewClient(&cfg.Client, ctx) // client
+		clnt, err := client.NewClient(&cfg.Client, ctx)
+		if err != nil {
+			logger.Errorf("failed to initialize secure client: %v", err)
+			return
+		}
 		go clnt.Start()
 
 		// Wait for shutdown signal
 		<-ctx.Done()
 		clnt.Stop()
 		logger.Println("shutting down client...")
-
-	default:
-		logger.Fatalf("neither server nor client configuration is properly set.")
 
 	}
 }

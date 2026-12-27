@@ -1,0 +1,79 @@
+name: Milestone 2 format and verification
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+concurrency:
+  group: milestone-2-format-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  format-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache-dependency-path: go.sum
+
+      - name: Format Go sources and tidy dependencies
+        run: |
+          gofmt -w $(git ls-files '*.go')
+          go mod tidy
+
+      - name: Validate generated PKI identities
+        shell: bash
+        run: |
+          bash -n scripts/generate-pki.sh
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          bash scripts/generate-pki.sh "$tmp_dir/pki" tunnel.example.test
+          openssl verify -CAfile "$tmp_dir/pki/ca.crt" -verify_hostname tunnel.example.test -purpose sslserver "$tmp_dir/pki/server.crt"
+          openssl verify -CAfile "$tmp_dir/pki/ca.crt" -purpose sslclient "$tmp_dir/pki/client.crt"
+          test "$(stat -c '%a' "$tmp_dir/pki/server.key")" = "600"
+          test "$(stat -c '%a' "$tmp_dir/pki/client.key")" = "600"
+
+      - name: Verify module dependencies
+        run: go mod verify
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test with race detector
+        run: go test -race ./...
+
+      - name: Build packages
+        run: go build ./...
+
+      - name: Cross-compile release targets
+        shell: bash
+        run: |
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            export GOOS="${target%/*}"
+            export GOARCH="${target#*/}"
+            CGO_ENABLED=0 go build -trimpath ./...
+          done
+
+      - name: Commit formatting and module tidy
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add $(git ls-files '*.go') go.mod go.sum
+          if ! git diff --cached --quiet; then
+            git commit -m "Format and tidy milestone 2 security changes"
+            git push origin HEAD:main
+          else
+            echo "Formatting and module metadata are already clean."
+          fi

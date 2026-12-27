@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net"
 	"sync"
@@ -9,6 +10,8 @@ import (
 	"time"
 
 	"github.com/musix/backhaul/internal/utils"
+	"github.com/musix/backhaul/internal/security"
+	"github.com/pion/dtls/v3"
 	"github.com/musix/backhaul/internal/utils/network"
 	"github.com/musix/backhaul/internal/web"
 	"github.com/sirupsen/logrus"
@@ -29,6 +32,8 @@ type UdpTransport struct {
 }
 type UdpConfig struct {
 	RemoteAddr     string
+	TLSConfig      *tls.Config
+	DTLSOptions    []dtls.ClientOption
 	Token          string
 	SnifferLog     string
 	TunnelStatus   string
@@ -52,7 +57,7 @@ func NewUDPClient(parentCtx context.Context, config *UdpConfig, logger *logrus.L
 		cancel:          cancel,
 		logger:          logger,
 		controlChannel:  nil, // will be set when a control connection is established
-		usageMonitor:    web.NewDataStore(fmt.Sprintf(":%v", config.WebPort), ctx, config.SnifferLog, config.Sniffer, &config.TunnelStatus, logger),
+		usageMonitor:    web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", config.WebPort), ctx, config.SnifferLog, config.Sniffer, &config.TunnelStatus, logger),
 		poolConnections: 0,
 		loadConnections: 0,
 		controlFlow:     make(chan struct{}, 100),
@@ -101,7 +106,7 @@ func (c *UdpTransport) Restart() {
 
 	// Re-initialize variables
 	c.controlChannel = nil
-	c.usageMonitor = web.NewDataStore(fmt.Sprintf(":%v", c.config.WebPort), ctx, c.config.SnifferLog, c.config.Sniffer, &c.config.TunnelStatus, c.logger)
+	c.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", c.config.WebPort), ctx, c.config.SnifferLog, c.config.Sniffer, &c.config.TunnelStatus, c.logger)
 	c.config.TunnelStatus = ""
 	c.poolConnections = 0
 	c.loadConnections = 0
@@ -122,9 +127,15 @@ func (c *UdpTransport) channelDialer() {
 		case <-c.ctx.Done():
 			return
 		default:
-			tunnelTCPConn, err := network.TcpDialer(c.ctx, c.config.RemoteAddr, "", c.config.DialTimeOut, 30, true, 3, 0, 0, 0)
+			rawConn, err := network.TcpDialer(c.ctx, c.config.RemoteAddr, "", c.config.DialTimeOut, 30, true, 3, 0, 0, 0)
 			if err != nil {
 				c.logger.Errorf("channel dialer: %v", err)
+				time.Sleep(c.config.RetryInterval)
+				continue
+			}
+			tunnelTCPConn, err := security.ClientTLSConn(c.ctx, rawConn, c.config.TLSConfig)
+			if err != nil {
+				c.logger.Errorf("secure UDP control channel handshake failed: %v", err)
 				time.Sleep(c.config.RetryInterval)
 				continue
 			}
@@ -159,7 +170,7 @@ func (c *UdpTransport) channelDialer() {
 			// Resetting the deadline (removes any existing deadline)
 			tunnelTCPConn.SetReadDeadline(time.Time{})
 
-			if message == c.config.Token {
+			if security.TokenMatches(c.config.Token, message) {
 				c.controlChannel = tunnelTCPConn
 				c.logger.Info("control channel established successfully")
 
@@ -171,7 +182,7 @@ func (c *UdpTransport) channelDialer() {
 				return
 
 			} else {
-				c.logger.Errorf("invalid token received. Expected: %s, Received: %s. Retrying...", c.config.Token, message)
+				c.logger.Error("invalid authentication token received; reconnecting")
 				tunnelTCPConn.Close() // Close connection if the token is invalid
 				time.Sleep(c.config.RetryInterval)
 				continue
@@ -314,151 +325,103 @@ func (c *UdpTransport) channelHandler() {
 }
 
 func (c *UdpTransport) tunnelDialer() {
-	c.logger.Debugf("initiating new connection to tunnel server at %s", c.config.RemoteAddr)
-
+	c.logger.Debugf("initiating new DTLS tunnel connection to %s", c.config.RemoteAddr)
 	remoteAddr, err := net.ResolveUDPAddr("udp", c.config.RemoteAddr)
 	if err != nil {
-		c.logger.Error("failed to resolve tunnel address:", err)
+		c.logger.Errorf("failed to resolve DTLS tunnel address: %v", err)
 		return
 	}
-
-	tunConn, err := net.DialUDP("udp", nil, remoteAddr)
+	tunConn, err := dtls.DialWithOptions("udp", remoteAddr, c.config.DTLSOptions...)
 	if err != nil {
-		c.logger.Error("failed to connect to server:", err)
+		c.logger.Errorf("DTLS dial failed: %v", err)
 		return
 	}
-
+	handshakeCtx, cancel := context.WithTimeout(c.ctx, c.config.DialTimeOut)
+	defer cancel()
+	if err := tunConn.HandshakeContext(handshakeCtx); err != nil {
+		c.logger.Errorf("DTLS handshake failed: %v", err)
+		_ = tunConn.Close()
+		return
+	}
 	defer tunConn.Close()
-
-	done := make(chan struct{})
-
-	// Start handleTunnelConn in a goroutine
-	go func() {
-		c.handleTunnelConn(tunConn)
-		close(done) // Signal that handleTunnelConn is done
-	}()
-
-	// Wait for either handleTunnelConn to finish or the context to be done
-	select {
-	case <-done:
-	case <-c.ctx.Done():
-	}
-}
-
-func (c *UdpTransport) handleTunnelConn(tunConn *net.UDPConn) {
-	// Send token message to the server
-	_, err := tunConn.Write([]byte(c.config.Token))
-	if err != nil {
-		c.logger.Error("faliled to send token:", err)
+	if _, err := tunConn.Write([]byte(c.config.Token)); err != nil {
+		c.logger.Errorf("DTLS application authentication message failed: %v", err)
 		return
 	}
-
-	// Increment active connections counter
-	atomic.AddInt32(&c.poolConnections, 1)
-
-	// Prepare a buffer to receive the server's response
-	buffer := make([]byte, 47) // maximum buffer requried for store in IPv6:Port format
-
-	for {
-		n, _, err := tunConn.ReadFromUDP(buffer)
-		if err != nil {
-			c.logger.Error("failed to receive response from server:", err)
-
-			atomic.AddInt32(&c.poolConnections, -1)
-
-			return
-		}
-
-		// Compare the received bytes with the expected SG_Ping message
-		if n == 1 && buffer[0] == utils.SG_Ping {
-			c.logger.Tracef("ping signal recieved for %s", tunConn.LocalAddr().String())
-			continue
-		}
-
-		port, remoteAddr, err := network.ResolveRemoteAddr(string(buffer[:n]))
-
-		// Decrement active connections after successful or failed connection
-		atomic.AddInt32(&c.poolConnections, -1)
-
-		if err != nil {
-			c.logger.Error("failed to find remote address:", err)
-			return
-		}
-
-		c.localDialer(remoteAddr, port, tunConn)
-
-		break
-	}
-
+	if c.ctx.Err() != nil { return }
+	c.handleTunnelConn(tunConn)
 }
 
-func (c *UdpTransport) localDialer(remoteAddr string, port int, tunConn *net.UDPConn) {
+func (c *UdpTransport) handleTunnelConn(tunConn net.Conn) {
+	atomic.AddInt32(&c.poolConnections, 1)
+	defer atomic.AddInt32(&c.poolConnections, -1)
+	buffer := make([]byte, 16*1024)
+	for {
+		if err := tunConn.SetReadDeadline(time.Now().Add(90 * time.Second)); err != nil {
+			c.logger.Debugf("failed to set DTLS read deadline: %v", err)
+			return
+		}
+		n, err := tunConn.Read(buffer)
+		if err != nil {
+			if c.ctx.Err() == nil { c.logger.Debugf("DTLS tunnel closed: %v", err) }
+			return
+		}
+		if n == 1 && buffer[0] == utils.SG_Ping { continue }
+		port, remoteAddr, err := network.ResolveRemoteAddr(string(buffer[:n]))
+		if err != nil {
+			c.logger.Errorf("invalid forwarding target received over DTLS: %v", err)
+			return
+		}
+		c.localDialer(remoteAddr, port, tunConn)
+		return
+	}
+}
+
+func (c *UdpTransport) localDialer(remoteAddr string, port int, tunConn net.Conn) {
 	remoteResolvedAddr, err := net.ResolveUDPAddr("udp", remoteAddr)
 	if err != nil {
-		c.logger.Error("failed to resolve remote address:", err)
+		c.logger.Errorf("failed to resolve local UDP address: %v", err)
 		return
 	}
-
-	// Dial the remote UDP server
 	remoteConn, err := net.DialUDP("udp", nil, remoteResolvedAddr)
 	if err != nil {
-		c.logger.Errorf("failed to dial remote UDP address: %v", err)
+		c.logger.Errorf("failed to dial local UDP address: %v", err)
+		return
 	}
-
 	defer remoteConn.Close()
-
 	done := make(chan struct{})
-	c.logger.Debugf("start to copy from tunnel %s to local %s", tunConn.LocalAddr(), remoteAddr)
 	go func() {
 		c.udpCopy(remoteConn, tunConn, port)
-		done <- struct{}{}
+		close(done)
 	}()
-
 	c.udpCopy(tunConn, remoteConn, port)
-
+	_ = tunConn.Close()
 	<-done
-
 }
 
-func (c *UdpTransport) udpCopy(srcConn, dstConn *net.UDPConn, port int) {
+func (c *UdpTransport) udpCopy(srcConn, dstConn net.Conn, port int) {
 	buf := make([]byte, 16*1024)
-	readTimeout := 60 * time.Second
-
 	for {
-		// Set the read deadline to 60 seconds from now
-		err := srcConn.SetReadDeadline(time.Now().Add(readTimeout))
-		if err != nil {
-			c.logger.Errorf("failed to set read deadline: %v", err)
+		if err := srcConn.SetReadDeadline(time.Now().Add(60 * time.Second)); err != nil {
+			c.logger.Debugf("failed to set UDP/DTLS read deadline: %v", err)
 			return
 		}
-
-		// Read from the UDP source connection
-		n, _, err := srcConn.ReadFromUDP(buf)
+		n, err := srcConn.Read(buf)
 		if err != nil {
-			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-				c.logger.Debug("read from UDP timed out")
-				return // Exit on timeout
-			}
-			c.logger.Errorf("failed to read from UDP: %v", err)
+			if netErr, ok := err.(net.Error); ok && netErr.Timeout() { return }
+			c.logger.Debugf("UDP/DTLS read failed: %v", err)
 			return
 		}
-
-		totalWritten := 0
-		// Write the read data to the destination UDP connection
-		for totalWritten < n {
-			w, err := dstConn.Write(buf[totalWritten:n])
-			if err != nil {
-				c.logger.Errorf("failed to write to UDP %s: %v", dstConn.RemoteAddr().String(), err)
-				return
-			}
-			totalWritten += w
+		if n == 0 { continue }
+		written, err := dstConn.Write(buf[:n])
+		if err != nil {
+			c.logger.Debugf("UDP/DTLS write failed: %v", err)
+			return
 		}
-
-		// Optionally update the port usage stats if sniffing is enabled
-		if c.config.Sniffer {
-			c.usageMonitor.AddOrUpdatePort(port, uint64(totalWritten))
+		if written != n {
+			c.logger.Warnf("short UDP/DTLS write: wrote %d of %d bytes", written, n)
+			return
 		}
-
-		c.logger.Debugf("forwarded %d bytes from %s to %s", n, srcConn.LocalAddr().String(), dstConn.RemoteAddr().String())
+		if c.config.Sniffer { c.usageMonitor.AddOrUpdatePort(port, uint64(written)) }
 	}
 }

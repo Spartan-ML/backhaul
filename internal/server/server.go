@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"net/http"
 	_ "net/http/pprof"
 	"time"
@@ -9,6 +10,8 @@ import (
 	"github.com/musix/backhaul/config"
 	"github.com/musix/backhaul/internal/server/transport"
 	"github.com/musix/backhaul/internal/utils"
+	"github.com/musix/backhaul/internal/security"
+	"github.com/pion/dtls/v3"
 
 	"github.com/sirupsen/logrus"
 )
@@ -18,16 +21,28 @@ type Server struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	logger *logrus.Logger
+	tlsConfig *tls.Config
+	dtlsOptions []dtls.ServerOption
 }
 
-func NewServer(cfg *config.ServerConfig, parentCtx context.Context) *Server {
+func NewServer(cfg *config.ServerConfig, parentCtx context.Context) (*Server, error) {
+	tlsConfig, err := security.ServerTLSConfig(cfg.TLSCertFile, cfg.TLSKeyFile, cfg.TLSClientCAFile)
+	if err != nil {
+		return nil, err
+	}
+	dtlsOptions, err := security.ServerDTLSOptions(cfg.TLSCertFile, cfg.TLSKeyFile, cfg.TLSClientCAFile)
+	if err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(parentCtx)
 	return &Server{
 		config: cfg,
-		ctx:    ctx,
+		ctx: ctx,
 		cancel: cancel,
 		logger: utils.NewLogger(cfg.LogLevel),
-	}
+		tlsConfig: tlsConfig,
+		dtlsOptions: dtlsOptions,
+	}, nil
 }
 
 func (s *Server) Start() {
@@ -43,6 +58,7 @@ func (s *Server) Start() {
 	case config.TCP:
 		tcpConfig := &transport.TcpConfig{
 			BindAddr:      s.config.BindAddr,
+			TLSConfig:     s.tlsConfig,
 			Nodelay:       s.config.Nodelay,
 			KeepAlive:     time.Duration(s.config.Keepalive) * time.Second,
 			Heartbeat:     time.Duration(s.config.Heartbeat) * time.Second,
@@ -65,6 +81,7 @@ func (s *Server) Start() {
 	case config.TCPMUX:
 		tcpMuxConfig := &transport.TcpMuxConfig{
 			BindAddr:         s.config.BindAddr,
+			TLSConfig:        s.tlsConfig,
 			Nodelay:          s.config.Nodelay,
 			KeepAlive:        time.Duration(s.config.Keepalive) * time.Second,
 			Heartbeat:        time.Duration(s.config.Heartbeat) * time.Second,
@@ -91,6 +108,7 @@ func (s *Server) Start() {
 	case config.WS, config.WSS:
 		wsConfig := &transport.WsConfig{
 			BindAddr:    s.config.BindAddr,
+			TLSConfig:   s.tlsConfig,
 			Nodelay:     s.config.Nodelay,
 			KeepAlive:   time.Duration(s.config.Keepalive) * time.Second,
 			Heartbeat:   time.Duration(s.config.Heartbeat) * time.Second,
@@ -128,6 +146,7 @@ func (s *Server) Start() {
 			Mode:             s.config.Transport,
 			TLSCertFile:      s.config.TLSCertFile,
 			TLSKeyFile:       s.config.TLSKeyFile,
+			TLSConfig:        s.tlsConfig,
 			ProxyProtocol:    s.config.ProxyProtocol,
 		}
 
@@ -137,6 +156,8 @@ func (s *Server) Start() {
 	case config.UDP:
 		udpConfig := &transport.UdpConfig{
 			BindAddr:    s.config.BindAddr,
+			TLSConfig:   s.tlsConfig,
+			DTLSOptions: s.dtlsOptions,
 			Heartbeat:   time.Duration(s.config.Heartbeat) * time.Second,
 			Token:       s.config.Token,
 			ChannelSize: s.config.ChannelSize,

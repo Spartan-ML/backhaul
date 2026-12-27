@@ -7,7 +7,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-type TunnelChannel struct { // for websocket
+type TunnelChannel struct {
 	conn *websocket.Conn
 	ping chan struct{}
 	mu   *sync.Mutex
@@ -25,10 +25,11 @@ type LocalAcceptUDPConn struct {
 	remoteAddr  string
 	listener    *net.UDPConn
 	clientAddr  *net.UDPAddr
-	IsCongested bool // for congested tcp connection
+	IsCongested bool
 }
 
 type LocalUDPConn struct {
+	key         string
 	timeCreated int64
 	payload     chan []byte
 	remoteAddr  string
@@ -39,8 +40,20 @@ type LocalUDPConn struct {
 type TunnelUDPConn struct {
 	timeCreated int64
 	payload     chan []byte
-	addr        *net.UDPAddr
-	listener    *net.UDPConn
+	conn        net.Conn
+	key         string
 	ping        chan struct{}
-	mu          *sync.Mutex //mutex for ping channel
+	done        chan struct{}
+	mu          *sync.Mutex
+	closeOnce   sync.Once
+}
+
+func (c *TunnelUDPConn) Close() {
+	if c == nil {
+		return
+	}
+	c.closeOnce.Do(func() {
+		close(c.done)
+		_ = c.conn.Close()
+	})
 }

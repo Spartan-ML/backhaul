@@ -18,6 +18,7 @@ type ServerConfig struct {
 	BindAddr         string        `toml:"bind_addr"`
 	Transport        TransportType `toml:"transport"`
 	Token            string        `toml:"token"`
+	TokenEnv         string        `toml:"token_env"`
 	Nodelay          bool          `toml:"nodelay"`
 	Keepalive        int           `toml:"keepalive_period"`
 	ChannelSize      int           `toml:"channel_size"`
@@ -34,6 +35,7 @@ type ServerConfig struct {
 	SnifferLog       string        `toml:"sniffer_log"`
 	TLSCertFile      string        `toml:"tls_cert"`
 	TLSKeyFile       string        `toml:"tls_key"`
+	TLSClientCAFile  string        `toml:"tls_client_ca"`
 	Heartbeat        int           `toml:"heartbeat"`
 	MuxCon           int           `toml:"mux_con"`
 	AcceptUDP        bool          `toml:"accept_udp"`
@@ -49,6 +51,11 @@ type ClientConfig struct {
 	RemoteAddr       string        `toml:"remote_addr"`
 	Transport        TransportType `toml:"transport"`
 	Token            string        `toml:"token"`
+	TokenEnv         string        `toml:"token_env"`
+	TLSCertFile      string        `toml:"tls_cert"`
+	TLSKeyFile       string        `toml:"tls_key"`
+	TLSCAFile        string        `toml:"tls_ca"`
+	TLSServerName    string        `toml:"tls_server_name"`
 	ConnectionPool   int           `toml:"connection_pool"`
 	RetryInterval    int           `toml:"retry_interval"`
 	Nodelay          bool          `toml:"nodelay"`

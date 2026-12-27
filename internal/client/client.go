@@ -2,9 +2,12 @@ package client
 
 import (
 	"context"
+	"crypto/tls"
 	"time"
 
 	"github.com/musix/backhaul/internal/utils"
+	"github.com/musix/backhaul/internal/security"
+	"github.com/pion/dtls/v3"
 
 	"github.com/musix/backhaul/config"
 
@@ -22,16 +25,28 @@ type Client struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	logger *logrus.Logger
+	tlsConfig *tls.Config
+	dtlsOptions []dtls.ClientOption
 }
 
-func NewClient(cfg *config.ClientConfig, parentCtx context.Context) *Client {
+func NewClient(cfg *config.ClientConfig, parentCtx context.Context) (*Client, error) {
+	tlsConfig, err := security.ClientTLSConfig(cfg.TLSCertFile, cfg.TLSKeyFile, cfg.TLSCAFile, cfg.TLSServerName, cfg.RemoteAddr)
+	if err != nil {
+		return nil, err
+	}
+	dtlsOptions, err := security.ClientDTLSOptions(cfg.TLSCertFile, cfg.TLSKeyFile, cfg.TLSCAFile, cfg.TLSServerName, cfg.RemoteAddr)
+	if err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(parentCtx)
 	return &Client{
 		config: cfg,
-		ctx:    ctx,
+		ctx: ctx,
 		cancel: cancel,
 		logger: utils.NewLogger(cfg.LogLevel),
-	}
+		tlsConfig: tlsConfig,
+		dtlsOptions: dtlsOptions,
+	}, nil
 }
 
 // Run starts the client and begins dialing the tunnel server
@@ -40,7 +55,7 @@ func (c *Client) Start() {
 	if c.config.PPROF {
 		go func() {
 			c.logger.Info("pprof started at port 6061")
-			http.ListenAndServe("0.0.0.0:6061", nil)
+			http.ListenAndServe("127.0.0.1:6061", nil)
 		}()
 	}
 
@@ -50,6 +65,7 @@ func (c *Client) Start() {
 	case config.TCP:
 		tcpConfig := &transport.TcpConfig{
 			RemoteAddr:     c.config.RemoteAddr,
+			TLSConfig:      c.tlsConfig,
 			Nodelay:        c.config.Nodelay,
 			KeepAlive:      time.Duration(c.config.Keepalive) * time.Second,
 			RetryInterval:  time.Duration(c.config.RetryInterval) * time.Second,
@@ -70,6 +86,7 @@ func (c *Client) Start() {
 	case config.TCPMUX:
 		tcpMuxConfig := &transport.TcpMuxConfig{
 			RemoteAddr:       c.config.RemoteAddr,
+			TLSConfig:        c.tlsConfig,
 			Nodelay:          c.config.Nodelay,
 			KeepAlive:        time.Duration(c.config.Keepalive) * time.Second,
 			RetryInterval:    time.Duration(c.config.RetryInterval) * time.Second,
@@ -106,6 +123,7 @@ func (c *Client) Start() {
 			Mode:           c.config.Transport,
 			AggressivePool: c.config.AggressivePool,
 			EdgeIP:         c.config.EdgeIP,
+			TLSConfig:      c.tlsConfig,
 		}
 		WsClient := transport.NewWSClient(c.ctx, WsConfig, c.logger)
 		go WsClient.Start()
@@ -129,6 +147,7 @@ func (c *Client) Start() {
 			Mode:             c.config.Transport,
 			AggressivePool:   c.config.AggressivePool,
 			EdgeIP:           c.config.EdgeIP,
+			TLSConfig:        c.tlsConfig,
 		}
 		wsMuxClient := transport.NewWSMuxClient(c.ctx, wsMuxConfig, c.logger)
 		go wsMuxClient.Start()
@@ -140,6 +159,8 @@ func (c *Client) Start() {
 			DialTimeOut:    time.Duration(c.config.DialTimeout) * time.Second,
 			ConnPoolSize:   c.config.ConnectionPool,
 			Token:          c.config.Token,
+			TLSConfig:      c.tlsConfig,
+			DTLSOptions:    c.dtlsOptions,
 			Sniffer:        c.config.Sniffer,
 			WebPort:        c.config.WebPort,
 			SnifferLog:     c.config.SnifferLog,

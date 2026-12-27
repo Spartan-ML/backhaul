@@ -43,6 +43,18 @@ jobs:
             exit 1
           fi
 
+      - name: Validate PKI generator and verify generated identities
+        shell: bash
+        run: |
+          bash -n scripts/generate-pki.sh
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          bash scripts/generate-pki.sh "$tmp_dir/pki" tunnel.example.test
+          openssl verify -CAfile "$tmp_dir/pki/ca.crt" -verify_hostname tunnel.example.test -purpose sslserver "$tmp_dir/pki/server.crt"
+          openssl verify -CAfile "$tmp_dir/pki/ca.crt" -purpose sslclient "$tmp_dir/pki/client.crt"
+          test "$(stat -c '%a' "$tmp_dir/pki/server.key")" = "600"
+          test "$(stat -c '%a' "$tmp_dir/pki/client.key")" = "600"
+
       - name: Verify module dependencies
         run: go mod verify
 

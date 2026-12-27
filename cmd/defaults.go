@@ -7,7 +7,6 @@ import (
 )
 
 const ( // Default values
-	defaultToken          = "musix"
 	defaultChannelSize    = 2048
 	defaultRetryInterval  = 3 // only for client
 	defaultConnectionPool = 8
@@ -26,14 +25,6 @@ const ( // Default values
 )
 
 func applyDefaults(cfg *config.Config) {
-	// Token
-	if cfg.Server.Token == "" {
-		cfg.Server.Token = defaultToken
-	}
-	if cfg.Client.Token == "" {
-		cfg.Client.Token = defaultToken
-	}
-
 	// Nodelay default is false if not valid value found
 
 	// Channel size

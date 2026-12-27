@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net"
 	"runtime"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/musix/backhaul/internal/security"
 	"github.com/musix/backhaul/internal/utils"
 	"github.com/musix/backhaul/internal/utils/handlers"
 	"github.com/musix/backhaul/internal/utils/network"
@@ -35,6 +37,7 @@ type TcpTransport struct {
 
 type TcpConfig struct {
 	BindAddr      string
+	TLSConfig     *tls.Config
 	Token         string
 	SnifferLog    string
 	TunnelStatus  string
@@ -67,7 +70,7 @@ func NewTCPServer(parentCtx context.Context, config *TcpConfig, logger *logrus.L
 		localChannel:   make(chan LocalTCPConn, config.ChannelSize),
 		reqNewConnChan: make(chan struct{}, config.ChannelSize),
 		controlChannel: nil, // will be set when a control connection is established
-		usageMonitor:   web.NewDataStore(fmt.Sprintf(":%v", config.WebPort), ctx, config.SnifferLog, config.Sniffer, &config.TunnelStatus, logger),
+		usageMonitor:   web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", config.WebPort), ctx, config.SnifferLog, config.Sniffer, &config.TunnelStatus, logger),
 		rtt:            0,
 	}
 
@@ -135,7 +138,7 @@ func (s *TcpTransport) Restart() {
 	s.tunnelChannel = make(chan net.Conn, s.config.ChannelSize)
 	s.localChannel = make(chan LocalTCPConn, s.config.ChannelSize)
 	s.reqNewConnChan = make(chan struct{}, s.config.ChannelSize)
-	s.usageMonitor = web.NewDataStore(fmt.Sprintf(":%v", s.config.WebPort), ctx, s.config.SnifferLog, s.config.Sniffer, &s.config.TunnelStatus, s.logger)
+	s.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", s.config.WebPort), ctx, s.config.SnifferLog, s.config.Sniffer, &s.config.TunnelStatus, s.logger)
 	s.config.TunnelStatus = ""
 	s.controlChannel = nil
 
@@ -152,7 +155,7 @@ func (s *TcpTransport) channelHandshake() {
 			return
 		case conn := <-s.tunnelChannel:
 			// Set a read deadline for the token response
-			if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+			if err := conn.SetReadDeadline(time.Now().Add(15 * time.Second)); err != nil {
 				s.logger.Errorf("failed to set read deadline: %v", err)
 				conn.Close()
 				continue
@@ -176,8 +179,8 @@ func (s *TcpTransport) channelHandshake() {
 			// Resetting the deadline (removes any existing deadline)
 			conn.SetReadDeadline(time.Time{})
 
-			if msg != s.config.Token {
-				s.logger.Warnf("invalid security token received: %s", msg)
+			if !security.TokenMatches(s.config.Token, msg) {
+				s.logger.Warn("invalid authentication token received")
 				conn.Close()
 				continue
 			}
@@ -290,6 +293,7 @@ func (s *TcpTransport) tunnelListener() {
 		return
 	}
 
+	listener = tls.NewListener(listener, s.config.TLSConfig)
 	defer listener.Close()
 
 	s.logger.Infof("server started successfully, listening on address: %s", listener.Addr().String())
@@ -313,9 +317,9 @@ func (s *TcpTransport) acceptTunnelConn(listener net.Listener) {
 			}
 
 			//discard any non tcp connection
-			tcpConn, ok := conn.(*net.TCPConn)
-			if !ok {
-				s.logger.Warnf("disarded non-TCP tunnel connection from %s", conn.RemoteAddr().String())
+			tcpConn := network.UnderlyingTCPConn(conn)
+			if tcpConn == nil {
+				s.logger.Warnf("discarding non-TCP tunnel connection from %s", conn.RemoteAddr())
 				conn.Close()
 				continue
 			}
@@ -490,9 +494,9 @@ func (s *TcpTransport) acceptLocalConn(listener net.Listener, remoteAddr string)
 			}
 
 			// discard any non-tcp connection
-			tcpConn, ok := conn.(*net.TCPConn)
-			if !ok {
-				s.logger.Warnf("disarded non-TCP connection from %s", conn.RemoteAddr().String())
+			tcpConn := network.UnderlyingTCPConn(conn)
+			if tcpConn == nil {
+				s.logger.Warnf("discarding non-TCP connection from %s", conn.RemoteAddr())
 				conn.Close()
 				continue
 			}

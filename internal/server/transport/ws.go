@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/musix/backhaul/config"
+	"github.com/musix/backhaul/internal/security"
 	"github.com/musix/backhaul/internal/utils"
 	"github.com/musix/backhaul/internal/utils/handlers"
 	"github.com/musix/backhaul/internal/web"
@@ -36,6 +38,7 @@ type WsTransport struct {
 
 type WsConfig struct {
 	BindAddr     string
+	TLSConfig    *tls.Config
 	SnifferLog   string
 	TLSCertFile  string // Path to the TLS certificate file
 	TLSKeyFile   string // Path to the TLS key file
@@ -67,7 +70,7 @@ func NewWSServer(parentCtx context.Context, config *WsConfig, logger *logrus.Log
 		localChannel:   make(chan LocalTCPConn, config.ChannelSize),
 		reqNewConnChan: make(chan struct{}, config.ChannelSize),
 		controlChannel: nil, // will be set when a control connection is established
-		usageMonitor:   web.NewDataStore(fmt.Sprintf(":%v", config.WebPort), ctx, config.SnifferLog, config.Sniffer, &config.TunnelStatus, logger),
+		usageMonitor:   web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", config.WebPort), ctx, config.SnifferLog, config.Sniffer, &config.TunnelStatus, logger),
 	}
 
 	return server
@@ -116,7 +119,7 @@ func (s *WsTransport) Restart() {
 	s.localChannel = make(chan LocalTCPConn, s.config.ChannelSize)
 	s.reqNewConnChan = make(chan struct{}, s.config.ChannelSize)
 	s.controlChannel = nil
-	s.usageMonitor = web.NewDataStore(fmt.Sprintf(":%v", s.config.WebPort), ctx, s.config.SnifferLog, s.config.Sniffer, &s.config.TunnelStatus, s.logger)
+	s.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", s.config.WebPort), ctx, s.config.SnifferLog, s.config.Sniffer, &s.config.TunnelStatus, s.logger)
 	s.config.TunnelStatus = ""
 
 	// set the log level again
@@ -206,21 +209,24 @@ func (s *WsTransport) tunnelListener() {
 		ReadBufferSize:   16 * 1024,
 		WriteBufferSize:  16 * 1024,
 		HandshakeTimeout: 45 * time.Second,
-		CheckOrigin: func(r *http.Request) bool {
-			return true
-		},
 	}
 
 	// Create an HTTP server
 	server := &http.Server{
 		Addr:        addr,
 		IdleTimeout: -1,
+		ReadHeaderTimeout: 15 * time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			s.logger.Tracef("received http request from %s", r.RemoteAddr)
 
+			if r.URL.Path != "/channel" && r.URL.Path != "/tunnel" && !strings.HasPrefix(r.URL.Path, "/tunnel/") {
+				http.NotFound(w, r)
+				return
+			}
+
 			// Read the "Authorization" header
 			authHeader := r.Header.Get("Authorization")
-			if authHeader != fmt.Sprintf("Bearer %v", s.config.Token) {
+			if !security.BearerTokenMatches(s.config.Token, authHeader) {
 				s.logger.Warnf("unauthorized request from %s, closing connection", r.RemoteAddr)
 				http.Error(w, "unauthorized", http.StatusUnauthorized) // Send 401 Unauthorized response
 				return
@@ -278,27 +284,21 @@ func (s *WsTransport) tunnelListener() {
 		}),
 	}
 
-	if s.config.Mode == config.WS {
-		go func() {
-			s.logger.Infof("ws server starting, listening on %s", addr)
-			if s.controlChannel == nil {
-				s.logger.Info("waiting for ws control channel connection")
-			}
-			if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-				s.logger.Fatalf("failed to listen on %s: %v", addr, err)
-			}
-		}()
-	} else {
-		go func() {
-			s.logger.Infof("wss server starting, listening on %s", addr)
-			if s.controlChannel == nil {
-				s.logger.Info("waiting for wss control channel connection")
-			}
-			if err := server.ListenAndServeTLS(s.config.TLSCertFile, s.config.TLSKeyFile); err != nil && err != http.ErrServerClosed {
-				s.logger.Fatalf("failed to listen on %s: %v", addr, err)
-			}
-		}()
+	rawListener, err := net.Listen("tcp", addr)
+	if err != nil {
+		s.logger.Errorf("failed to listen on %s: %v", addr, err)
+		s.cancel()
+		return
 	}
+	listener := tls.NewListener(rawListener, s.config.TLSConfig)
+	go func() {
+		s.logger.Infof("mutually authenticated WebSocket TLS listener starting on %s", addr)
+		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
+			s.logger.Errorf("WebSocket server stopped: %v", err)
+			s.cancel()
+		}
+	}()
+
 
 	<-s.ctx.Done()
 

@@ -19,7 +19,7 @@ Welcome to the **`Backhaul`** project! This project provides a high-performance 
       - [Secure WebSocket Configuration](#secure-websocket-configuration)
       - [WS Multiplexing Configuration](#ws-multiplexing-configuration)
       - [WSS Multiplexing Configuration](#wss-multiplexing-configuration)
-5. [Generating a Self-Signed TLS Certificate with OpenSSL](#generating-a-self-signed-tls-certificate-with-openssl)
+5. [Certificate provisioning](#certificate-provisioning)
 6. [Running backhaul as a service](#running-backhaul-as-a-service)
 7. [FAQ](#faq)
 8. [Benchmark](#benchmark)
@@ -37,15 +37,29 @@ This project offers a robust reverse tunneling solution to overcome NAT and fire
 
 * **High Performance**: Optimized for handling massive concurrent connections efficiently.
 * **Protocol Flexibility**: Supports TCP, WebSocket (WS), and Secure WebSocket (WSS) transports.
-* **UDP over TCP**: Implements UDP traffic encapsulation and forwarding over a TCP connection for reliable delivery with built-in congestion control.
+* **UDP tunneling over DTLS**: Carries UDP payloads over mutually authenticated, encrypted DTLS associations.
 * **Multiplexing**: Enables multiple connections over a single transport with SMUX.
 * **NAT & Firewall Bypass**: Overcomes restrictions with reverse tunneling.
 * **Traffic Sniffing**: Optional network traffic monitoring with logging support.
 * **Configurable Keepalive**: Adjustable keep-alive and heartbeat intervals for stable connections.
-* **TLS Encryption**: Secure connections via WSS with support for custom TLS certificates.
+* **Mutual TLS 1.3**: All stream transports authenticate both peers and verify certificates.
 * **Web Interface**: Real-time monitoring through a lightweight web interface.
 * **Hot Reload Configuration**: Supports dynamic configuration reloading without server restarts.
 
+
+## Mandatory secure transport
+
+All tunnel transports require authenticated encryption. TCP, TCP multiplexing, WebSocket, and WebSocket multiplexing use TLS 1.3 with mutual certificate authentication. UDP uses DTLS 1.2 with mutual certificate authentication. The legacy `ws` and `wsmux` transport names are retained, but they now use TLS; there is no plaintext mode or fallback. A TLS-terminating CDN or HTTP reverse proxy breaks end-to-end client-certificate identity; use a direct connection or transparent Layer-4 TCP/UDP pass-through when end-to-end mTLS/DTLS is required. See [SECURITY.md](SECURITY.md) for the trust model and deployment limitations.
+
+Every peer also requires the same application token (at least 32 bytes). Generate it with `openssl rand -base64 48`, export it as `BACKHAUL_TOKEN` for both services, and set `token_env = "BACKHAUL_TOKEN"` in each config. Do not commit the token.
+
+Generate a private CA and server/client certificates with:
+
+```bash
+./scripts/generate-pki.sh ./pki tunnel.example.net
+```
+
+Keep `pki/ca.key` offline. Provision the server with `server.crt`, `server.key`, and `ca.crt`; provision the client with `client.crt`, `client.key`, and `ca.crt`. See [SECURITY.md](SECURITY.md) for full provisioning, firewall, and certificate rotation instructions, and the [TCP example](examples/server.toml) / [UDP examples](examples/server-udp.toml).
 
 ## Installation
 
@@ -99,7 +113,7 @@ To start using the solution, you'll need to configure both server and client com
     bind_addr = "0.0.0.0:3080"    # Address and port for the server to listen on (mandatory).
     transport = "tcp"             # Protocol to use ("tcp", "tcpmux", "ws", "wss", "wsmux", "wssmux". mandatory).
     accept_udp = false             # Enable transferring UDP connections over TCP transport. (optional, default: false)
-    token = "your_token"          # Authentication token for secure communication (optional).
+    token_env = "BACKHAUL_TOKEN"          # Required shared application secret; load it from the process environment.
     keepalive_period = 75         # Interval in seconds to send keep-alive packets.(optional, default: 75s)
     nodelay = false               # Enable TCP_NODELAY (optional, default: false).
     channel_size = 2048           # Tunnel and Local channel size. Excess connections are discarded. (optional, default: 2048).
@@ -112,8 +126,9 @@ To start using the solution, you'll need to configure both server and client com
     sniffer = false               # Enable or disable network sniffing for monitoring data. (optional, default false)
     web_port = 2060               # Port number for the web interface or monitoring interface. (optional, set to 0 to disable).
     sniffer_log ="/root/log.json" # Filename used to store network traffic and usage data logs. (optional, default backhaul.json)
-    tls_cert = "/root/server.crt" # Path to the TLS certificate file for wss/wssmux. (mandatory).
-    tls_key = "/root/server.key"  # Path to the TLS private key file for wss/wssmux. (mandatory).
+    tls_cert = "/root/server.crt" # Server certificate for all transport modes. (mandatory).
+    tls_key = "/root/server.key"  # Server private key for all transport modes. (mandatory).
+    tls_client_ca = "/etc/backhaul/ca.crt" # CA used to verify the client certificate.
     log_level = "info"            # Log level ("panic", "fatal", "error", "warn", "info", "debug", "trace", optional, default: "info").
     skip_optz = true              # Skip optimizations performed by Backhaul (default: false)
     mss = 1360                    # TCP/TCPMux: Maximum Segment Size in bytes; controls max TCP payload size to avoid fragmentation. (default: system-defined)
@@ -145,10 +160,14 @@ To start using the solution, you'll need to configure both server and client com
    Create a configuration file named `config.toml` for the client:
    ```toml
    [client]  # Behind NAT, firewall-blocked
-   remote_addr = "0.0.0.0:3080"  # Server address and port (mandatory).
-   edge_ip = "188.114.96.0"      # Edge IP used for CDN connection, specifically for WebSocket-based transports.(Optional, default none)
+   remote_addr = "tunnel.example.net:3080"  # Server address and port (mandatory).
+   edge_ip = ""                  # Optional destination IP override. Only use with a transparent L4 pass-through; TLS-terminating proxies break mTLS.
    transport = "tcp"             # Protocol to use ("tcp", "tcpmux", "ws", "wss", "wsmux", "wssmux". mandatory).
-   token = "your_token"          # Authentication token for secure communication (optional).
+   token_env = "BACKHAUL_TOKEN"          # Required shared secret read from BACKHAUL_TOKEN.
+   tls_cert = "/etc/backhaul/client.crt"
+   tls_key = "/etc/backhaul/client.key"
+   tls_ca = "/etc/backhaul/ca.crt"
+   tls_server_name = "tunnel.example.net"
    connection_pool = 8           # Number of pre-established connections.(optional, default: 8).
    aggressive_pool = false       # Enables aggressive connection pool management.(optional, default: false).
    keepalive_period = 75         # Interval in seconds to send keep-alive packets. (optional, default: 75s)
@@ -184,7 +203,10 @@ To start using the solution, you'll need to configure both server and client com
    bind_addr = "0.0.0.0:3080"
    transport = "tcp"
    accept_udp = false 
-   token = "your_token"
+   token_env = "BACKHAUL_TOKEN"
+tls_cert = "/etc/backhaul/server.crt"
+tls_key = "/etc/backhaul/server.key"
+tls_client_ca = "/etc/backhaul/ca.crt"
    keepalive_period = 75  
    nodelay = true 
    heartbeat = 40 
@@ -201,7 +223,11 @@ To start using the solution, you'll need to configure both server and client com
    [client]
    remote_addr = "0.0.0.0:3080"
    transport = "tcp"
-   token = "your_token" 
+   token_env = "BACKHAUL_TOKEN" 
+tls_cert = "/etc/backhaul/client.crt"
+tls_key = "/etc/backhaul/client.key"
+tls_ca = "/etc/backhaul/ca.crt"
+tls_server_name = "tunnel.example.net"
    connection_pool = 8
    aggressive_pool = false
    keepalive_period = 75
@@ -218,7 +244,7 @@ To start using the solution, you'll need to configure both server and client com
 
    `remote_addr`: The IPv4, IPv6, or domain address of the server to which the client connects.
 
-   `token`: An authentication token used to securely validate and authenticate the connection between the client and server within the tunnel.
+   `token` / `token_env`: The shared application secret used in addition to mutual certificate authentication. Prefer `token_env` so the secret stays out of the TOML file. The value must contain between 32 and 1024 bytes.
 
    `channel_size`: The queue size for forwarding packets from server to the client. If the limit is exceeded, packets will be dropped.
 
@@ -234,7 +260,10 @@ To start using the solution, you'll need to configure both server and client com
    [server]
    bind_addr = "0.0.0.0:3080"
    transport = "tcpmux"
-   token = "your_token" 
+   token_env = "BACKHAUL_TOKEN" 
+tls_cert = "/etc/backhaul/server.crt"
+tls_key = "/etc/backhaul/server.key"
+tls_client_ca = "/etc/backhaul/ca.crt"
    keepalive_period = 75
    nodelay = true 
    heartbeat = 40 
@@ -256,7 +285,11 @@ To start using the solution, you'll need to configure both server and client com
    [client]
    remote_addr = "0.0.0.0:3080"
    transport = "tcpmux"
-   token = "your_token" 
+   token_env = "BACKHAUL_TOKEN" 
+tls_cert = "/etc/backhaul/client.crt"
+tls_key = "/etc/backhaul/client.key"
+tls_ca = "/etc/backhaul/ca.crt"
+tls_server_name = "tunnel.example.net"
    connection_pool = 8
    aggressive_pool = false
    keepalive_period = 75
@@ -286,7 +319,10 @@ To start using the solution, you'll need to configure both server and client com
    [server]
    bind_addr = "0.0.0.0:3080"
    transport = "udp"
-   token = "your_token"
+   token_env = "BACKHAUL_TOKEN"
+tls_cert = "/etc/backhaul/server.crt"
+tls_key = "/etc/backhaul/server.key"
+tls_client_ca = "/etc/backhaul/ca.crt"
    heartbeat = 20 
    channel_size = 2048
    sniffer = false 
@@ -301,7 +337,11 @@ To start using the solution, you'll need to configure both server and client com
    [client]
    remote_addr = "0.0.0.0:3080"
    transport = "udp"
-   token = "your_token" 
+   token_env = "BACKHAUL_TOKEN" 
+tls_cert = "/etc/backhaul/client.crt"
+tls_key = "/etc/backhaul/client.key"
+tls_ca = "/etc/backhaul/ca.crt"
+tls_server_name = "tunnel.example.net"
    connection_pool = 8
    aggressive_pool = false
    retry_interval = 3
@@ -319,7 +359,10 @@ To start using the solution, you'll need to configure both server and client com
    [server]
    bind_addr = "0.0.0.0:8080"
    transport = "ws"
-   token = "your_token" 
+   token_env = "BACKHAUL_TOKEN" 
+tls_cert = "/etc/backhaul/server.crt"
+tls_key = "/etc/backhaul/server.key"
+tls_client_ca = "/etc/backhaul/ca.crt"
    channel_size = 2048
    keepalive_period = 75 
    heartbeat = 40
@@ -338,7 +381,11 @@ To start using the solution, you'll need to configure both server and client com
    remote_addr = "0.0.0.0:8080"
    edge_ip = "" 
    transport = "ws"
-   token = "your_token" 
+   token_env = "BACKHAUL_TOKEN" 
+tls_cert = "/etc/backhaul/client.crt"
+tls_key = "/etc/backhaul/client.key"
+tls_ca = "/etc/backhaul/ca.crt"
+tls_server_name = "tunnel.example.net"
    connection_pool = 8
    aggressive_pool = false
    keepalive_period = 75 
@@ -362,7 +409,8 @@ To start using the solution, you'll need to configure both server and client com
    [server]
    bind_addr = "0.0.0.0:8443"
    transport = "wss"
-   token = "your_token" 
+   token_env = "BACKHAUL_TOKEN" 
+tls_client_ca = "/etc/backhaul/ca.crt"
    channel_size = 2048
    keepalive_period = 75 
    nodelay = true 
@@ -382,7 +430,11 @@ To start using the solution, you'll need to configure both server and client com
    remote_addr = "0.0.0.0:8443"
    edge_ip = "" 
    transport = "wss"
-   token = "your_token" 
+   token_env = "BACKHAUL_TOKEN" 
+tls_cert = "/etc/backhaul/client.crt"
+tls_key = "/etc/backhaul/client.key"
+tls_ca = "/etc/backhaul/ca.crt"
+tls_server_name = "tunnel.example.net"
    connection_pool = 8
    aggressive_pool = false
    keepalive_period = 75
@@ -397,7 +449,7 @@ To start using the solution, you'll need to configure both server and client com
 
 * **Details**:
 
-   * Refer to the next section for instructions on generating `tls_cert` and `tls_key`.
+   * Use the PKI generator in the Certificate provisioning section. Both peers must present trusted certificates.
 
 
 #### WS Multiplexing Configuration
@@ -407,7 +459,10 @@ To start using the solution, you'll need to configure both server and client com
    [server]
    bind_addr = "0.0.0.0:3080"
    transport = "wsmux"
-   token = "your_token" 
+   token_env = "BACKHAUL_TOKEN" 
+tls_cert = "/etc/backhaul/server.crt"
+tls_key = "/etc/backhaul/server.key"
+tls_client_ca = "/etc/backhaul/ca.crt"
    keepalive_period = 75
    nodelay = true 
    heartbeat = 40 
@@ -430,7 +485,11 @@ To start using the solution, you'll need to configure both server and client com
    remote_addr = "0.0.0.0:3080"
    edge_ip = "" 
    transport = "wsmux"
-   token = "your_token" 
+   token_env = "BACKHAUL_TOKEN" 
+tls_cert = "/etc/backhaul/client.crt"
+tls_key = "/etc/backhaul/client.key"
+tls_ca = "/etc/backhaul/ca.crt"
+tls_server_name = "tunnel.example.net"
    connection_pool = 8
    aggressive_pool = false
    keepalive_period = 75
@@ -454,7 +513,8 @@ To start using the solution, you'll need to configure both server and client com
    [server]
    bind_addr = "0.0.0.0:443"
    transport = "wssmux"
-   token = "your_token" 
+   token_env = "BACKHAUL_TOKEN" 
+tls_client_ca = "/etc/backhaul/ca.crt"
    keepalive_period = 75
    nodelay = true 
    heartbeat = 40 
@@ -479,7 +539,11 @@ To start using the solution, you'll need to configure both server and client com
    remote_addr = "0.0.0.0:443"
    edge_ip = "" 
    transport = "wssmux"
-   token = "your_token" 
+   token_env = "BACKHAUL_TOKEN" 
+tls_cert = "/etc/backhaul/client.crt"
+tls_key = "/etc/backhaul/client.key"
+tls_ca = "/etc/backhaul/ca.crt"
+tls_server_name = "tunnel.example.net"
    keepalive_period = 75
    dial_timeout = 10
    nodelay = true
@@ -498,54 +562,9 @@ To start using the solution, you'll need to configure both server and client com
 
 
 
-## Generating a Self-Signed TLS Certificate with OpenSSL
+## Certificate provisioning
 
-To generate a TLS certificate and key, you can use tools like OpenSSL. Here’s a step-by-step guide on how to create a self-signed certificate and key using OpenSSL:
-
-### Step 1: Install OpenSSL
-
-If you don't already have OpenSSL installed, you can install it using your system's package manager.
-
-- **On Ubuntu/Debian**:
-  ```bash
-  sudo apt-get install openssl
-  ```
-### Step 2: Generate a Private Key
-To generate a 2048-bit RSA private key, run the following command:
-  ```bash
-openssl genpkey -algorithm RSA -out server.key -pkeyopt rsa_keygen_bits:2048
-  ```
-This will create a file named `server.key`, which is your private key.
-### Step 3: Generate a Certificate Signing Request (CSR)
-
-Create a Certificate Signing Request (CSR) using the private key. This CSR is used to generate the SSL certificate:
-  ```bash
-openssl req -new -key server.key -out server.csr
-  ```
-
-You will be prompted to enter information for the CSR. For the common name (CN), use the domain name or IP address where your server will be hosted. Example:
-```
-Country Name (2 letter code) [AU]:US
-State or Province Name (full name) [Some-State]:California
-Locality Name (eg, city) []:San Francisco
-Organization Name (eg, company) [Internet Widgits Pty Ltd]:Your Company Name
-Organizational Unit Name (eg, section) []:
-Common Name (e.g. server FQDN or YOUR name) []:example.com
-Email Address []:
-```
-
-### Step 4: Generate a Self-Signed Certificate
-
-Use the CSR and private key to generate a self-signed certificate. Specify the validity period (in days):
-  ```bash
-openssl x509 -req -in server.csr -signkey server.key -out server.crt -days 365
-  ```
-This will generate a certificate named `server.crt`, valid for 365 days.
-### Recap of the Files Generated:
-
-* `server.key`: Your private key.
-* `server.csr`: The certificate signing request (used to generate the certificate).
-* `server.crt`: Your self-signed TLS certificate.
+Use the mutual-TLS PKI generator described in [SECURITY.md](SECURITY.md). A self-signed server-only certificate is not sufficient: both peers need certificates signed by the trusted private CA.
 
 ## Running backhaul as a service
 
@@ -590,8 +609,8 @@ journalctl -u backhaul.service -e -f
 
 * `tcp`: Use if you need straightforward TCP connections.
 * `tcpmux`: Use if you need to handle multiple sessions over a single connection.
-* `ws`: Use if you need to traverse HTTP-based firewalls or proxies.
-* `wss`: Use this for secure WebSocket connections that need to traverse HTTP-based firewalls or proxies. It encrypts data for added security, similar to WS but with encryption.
+* `ws`: The legacy name for the TLS WebSocket transport. It does not use plaintext WebSocket; a TLS-terminating HTTP proxy cannot preserve end-to-end client-certificate authentication.
+* `wss`: The explicit name for the same TLS WebSocket transport.
 
 
 ## Benchmark

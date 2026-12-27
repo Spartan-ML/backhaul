@@ -1,0 +1,17 @@
+[server]
+bind_addr = "0.0.0.0:3080"
+transport = "tcp"
+token_env = "BACKHAUL_TOKEN"
+tls_cert = "/etc/backhaul/server.crt"
+tls_key = "/etc/backhaul/server.key"
+tls_client_ca = "/etc/backhaul/ca.crt"
+keepalive_period = 75
+heartbeat = 40
+channel_size = 2048
+log_level = "info"
+skip_optz = true
+web_port = 0
+
+ports = [
+  "443=127.0.0.1:443",
+]
