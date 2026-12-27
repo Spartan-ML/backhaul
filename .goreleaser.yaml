@@ -10,8 +10,8 @@ builds:
     goarch:
       - amd64
       - arm64
-    flags:
-      - -ldflags=-s -w 
+    ldflags:
+      - -s -w
     env:
        - CGO_ENABLED=0
 
@@ -23,7 +23,7 @@ archives:
 
 release:
    github:
-    owner: Musixal
+    owner: Spartan-ML
     name: backhaul
 checksum:
   name_template: "checksums.txt"

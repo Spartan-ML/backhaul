@@ -49,7 +49,7 @@ This project offers a robust reverse tunneling solution to overcome NAT and fire
 
 ## Installation
 
-1. **Download** the latest release from the [GitHub releases page](https://github.com/musixal/backhaul/releases).
+1. **Download** the latest release from the [GitHub releases page](https://github.com/Spartan-ML/backhaul/releases).
 2. **Extract** the archive (adjust the `filename` if needed):  
 
    ```bash
@@ -63,11 +63,24 @@ This project offers a robust reverse tunneling solution to overcome NAT and fire
 4. You can also build from source if preferred:  
 
    ```bash
-   git clone https://github.com/musixal/backhaul.git
+   git clone https://github.com/Spartan-ML/backhaul.git
    cd backhaul
    go build
    ./backhaul
    ```
+
+## Development
+
+The project requires Go 1.26 or newer. Run the following checks before submitting changes:
+
+```bash
+go mod verify
+go vet ./...
+go test -race ./...
+go build ./...
+```
+
+Cross-platform release builds target Linux and macOS on amd64 and arm64.
 
 ## Usage
 
