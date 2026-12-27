@@ -452,8 +452,9 @@ func (s *UdpTransport) parsePortMappings() {
 
 				// Create listeners for all ports in the range
 				for port := startPort; port <= endPort; port++ {
-					localAddr = fmt.Sprintf(":%d", port)
-					s.launch(func() { s.localListener(localAddr, strconv.Itoa(port)) }) // Use port as the remoteAddr
+					listenerAddr := fmt.Sprintf(":%d", port)
+					remotePort := strconv.Itoa(port)
+					s.launch(func() { s.localListener(listenerAddr, remotePort) }) // Use port as the remoteAddr
 					if !network.SleepContext(s.ctx, time.Millisecond) {
 						return
 					}
@@ -500,8 +501,9 @@ func (s *UdpTransport) parsePortMappings() {
 
 				// Create listeners for all ports in the range
 				for port := startPort; port <= endPort; port++ {
-					localAddr = fmt.Sprintf(":%d", port)
-					s.launch(func() { s.localListener(localAddr, remoteAddr) })
+					listenerAddr := fmt.Sprintf(":%d", port)
+					remoteTarget := remoteAddr
+					s.launch(func() { s.localListener(listenerAddr, remoteTarget) })
 					if !network.SleepContext(s.ctx, time.Millisecond) {
 						return
 					}

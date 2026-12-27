@@ -428,8 +428,9 @@ func (s *TcpTransport) parsePortMappings() {
 
 				// Create listeners for all ports in the range
 				for port := startPort; port <= endPort; port++ {
-					localAddr = fmt.Sprintf(":%d", port)
-					s.launch(func() { s.startListeners(localAddr, strconv.Itoa(port)) }) // Use port as the remoteAddr
+					listenerAddr := fmt.Sprintf(":%d", port)
+					remotePort := strconv.Itoa(port)
+					s.launch(func() { s.startListeners(listenerAddr, remotePort) }) // Use port as the remoteAddr
 					if !network.SleepContext(s.ctx, time.Millisecond) {
 						return
 					} // for wide port ranges
@@ -476,8 +477,9 @@ func (s *TcpTransport) parsePortMappings() {
 
 				// Create listeners for all ports in the range
 				for port := startPort; port <= endPort; port++ {
-					localAddr = fmt.Sprintf(":%d", port)
-					s.launch(func() { s.startListeners(localAddr, remoteAddr) })
+					listenerAddr := fmt.Sprintf(":%d", port)
+					remoteTarget := remoteAddr
+					s.launch(func() { s.startListeners(listenerAddr, remoteTarget) })
 					if !network.SleepContext(s.ctx, time.Millisecond) {
 						return
 					} // for wide port ranges
