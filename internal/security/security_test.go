@@ -192,16 +192,18 @@ func TestMutualDTLSHandshake(t *testing.T) {
 		serverConnChan <- conn
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	clientConn, err := dtls.DialWithOptions("udp", listener.Addr().(*net.UDPAddr), clientOptions...)
 	if err != nil {
 		t.Fatalf("DTLS dial failed: %v", err)
 	}
 	defer clientConn.Close()
-	if err := clientConn.HandshakeContext(ctx); err != nil {
-		t.Fatalf("DTLS handshake failed: %v", err)
-	}
+
+	clientHandshakeErr := make(chan error, 1)
+	go func() {
+		clientHandshakeErr <- clientConn.HandshakeContext(ctx)
+	}()
 
 	var serverConn net.Conn
 	select {
@@ -223,7 +225,7 @@ func TestMutualDTLSHandshake(t *testing.T) {
 	go func() {
 		serverHandshakeErr <- handshaker.HandshakeContext(ctx)
 	}()
-	if err := clientConn.HandshakeContext(ctx); err != nil {
+	if err := <-clientHandshakeErr; err != nil {
 		t.Fatalf("DTLS client handshake failed: %v", err)
 	}
 	if err := <-serverHandshakeErr; err != nil {
