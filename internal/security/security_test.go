@@ -213,6 +213,17 @@ func TestMutualDTLSHandshake(t *testing.T) {
 	}
 	defer serverConn.Close()
 
+	serverHandshakeErr := make(chan error, 1)
+	go func() {
+		serverHandshakeErr <- serverConn.HandshakeContext(ctx)
+	}()
+	if err := clientConn.HandshakeContext(ctx); err != nil {
+		t.Fatalf("DTLS client handshake failed: %v", err)
+	}
+	if err := <-serverHandshakeErr; err != nil {
+		t.Fatalf("DTLS server handshake failed: %v", err)
+	}
+
 	if _, err := clientConn.Write([]byte("authenticated datagram")); err != nil {
 		t.Fatalf("DTLS write failed: %v", err)
 	}
