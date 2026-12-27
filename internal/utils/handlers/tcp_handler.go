@@ -5,80 +5,97 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync"
 
 	"github.com/musix/backhaul/internal/web"
 	"github.com/sirupsen/logrus"
 )
 
 func TCPConnectionHandler(ctx context.Context, proxyProtocol bool, from net.Conn, to net.Conn, logger *logrus.Logger, usage *web.Usage, remotePort int, sniffer bool) {
-	done := make(chan struct{})
+	defer from.Close()
+	defer to.Close()
 
-	// Write Proxy Protocol V2 Header
 	if proxyProtocol {
-		err := WriteProxyProtocol(from, to)
-		if err != nil {
+		if err := WriteProxyProtocol(from, to); err != nil {
 			logger.Error(err)
-			from.Close()
-			to.Close()
+			_ = from.Close()
+			_ = to.Close()
 			return
 		}
 	}
 
+	// Closing either socket on cancellation unblocks both copy directions.
+	stopClose := context.AfterFunc(ctx, func() {
+		_ = from.Close()
+		_ = to.Close()
+	})
+	defer stopClose()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
 	go func() {
-		defer close(done)
+		defer wg.Done()
 		transferData(from, to, logger, usage, remotePort, sniffer)
 	}()
-
-	transferData(to, from, logger, usage, remotePort, sniffer)
-
-	select {
-	case <-ctx.Done():
-		from.Close()
-		to.Close()
-		return
-	case <-done:
-	}
+	go func() {
+		defer wg.Done()
+		transferData(to, from, logger, usage, remotePort, sniffer)
+	}()
+	wg.Wait()
 }
 
-// Using direct Read and Write for transferring data
+// transferData copies one direction. EOF is propagated as a write-half-close
+// where the destination supports it, allowing the reverse direction to finish.
 func transferData(from net.Conn, to net.Conn, logger *logrus.Logger, usage *web.Usage, remotePort int, sniffer bool) {
-	buf := make([]byte, 16*1024) // 16K
+	buf := make([]byte, 16*1024)
 	for {
-		// Read data from the source connection
-		r, err := from.Read(buf)
+		n, err := from.Read(buf)
+		if n > 0 {
+			written := 0
+			for written < n {
+				w, writeErr := to.Write(buf[written:n])
+				if w > 0 {
+					written += w
+				}
+				if writeErr != nil {
+					logger.Trace("unable to write to the connection: ", writeErr)
+					_ = from.Close()
+					_ = to.Close()
+					return
+				}
+				if w == 0 {
+					logger.Trace("unable to write to the connection: ", io.ErrShortWrite)
+					_ = from.Close()
+					_ = to.Close()
+					return
+				}
+			}
+			if sniffer {
+				usage.AddOrUpdatePort(remotePort, uint64(written))
+			}
+		}
+
 		if err != nil {
-			if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
-				logger.Trace("reader stream closed or EOF received")
-			} else {
+			if errors.Is(err, io.EOF) {
+				if closeWriter, ok := to.(interface{ CloseWrite() error }); ok {
+					if closeErr := closeWriter.CloseWrite(); closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
+						logger.Trace("unable to half-close destination: ", closeErr)
+						_ = from.Close()
+						_ = to.Close()
+					}
+				} else {
+					// Multiplexed streams without half-close support must be fully
+					// closed so the opposite copy direction is not left hanging.
+					_ = to.Close()
+				}
+				return
+			}
+			if !errors.Is(err, net.ErrClosed) {
 				logger.Trace("unable to read from the connection: ", err)
 			}
-			from.Close()
-			to.Close()
+			_ = from.Close()
+			_ = to.Close()
 			return
 		}
-
-		totalWritten := 0
-		for totalWritten < r {
-			// Write data to the destination connection
-			w, err := to.Write(buf[totalWritten:r])
-			if err != nil {
-				if errors.Is(err, net.ErrClosed) {
-					logger.Trace("writer stream closed or EOF received")
-				} else {
-					logger.Trace("unable to write to the connection: ", err)
-				}
-				from.Close()
-				to.Close()
-				return
-
-			}
-			totalWritten += w
-		}
-
-		logger.Tracef("read data: %d bytes, written data: %d bytes", r, totalWritten)
-		if sniffer {
-			usage.AddOrUpdatePort(remotePort, uint64(totalWritten))
-		}
 	}
-
 }

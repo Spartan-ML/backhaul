@@ -46,6 +46,7 @@ type TunnelUDPConn struct {
 	done        chan struct{}
 	mu          *sync.Mutex
 	closeOnce   sync.Once
+	stopClose   func() bool
 }
 
 func (c *TunnelUDPConn) Close() {
@@ -53,6 +54,9 @@ func (c *TunnelUDPConn) Close() {
 		return
 	}
 	c.closeOnce.Do(func() {
+		if c.stopClose != nil {
+			c.stopClose()
+		}
 		close(c.done)
 		_ = c.conn.Close()
 	})

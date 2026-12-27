@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"crypto/tls"
 	"fmt"
 	"net"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/musix/backhaul/internal/security"
 	"github.com/musix/backhaul/internal/utils"
+	"github.com/musix/backhaul/internal/utils/network"
 	"github.com/musix/backhaul/internal/web"
 	"github.com/pion/dtls/v3"
 	"github.com/sirupsen/logrus"
@@ -36,7 +38,9 @@ type UdpTransport struct {
 	activeMu          sync.Mutex
 	reqNewConnChan    chan struct{}
 	controlChannel    net.Conn
+	controlCloseStop  func() bool
 	restartMutex      sync.Mutex
+	wg                sync.WaitGroup
 	usageMonitor      *web.Usage
 	rtt               int64 // for Fun!
 }
@@ -78,135 +82,134 @@ func NewUDPServer(parentCtx context.Context, config *UdpConfig, logger *logrus.L
 
 	return server
 }
+func (s *UdpTransport) launch(task func()) {
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		task()
+	}()
+}
+
 func (s *UdpTransport) Start() {
-	s.config.TunnelStatus = "Disconnected (UDP)"
+	for {
+		cycleCtx, cycleCancel := context.WithCancel(s.parentctx)
+		s.restartMutex.Lock()
+		s.ctx = cycleCtx
+		s.cancel = cycleCancel
+		s.restartMutex.Unlock()
 
-	if s.config.WebPort > 0 {
-		go s.usageMonitor.Monitor()
+		s.tunnelChannel = make(chan *TunnelUDPConn, s.config.ChannelSize)
+		s.reqNewConnChan = make(chan struct{}, s.config.ChannelSize)
+		s.activeConnections = make(map[string]*TunnelUDPConn)
+		s.activeLocalFlows = make(map[string]struct{})
+		s.activeMu = sync.Mutex{}
+		s.controlChannel = nil
+		s.config.TunnelStatus = fmt.Sprintf("Disconnected (%s)", "UDP")
+		s.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", s.config.WebPort), cycleCtx, s.config.SnifferLog, s.config.Sniffer, &s.config.TunnelStatus, s.logger)
+		if s.config.WebPort > 0 {
+			s.launch(s.usageMonitor.Monitor)
+		}
+		s.launch(s.channelHandshake)
+
+		<-cycleCtx.Done()
+		if s.controlCloseStop != nil {
+			s.controlCloseStop()
+			s.controlCloseStop = nil
+		}
+		if s.controlChannel != nil {
+			_ = s.controlChannel.Close()
+		}
+		s.closeActiveConnections()
+		s.wg.Wait()
+		if s.parentctx.Err() != nil {
+			return
+		}
+		if !network.SleepContext(s.parentctx, time.Second) {
+			return
+		}
 	}
-
-	go s.channelHandshake()
 }
 
 func (s *UdpTransport) Restart() {
-	if !s.restartMutex.TryLock() {
-		s.logger.Warn("server restart already in progress, skipping restart attempt")
-		return
+	s.restartMutex.Lock()
+	cancel := s.cancel
+	s.restartMutex.Unlock()
+	if cancel != nil {
+		cancel()
 	}
-	defer s.restartMutex.Unlock()
-
-	s.logger.Info("restarting server...")
-
-	// for removing timeout logs
-	level := s.logger.Level
-	s.logger.SetLevel(logrus.FatalLevel)
-
-	if s.cancel != nil {
-		s.cancel()
-	}
-
-	// Close open connection
-	if s.controlChannel != nil {
-		s.controlChannel.Close()
-	}
-
-	time.Sleep(2 * time.Second)
-
-	ctx, cancel := context.WithCancel(s.parentctx)
-	s.ctx = ctx
-	s.cancel = cancel
-
-	// Re-initialize variables
-	s.tunnelChannel = make(chan *TunnelUDPConn, s.config.ChannelSize)
-	s.reqNewConnChan = make(chan struct{}, s.config.ChannelSize)
-	s.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", s.config.WebPort), ctx, s.config.SnifferLog, s.config.Sniffer, &s.config.TunnelStatus, s.logger)
-	s.config.TunnelStatus = ""
-	s.controlChannel = nil
-	s.activeConnections = map[string]*TunnelUDPConn{}
-	s.activeLocalFlows = map[string]struct{}{}
-	s.activeMu = sync.Mutex{}
-
-	// set the log level again
-	s.logger.SetLevel(level)
-
-	go s.Start()
 }
 
 func (s *UdpTransport) channelHandshake() {
 	rawListener, err := net.Listen("tcp", s.config.BindAddr)
 	if err != nil {
-		s.logger.Fatalf("failed to start listener on %s: %v", s.config.BindAddr, err)
+		s.logger.Errorf("failed to start UDP control listener on %s: %v", s.config.BindAddr, err)
+		s.cancel()
 		return
 	}
 
 	listener := tls.NewListener(rawListener, s.config.TLSConfig)
 	s.logger.Infof("secure UDP control listener started on %s", listener.Addr())
-
 	defer listener.Close()
 
-loop:
 	for {
-		select {
-		case <-s.ctx.Done():
-			return
-		default:
-			conn, err := listener.Accept()
-			if err != nil {
-				s.logger.Debugf("failed to accept control channel connection on %s: %v", listener.Addr().String(), err)
-				continue
+		conn, err := network.AcceptContext(s.ctx, listener)
+		if err != nil {
+			if s.ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return
 			}
-
-			// Set a read deadline for the token response
-			if err := conn.SetReadDeadline(time.Now().Add(15 * time.Second)); err != nil {
-				s.logger.Errorf("failed to set read deadline: %v", err)
-				conn.Close()
-				continue
-			}
-
-			msg, transport, err := utils.ReceiveBinaryTransportString(conn)
-			if transport != utils.SG_Chan {
-				s.logger.Errorf("invalid signal received for channel, Discarding connection")
-				conn.Close()
-				continue
-
-			} else if err != nil {
-				if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-					s.logger.Warn("timeout while waiting for control channel signal")
-				} else {
-					s.logger.Errorf("failed to receive control channel signal: %v", err)
-				}
-				conn.Close() // Close connection on error or timeout
-				continue
-			}
-
-			// Resetting the deadline (removes any existing deadline)
-			conn.SetReadDeadline(time.Time{})
-
-			if !security.TokenMatches(s.config.Token, msg) {
-				s.logger.Warn("invalid authentication token received")
-				conn.Close()
-				continue
-			}
-
-			err = utils.SendBinaryTransportString(conn, s.config.Token, utils.SG_Chan)
-			if err != nil {
-				s.logger.Errorf("failed to send security token: %v", err)
-				conn.Close()
-				continue
-			}
-
-			s.controlChannel = conn
-
-			s.logger.Info("control channel successfully established.")
-
-			break loop
+			s.logger.Debugf("failed to accept control connection on %s: %v", listener.Addr(), err)
+			continue
 		}
+
+		stopConnClose := context.AfterFunc(s.ctx, func() { _ = conn.Close() })
+		if err := conn.SetReadDeadline(time.Now().Add(15 * time.Second)); err != nil {
+			s.logger.Warnf("failed to set control-channel handshake deadline: %v", err)
+			stopConnClose()
+			_ = conn.Close()
+			continue
+		}
+
+		message, transport, err := utils.ReceiveBinaryTransportString(conn)
+		if err != nil {
+			s.logger.Warnf("failed to receive control-channel handshake: %v", err)
+			stopConnClose()
+			_ = conn.Close()
+			continue
+		}
+		if transport != utils.SG_Chan {
+			s.logger.Warnf("discarding non-control connection from %s", conn.RemoteAddr())
+			stopConnClose()
+			_ = conn.Close()
+			continue
+		}
+		if err := conn.SetReadDeadline(time.Time{}); err != nil {
+			s.logger.Warnf("failed to clear control-channel handshake deadline: %v", err)
+			stopConnClose()
+			_ = conn.Close()
+			continue
+		}
+		if !security.TokenMatches(s.config.Token, message) {
+			s.logger.Warn("invalid authentication token received")
+			stopConnClose()
+			_ = conn.Close()
+			continue
+		}
+		if err := utils.SendBinaryTransportString(conn, s.config.Token, utils.SG_Chan); err != nil {
+			s.logger.Warnf("failed to complete control-channel handshake: %v", err)
+			stopConnClose()
+			_ = conn.Close()
+			continue
+		}
+
+		s.controlChannel = conn
+		s.controlCloseStop = stopConnClose
+		s.logger.Info("UDP control channel successfully established")
+		break
 	}
 
-	go s.tunnelListener()
-	go s.parsePortMappings()
-	go s.channelHandler()
-
+	s.launch(s.tunnelListener)
+	s.launch(s.parsePortMappings)
+	s.launch(s.channelHandler)
 	<-s.ctx.Done()
 }
 
@@ -217,7 +220,7 @@ func (s *UdpTransport) channelHandler() {
 	// Channel to receive the message or error
 	messageChan := make(chan byte, 1)
 
-	go func() {
+	s.launch(func() {
 		for {
 			select {
 			case <-s.ctx.Done():
@@ -227,21 +230,25 @@ func (s *UdpTransport) channelHandler() {
 				if err != nil {
 					if s.cancel != nil {
 						s.logger.Error("failed to read from channel connection. ", err)
-						go s.Restart()
+						s.Restart()
 					}
 					return
 				}
-				messageChan <- message
+				select {
+					case messageChan <- message:
+					case <-s.ctx.Done():
+						return
+					}
 			}
 		}
-	}()
+	})
 
 	// RTT measurment
 	rtt := time.Now()
 	err := utils.SendBinaryByte(s.controlChannel, utils.SG_RTT)
 	if err != nil {
 		s.logger.Error("failed to send RTT signal, attempting to restart server...")
-		go s.Restart()
+		s.Restart()
 		return
 	}
 
@@ -255,7 +262,7 @@ func (s *UdpTransport) channelHandler() {
 			err := utils.SendBinaryByte(s.controlChannel, utils.SG_Chan)
 			if err != nil {
 				s.logger.Error("failed to send request new connection signal. ", err)
-				go s.Restart()
+				s.Restart()
 				return
 			}
 
@@ -263,7 +270,7 @@ func (s *UdpTransport) channelHandler() {
 			err := utils.SendBinaryByte(s.controlChannel, utils.SG_HB)
 			if err != nil {
 				s.logger.Error("failed to send heartbeat signal")
-				go s.Restart()
+				s.Restart()
 				return
 			}
 			s.logger.Trace("heartbeat signal sent successfully")
@@ -276,7 +283,7 @@ func (s *UdpTransport) channelHandler() {
 
 			if message == utils.SG_Closed {
 				s.logger.Warn("control channel has been closed by the client")
-				go s.Restart()
+				s.Restart()
 				return
 
 			} else if message == utils.SG_RTT {
@@ -304,14 +311,13 @@ func (s *UdpTransport) tunnelListener() {
 	}
 
 	s.logger.Infof("DTLS tunnel listener started on %s", listener.Addr())
-	go s.acceptTunnelConn(listener)
-	<-s.ctx.Done()
+	s.acceptTunnelConn(listener)
 	_ = listener.Close()
 }
 
 func (s *UdpTransport) acceptTunnelConn(listener net.Listener) {
 	for {
-		conn, err := listener.Accept()
+		conn, err := network.AcceptContext(s.ctx, listener)
 		if err != nil {
 			if s.ctx.Err() != nil {
 				return
@@ -320,12 +326,18 @@ func (s *UdpTransport) acceptTunnelConn(listener net.Listener) {
 			continue
 		}
 
-		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		stopConnClose := context.AfterFunc(s.ctx, func() { _ = conn.Close() })
+		if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			stopConnClose()
+			_ = conn.Close()
+			continue
+		}
 		authBuf := make([]byte, 1024)
 		n, authErr := conn.Read(authBuf)
 		_ = conn.SetReadDeadline(time.Time{})
 		if authErr != nil || !security.TokenMatches(s.config.Token, string(authBuf[:n])) {
 			s.logger.Warnf("DTLS application authentication rejected from %s", conn.RemoteAddr())
+			stopConnClose()
 			_ = conn.Close()
 			continue
 		}
@@ -339,18 +351,19 @@ func (s *UdpTransport) acceptTunnelConn(listener net.Listener) {
 			ping:        make(chan struct{}),
 			done:        make(chan struct{}),
 			mu:          &sync.Mutex{},
+			stopClose:   stopConnClose,
 		}
 
 		s.activeMu.Lock()
 		if _, exists := s.activeConnections[key]; exists {
 			s.activeMu.Unlock()
-			_ = conn.Close()
+			tunnelConn.Close()
 			continue
 		}
 		if len(s.activeConnections) >= maxActiveDTLSSessions {
 			s.activeMu.Unlock()
 			s.logger.Warnf("DTLS association limit reached; rejecting %s", key)
-			_ = conn.Close()
+			tunnelConn.Close()
 			continue
 		}
 		s.activeConnections[key] = tunnelConn
@@ -358,8 +371,8 @@ func (s *UdpTransport) acceptTunnelConn(listener net.Listener) {
 
 		select {
 		case s.tunnelChannel <- tunnelConn:
-			go s.readTunnelConn(tunnelConn)
-			go s.keepAlive(tunnelConn)
+			s.launch(func() { s.readTunnelConn(tunnelConn) })
+			s.launch(func() { s.keepAlive(tunnelConn) })
 			s.logger.Debugf("accepted authenticated DTLS association from %s", key)
 		case <-s.ctx.Done():
 			tunnelConn.Close()
@@ -417,32 +430,42 @@ func (s *UdpTransport) parsePortMappings() {
 			if strings.Contains(localPortOrRange, "-") {
 				rangeParts := strings.Split(localPortOrRange, "-")
 				if len(rangeParts) != 2 {
-					s.logger.Fatalf("invalid port range format: %s", localPortOrRange)
+					s.logger.Errorf("invalid port range format: %s", localPortOrRange)
+					s.cancel()
+					return
 				}
 
 				// Parse and validate start and end ports
 				startPort, err := strconv.Atoi(strings.TrimSpace(rangeParts[0]))
 				if err != nil || startPort < 1 || startPort > 65535 {
-					s.logger.Fatalf("invalid start port in range: %s", rangeParts[0])
+					s.logger.Errorf("invalid start port in range: %s", rangeParts[0])
+					s.cancel()
+					return
 				}
 
 				endPort, err := strconv.Atoi(strings.TrimSpace(rangeParts[1]))
 				if err != nil || endPort < 1 || endPort > 65535 || endPort < startPort {
-					s.logger.Fatalf("invalid end port in range: %s", rangeParts[1])
+					s.logger.Errorf("invalid end port in range: %s", rangeParts[1])
+					s.cancel()
+					return
 				}
 
 				// Create listeners for all ports in the range
 				for port := startPort; port <= endPort; port++ {
 					localAddr = fmt.Sprintf(":%d", port)
-					go s.localListener(localAddr, strconv.Itoa(port)) // Use port as the remoteAddr
-					time.Sleep(1 * time.Millisecond)                  // for wide port ranges
+					s.launch(func() { s.localListener(localAddr, strconv.Itoa(port)) }) // Use port as the remoteAddr
+					if !network.SleepContext(s.ctx, time.Millisecond) {
+						return
+					}
 				}
 				continue
 			} else {
 				// Handle single port case
 				port, err := strconv.Atoi(localPortOrRange)
 				if err != nil || port < 1 || port > 65535 {
-					s.logger.Fatalf("invalid port format: %s", localPortOrRange)
+					s.logger.Errorf("invalid port format: %s", localPortOrRange)
+					s.cancel()
+					return
 				}
 				localAddr = fmt.Sprintf(":%d", port)
 			}
@@ -455,54 +478,67 @@ func (s *UdpTransport) parsePortMappings() {
 			if strings.Contains(localPortOrRange, "-") {
 				rangeParts := strings.Split(localPortOrRange, "-")
 				if len(rangeParts) != 2 {
-					s.logger.Fatalf("invalid port range format: %s", localPortOrRange)
+					s.logger.Errorf("invalid port range format: %s", localPortOrRange)
+					s.cancel()
+					return
 				}
 
 				// Parse and validate start and end ports
 				startPort, err := strconv.Atoi(strings.TrimSpace(rangeParts[0]))
 				if err != nil || startPort < 1 || startPort > 65535 {
-					s.logger.Fatalf("invalid start port in range: %s", rangeParts[0])
+					s.logger.Errorf("invalid start port in range: %s", rangeParts[0])
+					s.cancel()
+					return
 				}
 
 				endPort, err := strconv.Atoi(strings.TrimSpace(rangeParts[1]))
 				if err != nil || endPort < 1 || endPort > 65535 || endPort < startPort {
-					s.logger.Fatalf("invalid end port in range: %s", rangeParts[1])
+					s.logger.Errorf("invalid end port in range: %s", rangeParts[1])
+					s.cancel()
+					return
 				}
 
 				// Create listeners for all ports in the range
 				for port := startPort; port <= endPort; port++ {
 					localAddr = fmt.Sprintf(":%d", port)
-					go s.localListener(localAddr, remoteAddr)
-					time.Sleep(1 * time.Millisecond) // for wide port ranges
+					s.launch(func() { s.localListener(localAddr, remoteAddr) })
+					if !network.SleepContext(s.ctx, time.Millisecond) {
+						return
+					}
 				}
 				continue
 			} else {
 				// Handle single local port case
 				port, err := strconv.Atoi(localPortOrRange)
-				if err == nil && port > 1 && port < 65535 { // format port=remoteAddress
+				if err == nil && port >= 1 && port <= 65535 { // format port=remoteAddress
 					localAddr = fmt.Sprintf(":%d", port)
 				} else {
 					localAddr = localPortOrRange // format ip:port=remoteAddress
 				}
 			}
 		} else {
-			s.logger.Fatalf("invalid port mapping format: %s", portMapping)
+			s.logger.Errorf("invalid port mapping format: %s", portMapping)
+			s.cancel()
+			return
 		}
 		// Start listeners for single port
-		go s.localListener(localAddr, remoteAddr)
+		s.launch(func() { s.localListener(localAddr, remoteAddr) })
 	}
 }
 
 func (s *UdpTransport) localListener(localAddr, remoteAddr string) {
 	localUDPAddr, err := net.ResolveUDPAddr("udp", localAddr)
 	if err != nil {
-		s.logger.Fatalf("failed to resolve local address: %v", err)
+		s.logger.Errorf("failed to resolve local UDP address %s: %v", localAddr, err)
+		return
 	}
 
 	listener, err := net.ListenUDP("udp", localUDPAddr)
 	if err != nil {
-		s.logger.Fatalf("failed to listen on local UDP port: %v", err)
+		s.logger.Errorf("failed to listen on local UDP port %s: %v", localAddr, err)
+		return
 	}
+	context.AfterFunc(s.ctx, func() { _ = listener.Close() })
 
 	defer listener.Close()
 
@@ -521,19 +557,21 @@ func (s *UdpTransport) localListener(localAddr, remoteAddr string) {
 	udpChan := make(chan *LocalUDPConn, s.config.ChannelSize)
 
 	// handle channel
-	go s.handleLoop(udpChan, &activeConnections, mu)
+	s.launch(func() { s.handleLoop(udpChan, &activeConnections, mu) })
 
-	go func() {
-		for {
-			select {
-			case <-s.ctx.Done():
-				return
-			default:
-				n, addr, err := listener.ReadFromUDP(buf)
-				if err != nil {
-					s.logger.Errorf("failed to read from UDP listener: %v", err)
-					continue
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		default:
+			n, addr, err := listener.ReadFromUDP(buf)
+			if err != nil {
+				if s.ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+					return
 				}
+				s.logger.Errorf("failed to read from UDP listener: %v", err)
+				continue
+			}
 
 				// Create a unique identifier for the connection based on IP and port
 				key := addr.String()
@@ -589,7 +627,11 @@ func (s *UdpTransport) localListener(localAddr, remoteAddr string) {
 				select {
 				case udpChan <- &newUDPConn:
 					s.logger.Debugf("accepted UDP connection from %s", addr.String())
-					payloadChan <- append([]byte(nil), buf[:n]...) // Send a copy of the new payload to the channel
+					select {
+				case payloadChan <- append([]byte(nil), buf[:n]...):
+				default:
+					s.logger.Warnf("new UDP peer queue full for %s; dropping initial packet", addr)
+				}
 
 					// Request a new TCP connection
 					select {
@@ -611,12 +653,9 @@ func (s *UdpTransport) localListener(localAddr, remoteAddr string) {
 					delete(s.activeLocalFlows, flowKey)
 					s.activeMu.Unlock()
 				}
-			}
+
 		}
-	}()
-
-	<-s.ctx.Done()
-
+	}
 }
 
 func (s *UdpTransport) handleLoop(udpChan chan *LocalUDPConn, activeConnections *map[string]*LocalUDPConn, mu *sync.Mutex) {
@@ -661,7 +700,7 @@ func (s *UdpTransport) handleLoop(udpChan chan *LocalUDPConn, activeConnections 
 						tunnelConn.Close()
 						continue
 					}
-					go s.udpCopy(localConn, tunnelConn, activeConnections, mu)
+					s.launch(func() { s.udpCopy(localConn, tunnelConn, activeConnections, mu) })
 					s.logger.Debugf("assigned DTLS association %s to local UDP peer %s", tunnelConn.key, localConn.addr)
 					goto assigned
 				}
@@ -673,7 +712,7 @@ func (s *UdpTransport) handleLoop(udpChan chan *LocalUDPConn, activeConnections 
 
 func (s *UdpTransport) udpCopy(udpLocal *LocalUDPConn, udpTunnel *TunnelUDPConn, activeConnections *map[string]*LocalUDPConn, mu *sync.Mutex) {
 	localDone := make(chan struct{})
-	go func() { defer close(localDone); s.udpLocalCopy(udpLocal, udpTunnel) }()
+	s.launch(func() { defer close(localDone); s.udpLocalCopy(udpLocal, udpTunnel) })
 	s.udpTunnelCopy(udpTunnel, udpLocal)
 	udpTunnel.Close()
 	mu.Lock()
@@ -755,6 +794,30 @@ func (s *UdpTransport) udpTunnelCopy(from *TunnelUDPConn, to *LocalUDPConn) {
 		}
 	}
 }
+func (s *UdpTransport) closeActiveConnections() {
+	s.activeMu.Lock()
+	connections := make([]*TunnelUDPConn, 0, len(s.activeConnections))
+	for _, conn := range s.activeConnections {
+		connections = append(connections, conn)
+	}
+	s.activeMu.Unlock()
+	for _, conn := range connections {
+		conn.Close()
+	}
+}
+
+func (s *UdpTransport) closeActiveConnections() {
+	s.activeMu.Lock()
+	connections := make([]*TunnelUDPConn, 0, len(s.activeConnections))
+	for _, conn := range s.activeConnections {
+		connections = append(connections, conn)
+	}
+	s.activeMu.Unlock()
+	for _, conn := range connections {
+		conn.Close()
+	}
+}
+
 func (s *UdpTransport) keepAlive(conn *TunnelUDPConn) {
 	ticker := time.NewTicker(s.config.Heartbeat)
 	defer ticker.Stop()

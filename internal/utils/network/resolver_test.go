@@ -2,32 +2,37 @@ package network
 
 import "testing"
 
-func TestResolveRemoteAddrPortOnly(t *testing.T) {
-	port, address, err := ResolveRemoteAddr("443")
-	if err != nil {
-		t.Fatalf("ResolveRemoteAddr() error = %v", err)
+func TestResolveRemoteAddr(t *testing.T) {
+	tests := []struct {
+		name string
+		input string
+		wantPort int
+		wantAddr string
+		wantErr bool
+	}{
+		{name: "port only", input: "443", wantPort: 443, wantAddr: "127.0.0.1:443"},
+		{name: "hostname", input: "example.com:8443", wantPort: 8443, wantAddr: "example.com:8443"},
+		{name: "IPv4", input: "192.0.2.10:53", wantPort: 53, wantAddr: "192.0.2.10:53"},
+		{name: "IPv6", input: "[2001:db8::10]:443", wantPort: 443, wantAddr: "[2001:db8::10]:443"},
+		{name: "IPv6 zone", input: "[fe80::1%eth0]:443", wantPort: 443, wantAddr: "[fe80::1%eth0]:443"},
+		{name: "port zero", input: "0", wantErr: true},
+		{name: "port too large", input: "65536", wantErr: true},
+		{name: "unbracketed IPv6", input: "2001:db8::10:443", wantErr: true},
+		{name: "missing port", input: "example.com:", wantErr: true},
+		{name: "empty", input: "", wantErr: true},
 	}
-	if port != 443 || address != "127.0.0.1:443" {
-		t.Fatalf("ResolveRemoteAddr() = (%d, %q), want (443, %q)", port, address, "127.0.0.1:443")
-	}
-}
-
-func TestResolveRemoteAddrHostPort(t *testing.T) {
-	for _, address := range []string{"127.0.0.1:8080", "localhost:8080", "example.net:8443"} {
-		t.Run(address, func(t *testing.T) {
-			port, resolved, err := ResolveRemoteAddr(address)
-			if err != nil {
-				t.Fatalf("ResolveRemoteAddr() error = %v", err)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			port, addr, err := ResolveRemoteAddr(test.input)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("ResolveRemoteAddr(%q) error = %v, wantErr %v", test.input, err, test.wantErr)
 			}
-			if port == 0 || resolved != address {
-				t.Fatalf("ResolveRemoteAddr() = (%d, %q), want a non-zero port and %q", port, resolved, address)
+			if test.wantErr {
+				return
+			}
+			if port != test.wantPort || addr != test.wantAddr {
+				t.Fatalf("ResolveRemoteAddr(%q) = (%d, %q), want (%d, %q)", test.input, port, addr, test.wantPort, test.wantAddr)
 			}
 		})
-	}
-}
-
-func TestResolveRemoteAddrRejectsNonNumericPort(t *testing.T) {
-	if _, _, err := ResolveRemoteAddr("example.net:https"); err == nil {
-		t.Fatal("ResolveRemoteAddr() accepted a non-numeric port")
 	}
 }

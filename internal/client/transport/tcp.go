@@ -28,6 +28,7 @@ type TcpTransport struct {
 	controlChannel  net.Conn
 	usageMonitor    *web.Usage
 	restartMutex    sync.Mutex
+	wg              sync.WaitGroup
 	poolConnections int32
 	loadConnections int32
 	controlFlow     chan struct{}
@@ -72,55 +73,52 @@ func NewTCPClient(parentCtx context.Context, config *TcpConfig, logger *logrus.L
 	return client
 }
 
-func (c *TcpTransport) Start() {
-	if c.config.WebPort > 0 {
-		go c.usageMonitor.Monitor()
-	}
-
-	c.config.TunnelStatus = "Disconnected (TCP)"
-
-	go c.channelDialer()
+func (c *TcpTransport) launch(task func()) {
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		task()
+	}()
 }
+
+func (c *TcpTransport) Start() {
+	for {
+		cycleCtx, cycleCancel := context.WithCancel(c.parentctx)
+		c.restartMutex.Lock()
+		c.ctx = cycleCtx
+		c.cancel = cycleCancel
+		c.restartMutex.Unlock()
+
+		c.controlChannel = nil
+		c.poolConnections = 0
+		c.loadConnections = 0
+		c.controlFlow = make(chan struct{}, 100)
+		c.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", c.config.WebPort), cycleCtx, c.config.SnifferLog, c.config.Sniffer, &c.config.TunnelStatus, c.logger)
+		c.config.TunnelStatus = "Disconnected (TCP)"
+
+		if c.config.WebPort > 0 {
+			c.launch(c.usageMonitor.Monitor)
+		}
+		c.launch(c.channelDialer)
+
+		<-cycleCtx.Done()
+		c.wg.Wait()
+		if c.parentctx.Err() != nil {
+			return
+		}
+		if !network.SleepContext(c.parentctx, time.Second) {
+			return
+		}
+	}
+}
+
 func (c *TcpTransport) Restart() {
-	if !c.restartMutex.TryLock() {
-		c.logger.Warn("client is already restarting")
-		return
+	c.restartMutex.Lock()
+	cancel := c.cancel
+	c.restartMutex.Unlock()
+	if cancel != nil {
+		cancel()
 	}
-	defer c.restartMutex.Unlock()
-
-	c.logger.Info("restarting client...")
-
-	// for removing timeout logs
-	level := c.logger.Level
-	c.logger.SetLevel(logrus.FatalLevel)
-
-	if c.cancel != nil {
-		c.cancel()
-	}
-
-	// close control channel connection
-	if c.controlChannel != nil {
-		c.controlChannel.Close()
-	}
-
-	time.Sleep(2 * time.Second)
-
-	ctx, cancel := context.WithCancel(c.parentctx)
-	c.ctx = ctx
-	c.cancel = cancel
-
-	// Re-initialize variables
-	c.controlChannel = nil
-	c.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", c.config.WebPort), ctx, c.config.SnifferLog, c.config.Sniffer, &c.config.TunnelStatus, c.logger)
-	c.config.TunnelStatus = ""
-	c.poolConnections = 0
-	c.loadConnections = 0
-	c.controlFlow = make(chan struct{}, 100)
-
-	// set the log level again
-	c.logger.SetLevel(level)
-
-	go c.Start()
 }
 
 func (c *TcpTransport) channelDialer() {
@@ -135,13 +133,17 @@ func (c *TcpTransport) channelDialer() {
 			rawConn, err := network.TcpDialer(c.ctx, c.config.RemoteAddr, "", c.config.DialTimeOut, c.config.KeepAlive, true, 3, 0, 0, 0)
 			if err != nil {
 				c.logger.Errorf("channel dialer: %v", err)
-				time.Sleep(c.config.RetryInterval)
+				if !network.SleepContext(c.ctx, c.config.RetryInterval) {
+					return
+				}
 				continue
 			}
 			tunnelTCPConn, err := security.ClientTLSConn(c.ctx, rawConn, c.config.TLSConfig)
 			if err != nil {
 				c.logger.Errorf("secure control channel handshake failed: %v", err)
-				time.Sleep(c.config.RetryInterval)
+				if !network.SleepContext(c.ctx, c.config.RetryInterval) {
+					return
+				}
 				continue
 			}
 
@@ -169,7 +171,9 @@ func (c *TcpTransport) channelDialer() {
 					c.logger.Errorf("failed to receive control channel response: %v", err)
 				}
 				tunnelTCPConn.Close() // Close connection on error or timeout
-				time.Sleep(c.config.RetryInterval)
+				if !network.SleepContext(c.ctx, c.config.RetryInterval) {
+					return
+				}
 				continue
 			}
 			// Resetting the deadline (removes any existing deadline)
@@ -177,18 +181,21 @@ func (c *TcpTransport) channelDialer() {
 
 			if security.TokenMatches(c.config.Token, message) {
 				c.controlChannel = tunnelTCPConn
+				context.AfterFunc(c.ctx, func() { _ = tunnelTCPConn.Close() })
 				c.logger.Info("control channel established successfully")
 
 				c.config.TunnelStatus = "Connected (TCP)"
-				go c.poolMaintainer()
-				go c.channelHandler()
+				c.launch(c.poolMaintainer)
+				c.launch(c.channelHandler)
 
 				return
 
 			} else {
 				c.logger.Error("invalid authentication token received; reconnecting")
 				tunnelTCPConn.Close() // Close connection if the token is invalid
-				time.Sleep(c.config.RetryInterval)
+				if !network.SleepContext(c.ctx, c.config.RetryInterval) {
+					return
+				}
 				continue
 			}
 		}
@@ -197,7 +204,7 @@ func (c *TcpTransport) channelDialer() {
 
 func (c *TcpTransport) poolMaintainer() {
 	for i := 0; i < c.config.ConnPoolSize; i++ { //initial pool filling
-		go c.tunnelDialer()
+		c.launch(c.tunnelDialer)
 	}
 
 	// factors
@@ -247,7 +254,7 @@ func (c *TcpTransport) poolMaintainer() {
 				newPoolSize++
 
 				// Add a new connection to the pool
-				go c.tunnelDialer()
+				c.launch(c.tunnelDialer)
 			} else if float64(loadConnections+x) < float64(poolConnectionsAvg)*y && newPoolSize > c.config.ConnPoolSize {
 				c.logger.Debugf("decreasing pool size: %d -> %d, avg pool conn: %d, avg load conn: %d", newPoolSize, newPoolSize-1, poolConnectionsAvg, loadConnections)
 				newPoolSize--
@@ -264,7 +271,7 @@ func (c *TcpTransport) channelHandler() {
 	msgChan := make(chan byte, 1000)
 
 	// Goroutine to handle the blocking ReceiveBinaryString
-	go func() {
+	c.launch(func() {
 		for {
 			select {
 			case <-c.ctx.Done():
@@ -274,14 +281,18 @@ func (c *TcpTransport) channelHandler() {
 				if err != nil {
 					if c.cancel != nil {
 						c.logger.Error("failed to read from control channel. ", err)
-						go c.Restart()
+						c.Restart()
 					}
 					return
 				}
-				msgChan <- msg
+				select {
+				case msgChan <- msg:
+				case <-c.ctx.Done():
+					return
+				}
 			}
 		}
-	}()
+	})
 
 	// Main loop to listen for context cancellation or received messages
 	for {
@@ -300,7 +311,7 @@ func (c *TcpTransport) channelHandler() {
 
 				default:
 					c.logger.Debug("channel signal received, initiating tunnel dialer")
-					go c.tunnelDialer()
+					c.launch(c.tunnelDialer)
 				}
 
 			case utils.SG_HB:
@@ -308,20 +319,20 @@ func (c *TcpTransport) channelHandler() {
 
 			case utils.SG_Closed:
 				c.logger.Warn("control channel has been closed by the server")
-				go c.Restart()
+				c.Restart()
 				return
 
 			case utils.SG_RTT:
 				err := utils.SendBinaryByte(c.controlChannel, utils.SG_RTT)
 				if err != nil {
 					c.logger.Error("failed to send RTT signal, restarting client: ", err)
-					go c.Restart()
+					c.Restart()
 					return
 				}
 
 			default:
 				c.logger.Errorf("unexpected response from channel: %v.", msg)
-				go c.Restart()
+				c.Restart()
 				return
 			}
 		}
@@ -343,6 +354,9 @@ func (c *TcpTransport) tunnelDialer() {
 		c.logger.Errorf("secure tunnel handshake failed: %v", err)
 		return
 	}
+	stopClose := stopClose := context.AfterFunc(c.ctx, func() { _ = tcpConn.Close() })
+	defer stopClose()
+	defer stopClose()
 
 	// Increment active connections counter
 	atomic.AddInt32(&c.poolConnections, 1)

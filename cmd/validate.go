@@ -34,6 +34,9 @@ func validateConfig(cfg *config.Config) error {
 		if err := validateListenAddress(cfg.Server.BindAddr); err != nil {
 			return fmt.Errorf("server bind_addr: %w", err)
 		}
+		if err := validatePortMappings(cfg.Server.Ports); err != nil {
+			return fmt.Errorf("server ports: %w", err)
+		}
 		return nil
 	}
 
@@ -101,4 +104,80 @@ func validateListenAddress(address string) error {
 		return fmt.Errorf("port must be between 1 and 65535")
 	}
 	return nil
+}
+
+func validatePortMappings(mappings []string) error {
+	for i, mapping := range mappings {
+		mapping = strings.TrimSpace(mapping)
+		parts := strings.Split(mapping, "=")
+		if len(parts) < 1 || len(parts) > 2 || strings.TrimSpace(parts[0]) == "" {
+			return fmt.Errorf("mapping %d %q must use local=remote or local-port syntax", i, mapping)
+		}
+
+		local := strings.TrimSpace(parts[0])
+		remote := local
+		if len(parts) == 2 {
+			remote = strings.TrimSpace(parts[1])
+			if remote == "" {
+				return fmt.Errorf("mapping %d %q has an empty remote target", i, mapping)
+			}
+		}
+
+		if strings.Contains(local, "-") && !strings.Contains(local, ":") {
+			rangeParts := strings.Split(local, "-")
+			if len(rangeParts) != 2 {
+				return fmt.Errorf("mapping %d %q has an invalid port range", i, mapping)
+			}
+			start, err := parsePort(rangeParts[0])
+			if err != nil {
+				return fmt.Errorf("mapping %d start port: %w", i, err)
+			}
+			end, err := parsePort(rangeParts[1])
+			if err != nil {
+				return fmt.Errorf("mapping %d end port: %w", i, err)
+			}
+			if end < start {
+				return fmt.Errorf("mapping %d has an end port smaller than its start port", i)
+			}
+		} else if _, err := strconv.Atoi(local); err == nil {
+			if _, err := parsePort(local); err != nil {
+				return fmt.Errorf("mapping %d local port: %w", i, err)
+			}
+		} else {
+			if err := validateListenAddress(local); err != nil {
+				return fmt.Errorf("mapping %d local address: %w", i, err)
+			}
+		}
+
+		if len(parts) == 2 {
+			if err := validateRemoteTarget(remote); err != nil {
+				return fmt.Errorf("mapping %d remote target: %w", i, err)
+			}
+		}
+	}
+	return nil
+}
+
+func validateRemoteTarget(address string) error {
+	if _, err := strconv.Atoi(address); err == nil {
+		_, err = parsePort(address)
+		return err
+	}
+	host, portText, err := net.SplitHostPort(address)
+	if err != nil {
+		return fmt.Errorf("must be a port or host:port (IPv6 addresses must be bracketed): %w", err)
+	}
+	if host == "" {
+		return fmt.Errorf("host must not be empty")
+	}
+	_, err = parsePort(portText)
+	return err
+}
+
+func parsePort(value string) (int, error) {
+	port, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || port < 1 || port > 65535 {
+		return 0, fmt.Errorf("port %q must be an integer between 1 and 65535", value)
+	}
+	return port, nil
 }

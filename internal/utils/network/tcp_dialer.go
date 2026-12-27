@@ -12,8 +12,12 @@ func TcpDialer(ctx context.Context, remoteAddress string, localSrc string, timeo
 	var tcpConn *net.TCPConn
 	var err error
 
-	retries := retry           // Number of retries
-	backoff := 1 * time.Second // Initial backoff duration
+	retries := retry
+	if retries < 1 {
+		retries = 1
+	}
+	backoff := time.Second
+	const maxBackoff = 8 * time.Second
 
 	for i := 0; i < retries; i++ {
 		// Attempt to establish a TCP connection
@@ -29,8 +33,15 @@ func TcpDialer(ctx context.Context, remoteAddress string, localSrc string, timeo
 		}
 
 		// Log retry attempt and wait before retrying
-		time.Sleep(backoff)
-		backoff *= 2 // Exponential backoff (double the wait time after each failure)
+		if !SleepContext(ctx, backoff) {
+			return nil, ctx.Err()
+		}
+		if backoff < maxBackoff {
+			backoff *= 2
+			if backoff > maxBackoff {
+				backoff = maxBackoff
+			}
+		}
 	}
 
 	return nil, err
@@ -48,12 +59,6 @@ func attemptTcpDialer(
 	SO_SNDBUF int,
 	mss int,
 ) (*net.TCPConn, error) {
-
-	//Resolve the address to a TCP address
-	tcpAddr, err := net.ResolveTCPAddr("tcp", remoteAddress)
-	if err != nil {
-		return nil, fmt.Errorf("DNS resolution: %v", err)
-	}
 
 	var localTCPAddr *net.TCPAddr
 	if localSrc != "" {
@@ -108,7 +113,7 @@ func attemptTcpDialer(
 	}
 
 	// Dial the TCP connection with a timeout
-	conn, err := dialer.DialContext(ctx, "tcp", tcpAddr.String())
+	conn, err := dialer.DialContext(ctx, "tcp", remoteAddress)
 	if err != nil {
 		return nil, err
 	}

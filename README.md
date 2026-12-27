@@ -130,7 +130,7 @@ To start using the solution, you'll need to configure both server and client com
     tls_key = "/root/server.key"  # Server private key for all transport modes. (mandatory).
     tls_client_ca = "/etc/backhaul/ca.crt" # CA used to verify the client certificate.
     log_level = "info"            # Log level ("panic", "fatal", "error", "warn", "info", "debug", "trace", optional, default: "info").
-    skip_optz = true              # Skip optimizations performed by Backhaul (default: false)
+    apply_host_tuning = false     # Optional Linux host-wide tuning; disabled by default
     mss = 1360                    # TCP/TCPMux: Maximum Segment Size in bytes; controls max TCP payload size to avoid fragmentation. (default: system-defined)
     so_rcvbuf = 4194304           # TCP/TCPMux: Socket receive buffer size (bytes); larger buffer allows higher throughput on receive side. (default: system-defined)
     so_sndbuf = 1048576           # TCP/TCPMux: Socket send buffer size (bytes); controls send queue size to manage outgoing data flow. (default: system-defined)
@@ -182,7 +182,7 @@ To start using the solution, you'll need to configure both server and client com
    web_port = 2060               # Port number for the web interface or monitoring interface. (optional, set to 0 to disable).
    sniffer_log ="/root/log.json" # Filename used to store network traffic and usage data logs. (optional, default backhaul.json)
    log_level = "info"            # Log level ("panic", "fatal", "error", "warn", "info", "debug", "trace", optional, default: "info").
-   skip_optz = true              # Skip optimizations performed by Backhaul (default: false)
+   apply_host_tuning = false     # Optional Linux host-wide tuning; disabled by default
    mss = 1360                    # TCP/TCPMux: Maximum Segment Size in bytes; controls max TCP payload size to avoid fragmentation. (default: system-defined)
    so_rcvbuf = 1048576           # TCP/TCPMux: Socket receive buffer size (bytes); larger buffer allows higher throughput on receive side. (default: system-defined)
    so_sndbuf = 4194304           # TCP/TCPMux: Socket send buffer size (bytes); controls send queue size to manage outgoing data flow. (default: system-defined)
@@ -633,3 +633,10 @@ Thanks for your support!
 ## Stargazers over time
 [![Stargazers over time](https://starchart.cc/Musixal/Backhaul.svg?variant=light)](https://starchart.cc/Musixal/Backhaul)
 
+
+
+## Host TCP tuning
+
+Backhaul does not modify system-wide network settings or process file-descriptor limits by default. To opt in, add `apply_host_tuning = true` to the active `[server]` or `[client]` section. The setting is Linux-only and applies a small, conservative set of socket/backlog defaults. It is best-effort and logs failures without preventing startup. It raises the process soft file-descriptor limit only up to the hard limit already configured by the operating system; it never changes the hard limit.
+
+The legacy `skip_optz` option is deprecated and no longer enables or disables automatic tuning. Omit `apply_host_tuning` (or set it to `false`) to leave host settings unchanged.

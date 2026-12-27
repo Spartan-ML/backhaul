@@ -2,78 +2,62 @@ package cmd
 
 import (
 	"context"
-
-	"github.com/musix/backhaul/config"
-	"github.com/musix/backhaul/internal/client"
-
-	"github.com/musix/backhaul/internal/server"
-	"github.com/musix/backhaul/internal/utils"
+	"fmt"
 
 	"github.com/BurntSushi/toml"
+	"github.com/musix/backhaul/config"
+	"github.com/musix/backhaul/internal/client"
+	"github.com/musix/backhaul/internal/server"
+	"github.com/musix/backhaul/internal/utils"
 )
 
-var (
-	logger = utils.NewLogger("info")
-)
+var logger = utils.NewLogger("info")
 
-func Run(configPath string, ctx context.Context) {
-	// Load and parse the configuration file
+// Run validates and starts one configuration instance. It returns after the
+// instance has stopped; callers can therefore serialize config reloads.
+func Run(configPath string, ctx context.Context) error {
 	cfg, err := loadConfig(configPath)
 	if err != nil {
-		logger.Fatalf("failed to load configuration: %v", err)
+		return fmt.Errorf("failed to load configuration: %w", err)
 	}
 
-	// Apply defaults and validate credentials before opening any listener.
 	applyDefaults(cfg)
 	if err := validateConfig(cfg); err != nil {
-		logger.Errorf("invalid configuration: %v", err)
-		return
+		return fmt.Errorf("invalid configuration: %w", err)
 	}
 
-	// Determine whether to run as a server or client.
 	if cfg.Server.BindAddr != "" {
-		// Apply temporary TCP optimizations at startup
-		if !cfg.Server.SkipOptz {
+		if cfg.Server.ApplyHostTuning {
 			ApplyTCPTuning()
 		}
-
 		srv, err := server.NewServer(&cfg.Server, ctx)
 		if err != nil {
-			logger.Errorf("failed to initialize secure server: %v", err)
-			return
+			return fmt.Errorf("failed to initialize secure server: %w", err)
 		}
-		go srv.Start()
-
-		// Wait for shutdown signal
-		<-ctx.Done()
+		srv.Start()
 		srv.Stop()
-		logger.Println("shutting down server...")
-	} else {
-		// Apply temporary TCP optimizations at startup
-		if !cfg.Client.SkipOptz {
-			ApplyTCPTuning()
-		}
-
-		clnt, err := client.NewClient(&cfg.Client, ctx)
-		if err != nil {
-			logger.Errorf("failed to initialize secure client: %v", err)
-			return
-		}
-		go clnt.Start()
-
-		// Wait for shutdown signal
-		<-ctx.Done()
-		clnt.Stop()
-		logger.Println("shutting down client...")
-
+		logger.Info("server shutdown completed")
+		return nil
 	}
+
+	if cfg.Client.ApplyHostTuning {
+		ApplyTCPTuning()
+	}
+	clnt, err := client.NewClient(&cfg.Client, ctx)
+	if err != nil {
+		return fmt.Errorf("failed to initialize secure client: %w", err)
+	}
+	clnt.Start()
+	clnt.Stop()
+	logger.Info("client shutdown completed")
+	return nil
 }
 
 // loadConfig loads and parses the TOML configuration file.
 func loadConfig(configPath string) (*config.Config, error) {
 	var cfg config.Config
 	if _, err := toml.DecodeFile(configPath, &cfg); err != nil {
-		return &cfg, err
+		return nil, err
 	}
 	return &cfg, nil
 }

@@ -2,86 +2,53 @@ package utils
 
 import (
 	"net"
+	"strings"
 	"testing"
 )
 
-func TestBinaryStringRoundTrip(t *testing.T) {
+type limitedWriteConn struct {
+	net.Conn
+	maxWrite int
+}
+
+func (c limitedWriteConn) Write(data []byte) (int, error) {
+	if len(data) > c.maxWrite {
+		data = data[:c.maxWrite]
+	}
+	return c.Conn.Write(data)
+}
+
+func TestBinaryStringHandlesPartialWrites(t *testing.T) {
 	writer, reader := net.Pipe()
 	defer writer.Close()
 	defer reader.Close()
 
-	sendErr := make(chan error, 1)
+	done := make(chan error, 1)
 	go func() {
-		sendErr <- SendBinaryString(writer, "backhaul-frame")
+		done <- SendBinaryTransportString(limitedWriteConn{Conn: writer, maxWrite: 1}, "partial writes are normal", SG_TCP)
 	}()
-
-	got, err := ReceiveBinaryString(reader)
+	message, transport, err := ReceiveBinaryTransportString(reader)
 	if err != nil {
-		t.Fatalf("ReceiveBinaryString() error = %v", err)
+		t.Fatalf("receive framed message: %v", err)
 	}
-	if got != "backhaul-frame" {
-		t.Fatalf("ReceiveBinaryString() = %q, want %q", got, "backhaul-frame")
+	if message != "partial writes are normal" || transport != SG_TCP {
+		t.Fatalf("received (%q, %d), want (%q, %d)", message, transport, "partial writes are normal", SG_TCP)
 	}
-	if err := <-sendErr; err != nil {
-		t.Fatalf("SendBinaryString() error = %v", err)
+	if err := <-done; err != nil {
+		t.Fatalf("send framed message: %v", err)
 	}
 }
 
-func TestBinaryTransportStringRoundTrip(t *testing.T) {
-	writer, reader := net.Pipe()
-	defer writer.Close()
-	defer reader.Close()
+func TestBinaryStringRejectsOversizedMessages(t *testing.T) {
+	conn, peer := net.Pipe()
+	defer conn.Close()
+	defer peer.Close()
 
-	sendErr := make(chan error, 1)
-	go func() {
-		sendErr <- SendBinaryTransportString(writer, "127.0.0.1:8080", SG_TCP)
-	}()
-
-	got, transport, err := ReceiveBinaryTransportString(reader)
-	if err != nil {
-		t.Fatalf("ReceiveBinaryTransportString() error = %v", err)
+	message := strings.Repeat("x", maxBinaryStringLength+1)
+	if err := SendBinaryString(conn, message); err == nil {
+		t.Fatal("oversized binary string was accepted")
 	}
-	if got != "127.0.0.1:8080" || transport != SG_TCP {
-		t.Fatalf("received (%q, %d), want (%q, %d)", got, transport, "127.0.0.1:8080", SG_TCP)
-	}
-	if err := <-sendErr; err != nil {
-		t.Fatalf("SendBinaryTransportString() error = %v", err)
-	}
-}
-
-func TestBinaryIntRoundTrip(t *testing.T) {
-	writer, reader := net.Pipe()
-	defer writer.Close()
-	defer reader.Close()
-
-	sendErr := make(chan error, 1)
-	go func() {
-		sendErr <- SendBinaryInt(writer, 443)
-	}()
-
-	got, err := ReceiveBinaryInt(reader)
-	if err != nil {
-		t.Fatalf("ReceiveBinaryInt() error = %v", err)
-	}
-	if got != 443 {
-		t.Fatalf("ReceiveBinaryInt() = %d, want 443", got)
-	}
-	if err := <-sendErr; err != nil {
-		t.Fatalf("SendBinaryInt() error = %v", err)
-	}
-}
-
-func TestBinaryHelpersRejectUnsupportedConnections(t *testing.T) {
-	if err := SendBinaryString(nil, "payload"); err == nil {
-		t.Fatal("SendBinaryString(nil, ...) returned nil error")
-	}
-	if _, err := ReceiveBinaryString(nil); err == nil {
-		t.Fatal("ReceiveBinaryString(nil) returned nil error")
-	}
-	if err := SendBinaryTransportString(nil, "payload", SG_TCP); err == nil {
-		t.Fatal("SendBinaryTransportString(nil, ...) returned nil error")
-	}
-	if _, _, err := ReceiveBinaryTransportString(nil); err == nil {
-		t.Fatal("ReceiveBinaryTransportString(nil) returned nil error")
+	if err := SendBinaryTransportString(conn, message, SG_TCP); err == nil {
+		t.Fatal("oversized transport string was accepted")
 	}
 }

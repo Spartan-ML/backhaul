@@ -54,6 +54,10 @@ For routine leaf-certificate rotation, issue new server and client certificates 
 
 For CA rotation, use an overlap period: distribute a CA bundle containing both the old and new CA certificates to both peers, restart them, issue and deploy the new leaf certificates, verify both directions, then remove the old CA certificate from the trust bundles and restart again. Never distribute the CA private key.
 
+## Host tuning
+
+No system-wide sysctl or file-descriptor changes are made by default. Optional Linux host tuning can be enabled explicitly with `apply_host_tuning = true` in the active role section. It is best-effort, uses conservative buffer/backlog values, and only raises the process soft descriptor limit to the existing hard limit. The legacy `skip_optz` setting is deprecated and has no effect.
+
 ## Operational notes
 
 - Allow the configured TCP control/tunnel port on the server. UDP mode also needs the corresponding UDP port open for DTLS.

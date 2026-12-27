@@ -30,6 +30,7 @@ type WsMuxTransport struct {
 	controlChannel  *websocket.Conn
 	usageMonitor    *web.Usage
 	restartMutex    sync.Mutex
+	wg              sync.WaitGroup
 	poolConnections int32
 	loadConnections int32
 	controlFlow     chan struct{}
@@ -85,56 +86,52 @@ func NewWSMuxClient(parentCtx context.Context, config *WsMuxConfig, logger *logr
 	return client
 }
 
+func (c *WsMuxTransport) launch(task func()) {
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		task()
+	}()
+}
+
 func (c *WsMuxTransport) Start() {
-	if c.config.WebPort > 0 {
-		go c.usageMonitor.Monitor()
+	for {
+		cycleCtx, cycleCancel := context.WithCancel(c.parentctx)
+		c.restartMutex.Lock()
+		c.ctx = cycleCtx
+		c.cancel = cycleCancel
+		c.restartMutex.Unlock()
+
+		c.controlChannel = nil
+		c.poolConnections = 0
+		c.loadConnections = 0
+		c.controlFlow = make(chan struct{}, 100)
+		c.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", c.config.WebPort), cycleCtx, c.config.SnifferLog, c.config.Sniffer, &c.config.TunnelStatus, c.logger)
+		c.config.TunnelStatus = "Disconnected (WSMUX)"
+
+		if c.config.WebPort > 0 {
+			c.launch(c.usageMonitor.Monitor)
+		}
+		c.launch(c.channelDialer)
+
+		<-cycleCtx.Done()
+		c.wg.Wait()
+		if c.parentctx.Err() != nil {
+			return
+		}
+		if !network.SleepContext(c.parentctx, time.Second) {
+			return
+		}
 	}
-
-	c.config.TunnelStatus = fmt.Sprintf("Disconnected (%s)", c.config.Mode)
-
-	go c.channelDialer()
 }
 
 func (c *WsMuxTransport) Restart() {
-	if !c.restartMutex.TryLock() {
-		c.logger.Warn("client is already restarting")
-		return
+	c.restartMutex.Lock()
+	cancel := c.cancel
+	c.restartMutex.Unlock()
+	if cancel != nil {
+		cancel()
 	}
-	defer c.restartMutex.Unlock()
-
-	c.logger.Info("restarting client...")
-
-	// for removing timeout logs
-	level := c.logger.Level
-	c.logger.SetLevel(logrus.FatalLevel)
-
-	if c.cancel != nil {
-		c.cancel()
-	}
-
-	// close control channel connection
-	if c.controlChannel != nil {
-		c.controlChannel.Close()
-	}
-
-	time.Sleep(2 * time.Second)
-
-	ctx, cancel := context.WithCancel(c.parentctx)
-	c.ctx = ctx
-	c.cancel = cancel
-
-	// Re-initialize variables
-	c.controlChannel = nil
-	c.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", c.config.WebPort), ctx, c.config.SnifferLog, c.config.Sniffer, &c.config.TunnelStatus, c.logger)
-	c.config.TunnelStatus = ""
-	c.poolConnections = 0
-	c.loadConnections = 0
-	c.controlFlow = make(chan struct{}, 100)
-
-	// set the log level again
-	c.logger.SetLevel(level)
-
-	go c.Start()
 }
 
 func (c *WsMuxTransport) channelDialer() {
@@ -149,16 +146,21 @@ func (c *WsMuxTransport) channelDialer() {
 			tunnelWSConn, err := network.WebSocketDialer(c.ctx, c.config.RemoteAddr, c.config.EdgeIP, "/channel", c.config.DialTimeOut, c.config.KeepAlive, true, c.config.Token, c.config.Mode, 3, 0, 0, c.config.TLSConfig)
 			if err != nil {
 				c.logger.Errorf("control channel dialer: %v", err)
-				time.Sleep(c.config.RetryInterval)
+				if !network.SleepContext(c.ctx, c.config.RetryInterval) {
+					return
+				}
 				continue
 			}
 			c.controlChannel = tunnelWSConn
+				stopClose := stopClose := context.AfterFunc(c.ctx, func() { _ = tunnelWSConn.Close() })
+	defer stopClose()
+	defer stopClose()
 			c.logger.Info("control channel established successfully")
 
 			c.config.TunnelStatus = fmt.Sprintf("Connected (%s)", c.config.Mode)
 
-			go c.poolMaintainer()
-			go c.channelHandler()
+			c.launch(c.poolMaintainer)
+			c.launch(c.channelHandler)
 
 			return
 		}
@@ -167,7 +169,7 @@ func (c *WsMuxTransport) channelDialer() {
 
 func (c *WsMuxTransport) poolMaintainer() {
 	for i := 0; i < c.config.ConnPoolSize; i++ { //initial pool filling
-		go c.tunnelDialer()
+		c.launch(c.tunnelDialer)
 	}
 
 	// factors
@@ -217,7 +219,7 @@ func (c *WsMuxTransport) poolMaintainer() {
 				newPoolSize++
 
 				// Add a new connection to the pool
-				go c.tunnelDialer()
+				c.launch(c.tunnelDialer)
 			} else if float64(loadConnections+x) < float64(poolConnectionsAvg)*y && newPoolSize > c.config.ConnPoolSize {
 				c.logger.Debugf("decreasing pool size: %d -> %d, avg pool conn: %d, avg load conn: %d", newPoolSize, newPoolSize-1, poolConnectionsAvg, loadConnections)
 				newPoolSize--
@@ -234,7 +236,7 @@ func (c *WsMuxTransport) channelHandler() {
 	msgChan := make(chan byte, 1000)
 
 	// Goroutine to handle the blocking ReceiveBinaryString
-	go func() {
+	c.launch(func() {
 		for {
 			select {
 			case <-c.ctx.Done():
@@ -245,14 +247,18 @@ func (c *WsMuxTransport) channelHandler() {
 				if err != nil {
 					if c.cancel != nil {
 						c.logger.Error("failed to read from channel connection. ", err)
-						go c.Restart()
+						c.Restart()
 					}
 					return
 				}
-				msgChan <- msg[0]
+				select {
+				case msgChan <- msg:
+				case <-c.ctx.Done():
+					return
+				}[0]
 			}
 		}
-	}()
+	})
 
 	for {
 		select {
@@ -269,7 +275,7 @@ func (c *WsMuxTransport) channelHandler() {
 
 				default:
 					c.logger.Debug("channel signal received, initiating tunnel dialer")
-					go c.tunnelDialer()
+					c.launch(c.tunnelDialer)
 				}
 
 			case utils.SG_HB:
@@ -277,19 +283,19 @@ func (c *WsMuxTransport) channelHandler() {
 				err := c.controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_HB})
 				if err != nil {
 					c.logger.Errorf("failed to send heartbeat: %v", msg)
-					go c.Restart()
+					c.Restart()
 					return
 				}
 				c.logger.Trace("heartbeat signal sent successfully")
 
 			case utils.SG_Closed:
 				c.logger.Warn("control channel has been closed by the server")
-				go c.Restart()
+				c.Restart()
 				return
 
 			default:
 				c.logger.Errorf("unexpected response from control channel: %v", msg)
-				go c.Restart()
+				c.Restart()
 				return
 			}
 
@@ -304,9 +310,9 @@ func (c *WsMuxTransport) tunnelDialer() {
 	tunnelWSConn, err := network.WebSocketDialer(c.ctx, c.config.RemoteAddr, c.config.EdgeIP, "/tunnel", c.config.DialTimeOut, c.config.KeepAlive, c.config.Nodelay, c.config.Token, c.config.Mode, 3, 2*1024*1024, 2*1024*1024, c.config.TLSConfig)
 	if err != nil {
 		c.logger.Errorf("tunnel server dialer: %v", err)
-
 		return
 	}
+	context.AfterFunc(c.ctx, func() { _ = tunnelConn.Close() })
 
 	// Increment active connections counter
 	atomic.AddInt32(&c.poolConnections, 1)
@@ -345,7 +351,7 @@ func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn) {
 				continue
 			}
 
-			go c.localDialer(stream, remoteAddr)
+			c.launch(func() { c.localDialer(stream, remoteAddr) })
 		}
 	}
 }

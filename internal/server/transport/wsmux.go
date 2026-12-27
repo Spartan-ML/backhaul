@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"crypto/tls"
 	"fmt"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"github.com/musix/backhaul/internal/security"
 	"github.com/musix/backhaul/internal/utils"
 	"github.com/musix/backhaul/internal/utils/handlers"
+	"github.com/musix/backhaul/internal/utils/network"
 	"github.com/musix/backhaul/internal/web"
 	"github.com/xtaci/smux"
 
@@ -37,6 +39,7 @@ type WsMuxTransport struct {
 	controlChannel *websocket.Conn
 	usageMonitor   *web.Usage
 	restartMutex   sync.Mutex
+	wg             sync.WaitGroup
 	streamCounter  int32
 	sessionCounter int32
 }
@@ -96,60 +99,105 @@ func NewWSMuxServer(parentCtx context.Context, config *WsMuxConfig, logger *logr
 	return server
 }
 
+func (s *WsMuxTransport) launch(task func()) {
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		task()
+	}()
+}
+
 func (s *WsMuxTransport) Start() {
-	// for  webui
-	if s.config.WebPort > 0 {
-		go s.usageMonitor.Monitor()
+	for {
+		cycleCtx, cycleCancel := context.WithCancel(s.parentctx)
+		s.restartMutex.Lock()
+		s.ctx = cycleCtx
+		s.cancel = cycleCancel
+		s.restartMutex.Unlock()
+
+		s.tunnelChannel = make(chan *smux.Session, s.config.ChannelSize)
+		s.localChannel = make(chan LocalTCPConn, s.config.ChannelSize)
+		s.reqNewConnChan = make(chan struct{}, s.config.ChannelSize)
+		s.streamCounter = 0
+		s.sessionCounter = 0
+		s.controlChannel = nil
+		s.config.TunnelStatus = fmt.Sprintf("Disconnected (%s)", "WSMUX")
+		s.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", s.config.WebPort), cycleCtx, s.config.SnifferLog, s.config.Sniffer, &s.config.TunnelStatus, s.logger)
+		if s.config.WebPort > 0 {
+			s.launch(s.usageMonitor.Monitor)
+		}
+		s.launch(s.tunnelListener)
+
+		<-cycleCtx.Done()
+		if s.controlChannel != nil {
+			_ = s.controlChannel.Close()
+		}
+		s.wg.Wait()
+		s.closePendingConnections()
+		if s.parentctx.Err() != nil {
+			return
+		}
+		if !network.SleepContext(s.parentctx, time.Second) {
+			return
+		}
 	}
+}
 
-	s.config.TunnelStatus = fmt.Sprintf("Disconnected (%s)", s.config.Mode)
+func (s *WsMuxTransport) closePendingConnections() {
+	for {
+		select {
+		case session := <-s.tunnelChannel:
+			if session != nil {
+				_ = session.Close()
+			}
+		default:
+			goto closeLocal
+		}
+	}
+closeLocal:
+	for {
+		select {
+		case local := <-s.localChannel:
+			if local.conn != nil {
+				_ = local.conn.Close()
+			}
+		default:
+			return
+		}
+	}
+}
 
-	go s.tunnelListener()
-
+func (s *WsMuxTransport) closePendingConnections() {
+	for {
+		select {
+		case session := <-s.tunnelChannel:
+			if session != nil {
+				_ = session.Close()
+			}
+		default:
+			goto closeLocal
+		}
+	}
+closeLocal:
+	for {
+		select {
+		case local := <-s.localChannel:
+			if local.conn != nil {
+				_ = local.conn.Close()
+			}
+		default:
+			return
+		}
+	}
 }
 
 func (s *WsMuxTransport) Restart() {
-	if !s.restartMutex.TryLock() {
-		s.logger.Warn("server restart already in progress, skipping restart attempt")
-		return
+	s.restartMutex.Lock()
+	cancel := s.cancel
+	s.restartMutex.Unlock()
+	if cancel != nil {
+		cancel()
 	}
-	defer s.restartMutex.Unlock()
-
-	s.logger.Info("restarting server...")
-
-	// for removing timeout logs
-	level := s.logger.Level
-	s.logger.SetLevel(logrus.FatalLevel)
-
-	if s.cancel != nil {
-		s.cancel()
-	}
-
-	// Close control channel connection
-	if s.controlChannel != nil {
-		s.controlChannel.Close()
-	}
-
-	time.Sleep(2 * time.Second)
-
-	ctx, cancel := context.WithCancel(s.parentctx)
-	s.ctx = ctx
-	s.cancel = cancel
-
-	// Re-initialize variables
-	s.tunnelChannel = make(chan *smux.Session, s.config.ChannelSize)
-	s.localChannel = make(chan LocalTCPConn, s.config.ChannelSize)
-	s.reqNewConnChan = make(chan struct{}, s.config.ChannelSize)
-	s.controlChannel = nil
-	s.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", s.config.WebPort), ctx, s.config.SnifferLog, s.config.Sniffer, &s.config.TunnelStatus, s.logger)
-	s.config.TunnelStatus = ""
-	s.streamCounter = 0
-	s.sessionCounter = 0
-
-	// set the log level again
-	s.logger.SetLevel(level)
-
-	go s.Start()
 }
 
 func (s *WsMuxTransport) channelHandler() {
@@ -160,7 +208,7 @@ func (s *WsMuxTransport) channelHandler() {
 	messageChan := make(chan byte, 10)
 
 	// Separate goroutine to continuously listen for messages
-	go func() {
+	s.launch(func() {
 		for {
 			select {
 			case <-s.ctx.Done():
@@ -172,14 +220,22 @@ func (s *WsMuxTransport) channelHandler() {
 				if err != nil {
 					if s.cancel != nil {
 						s.logger.Error("failed to read from channel connection. ", err)
-						go s.Restart()
+						s.Restart()
 					}
 					return
 				}
-				messageChan <- msg[0]
+				if len(msg) == 0 {
+					s.logger.Warn("received an empty control message")
+					continue
+				}
+				select {
+				case messageChan <- msg[0]:
+				case <-s.ctx.Done():
+					return
+				}
 			}
 		}
-	}()
+	})
 
 	for {
 		select {
@@ -190,7 +246,7 @@ func (s *WsMuxTransport) channelHandler() {
 			err := s.controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_Chan})
 			if err != nil {
 				s.logger.Error("failed to send request new connection signal. ", err)
-				go s.Restart()
+				s.Restart()
 				return
 			}
 
@@ -198,7 +254,7 @@ func (s *WsMuxTransport) channelHandler() {
 			err := s.controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_HB})
 			if err != nil {
 				s.logger.Errorf("failed to send heartbeat signal. Error: %v.", err)
-				go s.Restart()
+				s.Restart()
 				return
 			}
 			s.logger.Debug("heartbeat signal sent successfully")
@@ -219,7 +275,7 @@ func (s *WsMuxTransport) channelHandler() {
 
 			default:
 				s.logger.Errorf("unexpected response from channel: %v", msg)
-				go s.Restart()
+				s.Restart()
 				return
 			}
 
@@ -261,17 +317,17 @@ func (s *WsMuxTransport) tunnelListener() {
 				s.logger.Errorf("failed to upgrade connection from %s: %v", r.RemoteAddr, err)
 				return
 			}
-
 			if r.URL.Path == "/channel" {
 				if s.controlChannel != nil {
 					s.logger.Warn("new control channel requested.")
 					s.controlChannel.Close()
 					conn.Close()
-					go s.Restart()
+					s.Restart()
 					return
 				}
 
 				s.controlChannel = conn
+				context.AfterFunc(s.ctx, func() { _ = conn.Close() })
 
 				s.logger.Info("control channel established successfully")
 
@@ -280,13 +336,13 @@ func (s *WsMuxTransport) tunnelListener() {
 					numCPU = 4 // Max allowed handler is 4
 				}
 
-				go s.channelHandler()
-				go s.parsePortMappings()
+				s.launch(s.channelHandler)
+				s.launch(s.parsePortMappings)
 
 				s.logger.Infof("starting %d handle loops on each CPU thread", numCPU)
 
 				for i := 0; i < numCPU; i++ {
-					go s.handleLoop()
+					s.launch(s.handleLoop)
 				}
 
 				s.config.TunnelStatus = fmt.Sprintf("Connected (%s)", s.config.Mode)
@@ -298,6 +354,13 @@ func (s *WsMuxTransport) tunnelListener() {
 					conn.Close()
 					return
 				}
+				s.launch(func() {
+					select {
+					case <-s.ctx.Done():
+						_ = session.Close()
+					case <-session.CloseChan():
+					}
+				})
 				select {
 				case s.tunnelChannel <- session: // ok
 				default:
@@ -315,25 +378,24 @@ func (s *WsMuxTransport) tunnelListener() {
 		return
 	}
 	listener := tls.NewListener(rawListener, s.config.TLSConfig)
+	serveDone := make(chan error, 1)
 	go func() {
 		s.logger.Infof("mutually authenticated WebSocket TLS listener starting on %s", addr)
-		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
-			s.logger.Errorf("WebSocket server stopped: %v", err)
-			s.cancel()
-		}
+		serveDone <- server.Serve(listener)
 	}()
 
 	<-s.ctx.Done()
-
-	// close connection
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer shutdownCancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		s.logger.Warnf("graceful WebSocket shutdown failed: %v; forcing close", err)
+		_ = server.Close()
+	}
 	if s.controlChannel != nil {
 		s.controlChannel.Close()
 	}
-
-	// Gracefully shutdown the server
-	s.logger.Infof("shutting down the websocket server on %s", addr)
-	if err := server.Shutdown(context.Background()); err != nil {
-		s.logger.Errorf("Failed to gracefully shutdown the server: %v", err)
+	if err := <-serveDone; err != nil && err != http.ErrServerClosed {
+		s.logger.Errorf("WebSocket server stopped: %v", err)
 	}
 }
 
@@ -352,32 +414,42 @@ func (s *WsMuxTransport) parsePortMappings() {
 			if strings.Contains(localPortOrRange, "-") {
 				rangeParts := strings.Split(localPortOrRange, "-")
 				if len(rangeParts) != 2 {
-					s.logger.Fatalf("invalid port range format: %s", localPortOrRange)
+					s.logger.Errorf("invalid port range format: %s", localPortOrRange)
+					s.cancel()
+					return
 				}
 
 				// Parse and validate start and end ports
 				startPort, err := strconv.Atoi(strings.TrimSpace(rangeParts[0]))
 				if err != nil || startPort < 1 || startPort > 65535 {
-					s.logger.Fatalf("invalid start port in range: %s", rangeParts[0])
+					s.logger.Errorf("invalid start port in range: %s", rangeParts[0])
+					s.cancel()
+					return
 				}
 
 				endPort, err := strconv.Atoi(strings.TrimSpace(rangeParts[1]))
 				if err != nil || endPort < 1 || endPort > 65535 || endPort < startPort {
-					s.logger.Fatalf("invalid end port in range: %s", rangeParts[1])
+					s.logger.Errorf("invalid end port in range: %s", rangeParts[1])
+					s.cancel()
+					return
 				}
 
 				// Create listeners for all ports in the range
 				for port := startPort; port <= endPort; port++ {
 					localAddr = fmt.Sprintf(":%d", port)
-					go s.localListener(localAddr, strconv.Itoa(port)) // Use port as the remoteAddr
-					time.Sleep(1 * time.Millisecond)                  // for wide port ranges
+					s.launch(func() { s.localListener(localAddr, strconv.Itoa(port)) }) // Use port as the remoteAddr
+					if !network.SleepContext(s.ctx, time.Millisecond) {
+						return
+				}                  // for wide port ranges
 				}
 				continue
 			} else {
 				// Handle single port case
 				port, err := strconv.Atoi(localPortOrRange)
 				if err != nil || port < 1 || port > 65535 {
-					s.logger.Fatalf("invalid port format: %s", localPortOrRange)
+					s.logger.Errorf("invalid port format: %s", localPortOrRange)
+					s.cancel()
+					return
 				}
 				localAddr = fmt.Sprintf(":%d", port)
 			}
@@ -390,55 +462,66 @@ func (s *WsMuxTransport) parsePortMappings() {
 			if strings.Contains(localPortOrRange, "-") {
 				rangeParts := strings.Split(localPortOrRange, "-")
 				if len(rangeParts) != 2 {
-					s.logger.Fatalf("invalid port range format: %s", localPortOrRange)
+					s.logger.Errorf("invalid port range format: %s", localPortOrRange)
+					s.cancel()
+					return
 				}
 
 				// Parse and validate start and end ports
 				startPort, err := strconv.Atoi(strings.TrimSpace(rangeParts[0]))
 				if err != nil || startPort < 1 || startPort > 65535 {
-					s.logger.Fatalf("invalid start port in range: %s", rangeParts[0])
+					s.logger.Errorf("invalid start port in range: %s", rangeParts[0])
+					s.cancel()
+					return
 				}
 
 				endPort, err := strconv.Atoi(strings.TrimSpace(rangeParts[1]))
 				if err != nil || endPort < 1 || endPort > 65535 || endPort < startPort {
-					s.logger.Fatalf("invalid end port in range: %s", rangeParts[1])
+					s.logger.Errorf("invalid end port in range: %s", rangeParts[1])
+					s.cancel()
+					return
 				}
 
 				// Create listeners for all ports in the range
 				for port := startPort; port <= endPort; port++ {
 					localAddr = fmt.Sprintf(":%d", port)
-					go s.localListener(localAddr, remoteAddr)
-					time.Sleep(1 * time.Millisecond) // for wide port ranges
+					s.launch(func() { s.localListener(localAddr, remoteAddr) })
+					if !network.SleepContext(s.ctx, time.Millisecond) {
+						return
+				} // for wide port ranges
 				}
 				continue
 			} else {
 				// Handle single local port case
 				port, err := strconv.Atoi(localPortOrRange)
-				if err == nil && port > 1 && port < 65535 { // format port=remoteAddress
+				if err == nil && port >= 1 && port <= 65535 { // format port=remoteAddress
 					localAddr = fmt.Sprintf(":%d", port)
 				} else {
 					localAddr = localPortOrRange // format ip:port=remoteAddress
 				}
 			}
 		} else {
-			s.logger.Fatalf("invalid port mapping format: %s", portMapping)
+			s.logger.Errorf("invalid port mapping format: %s", portMapping)
+			s.cancel()
+			return
 		}
 		// Start listeners for single port
-		go s.localListener(localAddr, remoteAddr)
+		s.launch(func() { s.localListener(localAddr, remoteAddr) })
 	}
 }
 
 func (s *WsMuxTransport) localListener(localAddr string, remoteAddr string) {
 	listener, err := net.Listen("tcp", localAddr)
 	if err != nil {
-		s.logger.Fatalf("failed to start listener on %s: %v", localAddr, err)
+		s.logger.Errorf("failed to start listener on %s: %v", localAddr, err)
+		s.cancel()
 		return
 	}
 
 	//close local listener after context cancellation
 	defer listener.Close()
 
-	go s.acceptLocalConn(listener, remoteAddr)
+	s.acceptLocalConn(listener, remoteAddr)
 
 	s.logger.Infof("listener started successfully, listening on address: %s", listener.Addr().String())
 
@@ -452,8 +535,11 @@ func (s *WsMuxTransport) acceptLocalConn(listener net.Listener, remoteAddr strin
 			return
 
 		default:
-			conn, err := listener.Accept()
+			conn, err := network.AcceptContext(s.ctx, listener)
 			if err != nil {
+				if s.ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+					return
+				}
 				s.logger.Debugf("failed to accept connection on %s: %v", listener.Addr().String(), err)
 				continue
 			}
@@ -521,7 +607,7 @@ func (s *WsMuxTransport) handleLoop() {
 			// +1 for session counter
 			atomic.AddInt32(&s.sessionCounter, 1)
 
-			go s.handleSession(session)
+			s.launch(func() { s.handleSession(session) })
 		}
 	}
 }
@@ -565,11 +651,11 @@ func (s *WsMuxTransport) handleSession(session *smux.Session) {
 			}
 
 			// Handle data exchange between connections
-			go func() {
+			s.launch(func() {
 				handlers.TCPConnectionHandler(s.ctx, s.config.ProxyProtocol, incomingConn.conn, stream, s.logger, s.usageMonitor, incomingConn.conn.LocalAddr().(*net.TCPAddr).Port, s.config.Sniffer)
 				atomic.AddInt32(&s.streamCounter, -1)
-				<-counter // read signal from the channel
-			}()
+				<-counter
+			})
 		}
 	}
 }

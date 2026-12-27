@@ -70,50 +70,68 @@ func NewDataStore(listenAddr string, shutdownCtx context.Context, snifferLog str
 }
 
 func (m *Usage) Monitor() {
+	defer m.cancelFunc()
+
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", m.handleIndex) // handle index
+	mux.HandleFunc("/", m.handleIndex)
 	mux.HandleFunc("/stats", m.statsHandler)
 	if m.sniffer {
-		mux.HandleFunc("/data", m.handleData) // New route for JSON data
+		mux.HandleFunc("/data", m.handleData)
 	}
 	m.server = &http.Server{
-		Addr:    m.listenAddr,
-		Handler: mux,
+		Addr:              m.listenAddr,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       30 * time.Second,
 	}
 
-	go func() {
-		<-m.shutdownCtx.Done()
-
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-
-		// Attempt to gracefully shut down the server
-		if err := m.server.Shutdown(shutdownCtx); err != nil {
-			m.logger.Errorf("sniffer server shutdown error: %v", err)
-		}
-	}()
-
-	// start save data
+	var saveWG sync.WaitGroup
 	if m.sniffer {
+		saveWG.Add(1)
 		go func() {
-			ticker := time.NewTicker(15 * time.Second) // every 5 seconds
+			defer saveWG.Done()
+			ticker := time.NewTicker(15 * time.Second)
 			defer ticker.Stop()
-
 			for {
 				select {
-				case <-ticker.C:
-					go m.saveUsageData()
 				case <-m.shutdownCtx.Done():
 					return
+				case <-ticker.C:
+					m.saveUsageData()
 				}
 			}
 		}()
 	}
-	// Start the server
-	m.logger.Info("sniffer service listening on port: ", m.listenAddr)
-	if err := m.server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		m.logger.Errorf("sniffer server error: %v", err)
+
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- m.server.ListenAndServe()
+	}()
+
+	m.logger.Info("monitoring service listening on ", m.listenAddr)
+	select {
+	case err := <-serveDone:
+		if err != nil && err != http.ErrServerClosed && m.shutdownCtx.Err() == nil {
+			m.logger.Errorf("monitoring server error: %v", err)
+		}
+	case <-m.shutdownCtx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := m.server.Shutdown(shutdownCtx); err != nil {
+			m.logger.Warnf("monitoring server shutdown failed: %v; forcing close", err)
+			_ = m.server.Close()
+		}
+		cancel()
+		select {
+		case err := <-serveDone:
+			if err != nil && err != http.ErrServerClosed && m.shutdownCtx.Err() == nil {
+				m.logger.Errorf("monitoring server stopped: %v", err)
+			}
+		case <-time.After(time.Second):
+			_ = m.server.Close()
+			<-serveDone
+		}
 	}
+	saveWG.Wait()
 }
 
 //go:embed index.html
@@ -146,7 +164,7 @@ func (m *Usage) handleData(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Usage) statsHandler(w http.ResponseWriter, r *http.Request) {
-	stats, err := m.getSystemStats()
+	stats, err := m.getSystemStats(m.shutdownCtx)
 	if err != nil {
 		m.logger.Error("Error fetching system stats:", err)
 		return
@@ -346,7 +364,7 @@ func (m *Usage) convertBytesToReadable(bytes uint64) string {
 	}
 }
 
-func (m *Usage) getSystemStats() (*SystemStats, error) {
+func (m *Usage) getSystemStats(ctx context.Context) (*SystemStats, error) {
 
 	// Get initial network stats
 	initialStats, err := m.getNetworkStats()
@@ -354,8 +372,14 @@ func (m *Usage) getSystemStats() (*SystemStats, error) {
 		return nil, err
 	}
 
-	// Wait for 1 second
-	time.Sleep(1 * time.Second)
+	// Wait for a one-second measurement interval, but remain cancellable.
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+	}
 
 	// Get updated network stats
 	finalStats, err := m.getNetworkStats()

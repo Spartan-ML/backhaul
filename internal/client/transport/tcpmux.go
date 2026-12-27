@@ -30,6 +30,7 @@ type TcpMuxTransport struct {
 	controlChannel  net.Conn
 	usageMonitor    *web.Usage
 	restartMutex    sync.Mutex
+	wg              sync.WaitGroup
 	poolConnections int32
 	loadConnections int32
 	controlFlow     chan struct{}
@@ -87,57 +88,52 @@ func NewMuxClient(parentCtx context.Context, config *TcpMuxConfig, logger *logru
 	return client
 }
 
+func (c *TcpMuxTransport) launch(task func()) {
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		task()
+	}()
+}
+
 func (c *TcpMuxTransport) Start() {
-	if c.config.WebPort > 0 {
-		go c.usageMonitor.Monitor()
+	for {
+		cycleCtx, cycleCancel := context.WithCancel(c.parentctx)
+		c.restartMutex.Lock()
+		c.ctx = cycleCtx
+		c.cancel = cycleCancel
+		c.restartMutex.Unlock()
+
+		c.controlChannel = nil
+		c.poolConnections = 0
+		c.loadConnections = 0
+		c.controlFlow = make(chan struct{}, 100)
+		c.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", c.config.WebPort), cycleCtx, c.config.SnifferLog, c.config.Sniffer, &c.config.TunnelStatus, c.logger)
+		c.config.TunnelStatus = "Disconnected (TCPMUX)"
+
+		if c.config.WebPort > 0 {
+			c.launch(c.usageMonitor.Monitor)
+		}
+		c.launch(c.channelDialer)
+
+		<-cycleCtx.Done()
+		c.wg.Wait()
+		if c.parentctx.Err() != nil {
+			return
+		}
+		if !network.SleepContext(c.parentctx, time.Second) {
+			return
+		}
 	}
-
-	c.config.TunnelStatus = "Disconnected (TCPMUX)"
-
-	go c.channelDialer()
 }
 
 func (c *TcpMuxTransport) Restart() {
-	if !c.restartMutex.TryLock() {
-		c.logger.Warn("client is already restarting")
-		return
+	c.restartMutex.Lock()
+	cancel := c.cancel
+	c.restartMutex.Unlock()
+	if cancel != nil {
+		cancel()
 	}
-	defer c.restartMutex.Unlock()
-
-	c.logger.Info("restarting client...")
-
-	// for removing timeout logs
-	level := c.logger.Level
-	c.logger.SetLevel(logrus.FatalLevel)
-
-	if c.cancel != nil {
-		c.cancel()
-	}
-
-	// close control channel connection
-	if c.controlChannel != nil {
-		c.controlChannel.Close()
-	}
-
-	time.Sleep(2 * time.Second)
-
-	ctx, cancel := context.WithCancel(c.parentctx)
-	c.ctx = ctx
-	c.cancel = cancel
-
-	// Re-initialize variables
-	c.controlChannel = nil
-	c.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", c.config.WebPort), ctx, c.config.SnifferLog, c.config.Sniffer, &c.config.TunnelStatus, c.logger)
-	c.config.TunnelStatus = ""
-	c.poolConnections = 0
-	c.loadConnections = 0
-	c.controlFlow = make(chan struct{}, 100)
-
-	// set the log level again
-	c.logger.SetLevel(level)
-
-	go c.Start()
-
 }
 
 func (c *TcpMuxTransport) channelDialer() {
@@ -151,13 +147,17 @@ func (c *TcpMuxTransport) channelDialer() {
 			rawConn, err := network.TcpDialer(c.ctx, c.config.RemoteAddr, "", c.config.DialTimeOut, c.config.KeepAlive, true, 3, 0, 0, 0)
 			if err != nil {
 				c.logger.Errorf("channel dialer: %v", err)
-				time.Sleep(c.config.RetryInterval)
+				if !network.SleepContext(c.ctx, c.config.RetryInterval) {
+					return
+				}
 				continue
 			}
 			tunnelConn, err := security.ClientTLSConn(c.ctx, rawConn, c.config.TLSConfig)
 			if err != nil {
 				c.logger.Errorf("secure control channel handshake failed: %v", err)
-				time.Sleep(c.config.RetryInterval)
+				if !network.SleepContext(c.ctx, c.config.RetryInterval) {
+					return
+				}
 				continue
 			}
 
@@ -184,7 +184,9 @@ func (c *TcpMuxTransport) channelDialer() {
 					c.logger.Errorf("failed to receive control channel response: %v", err)
 				}
 				tunnelConn.Close() // Close connection on error or timeout
-				time.Sleep(c.config.RetryInterval)
+				if !network.SleepContext(c.ctx, c.config.RetryInterval) {
+					return
+				}
 				continue
 			}
 			// Resetting the deadline (removes any existing deadline)
@@ -192,18 +194,23 @@ func (c *TcpMuxTransport) channelDialer() {
 
 			if security.TokenMatches(c.config.Token, message) {
 				c.controlChannel = tunnelConn
+				stopClose := stopClose := context.AfterFunc(c.ctx, func() { _ = tunnelConn.Close() })
+	defer stopClose()
+	defer stopClose()
 				c.logger.Info("control channel established successfully")
 
 				c.config.TunnelStatus = "Connected (TCPMux)"
 
-				go c.poolMaintainer()
-				go c.channelHandler()
+				c.launch(c.poolMaintainer)
+				c.launch(c.channelHandler)
 
 				return
 			} else {
 				c.logger.Error("invalid authentication token received; reconnecting")
 				tunnelConn.Close() // Close connection if the token is invalid
-				time.Sleep(c.config.RetryInterval)
+				if !network.SleepContext(c.ctx, c.config.RetryInterval) {
+					return
+				}
 				continue
 			}
 		}
@@ -213,7 +220,7 @@ func (c *TcpMuxTransport) channelDialer() {
 
 func (c *TcpMuxTransport) poolMaintainer() {
 	for i := 0; i < c.config.ConnPoolSize; i++ { //initial pool filling
-		go c.tunnelDialer()
+		c.launch(c.tunnelDialer)
 	}
 
 	// factors
@@ -263,7 +270,7 @@ func (c *TcpMuxTransport) poolMaintainer() {
 				newPoolSize++
 
 				// Add a new connection to the pool
-				go c.tunnelDialer()
+				c.launch(c.tunnelDialer)
 			} else if float64(loadConnections+x) < float64(poolConnectionsAvg)*y && newPoolSize > c.config.ConnPoolSize {
 				c.logger.Debugf("decreasing pool size: %d -> %d, avg pool conn: %d, avg load conn: %d", newPoolSize, newPoolSize-1, poolConnectionsAvg, loadConnections)
 				newPoolSize--
@@ -280,7 +287,7 @@ func (c *TcpMuxTransport) channelHandler() {
 	msgChan := make(chan byte, 1000)
 
 	// Goroutine to handle the blocking ReceiveBinaryString
-	go func() {
+	c.launch(func() {
 		for {
 			select {
 			case <-c.ctx.Done():
@@ -290,14 +297,18 @@ func (c *TcpMuxTransport) channelHandler() {
 				if err != nil {
 					if c.cancel != nil {
 						c.logger.Error("failed to read from control channel. ", err)
-						go c.Restart()
+						c.Restart()
 					}
 					return
 				}
-				msgChan <- msg
+				select {
+				case msgChan <- msg:
+				case <-c.ctx.Done():
+					return
+				}
 			}
 		}
-	}()
+	})
 
 	// Main loop to listen for context cancellation or received messages
 	for {
@@ -316,7 +327,7 @@ func (c *TcpMuxTransport) channelHandler() {
 
 				default:
 					c.logger.Debug("channel signal received, initiating tunnel dialer")
-					go c.tunnelDialer()
+					c.launch(c.tunnelDialer)
 				}
 
 			case utils.SG_HB:
@@ -324,12 +335,12 @@ func (c *TcpMuxTransport) channelHandler() {
 
 			case utils.SG_Closed:
 				c.logger.Warn("control channel has been closed by the server")
-				go c.Restart()
+				c.Restart()
 				return
 
 			default:
 				c.logger.Errorf("unexpected response from channel: %v.", msg)
-				go c.Restart()
+				c.Restart()
 				return
 			}
 
@@ -351,6 +362,7 @@ func (c *TcpMuxTransport) tunnelDialer() {
 		c.logger.Errorf("secure tunnel handshake failed: %v", err)
 		return
 	}
+	context.AfterFunc(c.ctx, func() { _ = tunnelConn.Close() })
 
 	// Increment active connections counter
 	atomic.AddInt32(&c.poolConnections, 1)
@@ -389,7 +401,7 @@ func (c *TcpMuxTransport) handleSession(tunnelConn net.Conn) {
 				continue
 			}
 
-			go c.localDialer(stream, remoteAddr)
+			c.launch(func() { c.localDialer(stream, remoteAddr) })
 		}
 	}
 }

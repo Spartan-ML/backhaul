@@ -134,3 +134,43 @@ func TestValidateConfigRejectsOversizedOrUnsafeToken(t *testing.T) {
 		t.Fatal("application token containing control characters was accepted")
 	}
 }
+
+func TestValidatePortMappings(t *testing.T) {
+	valid := []string{
+		"443",
+		"1000-1010",
+		"443=127.0.0.1:443",
+		"8443=example.test:443",
+		"443=[2001:db8::1]:443",
+		"127.0.0.1:8080=localhost:80",
+		"9000-9010=127.0.0.1:9000",
+	}
+	for _, mapping := range valid {
+		t.Run(mapping, func(t *testing.T) {
+			if err := validatePortMappings([]string{mapping}); err != nil {
+				t.Fatalf("valid mapping rejected: %v", err)
+			}
+		})
+	}
+
+	invalid := []string{
+		"",
+		"0",
+		"65536",
+		"10-0",
+		"100-99",
+		"443=",
+		"443=example.test:",
+		"443=2001:db8::1:443",
+		"localhost:bad=127.0.0.1:80",
+		"1=127.0.0.1:65536",
+		"443=one=two",
+	}
+	for _, mapping := range invalid {
+		t.Run("reject_"+mapping, func(t *testing.T) {
+			if err := validatePortMappings([]string{mapping}); err == nil {
+				t.Fatalf("invalid mapping %q was accepted", mapping)
+			}
+		})
+	}
+}

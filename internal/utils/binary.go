@@ -7,206 +7,132 @@ import (
 	"net"
 )
 
-func SendBinaryString(conn interface{}, message string) error {
-	// Header size
-	const headerSize = 2
+const maxBinaryStringLength = 1<<16 - 1
 
-	// Create a buffer with the appropriate size for the message
-	buf := make([]byte, headerSize+len(message))
-
-	// Encode the length of the message as a big-endian 2-byte unsigned integer
-	binary.BigEndian.PutUint16(buf[:headerSize], uint16(len(message)))
-
-	// Copy the message into the buffer after the length
-	copy(buf[headerSize:], message)
-
-	switch c := conn.(type) {
-	case net.Conn:
-		// Send the buffer over the connection
-		if _, err := c.Write(buf); err != nil {
-			return fmt.Errorf("failed to send message: %w", err)
+func writeFull(conn net.Conn, data []byte) error {
+	for len(data) > 0 {
+		n, err := conn.Write(data)
+		if n > 0 {
+			data = data[n:]
 		}
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+	}
+	return nil
+}
 
-	default:
-		// Handle unsupported connection types
+func validateBinaryString(message string) error {
+	if len(message) > maxBinaryStringLength {
+		return fmt.Errorf("message is %d bytes; maximum framed message is %d bytes", len(message), maxBinaryStringLength)
+	}
+	return nil
+}
+
+func SendBinaryString(conn interface{}, message string) error {
+	if err := validateBinaryString(message); err != nil {
+		return err
+	}
+	c, ok := conn.(net.Conn)
+	if !ok {
 		return fmt.Errorf("unsupported connection type: %T", conn)
 	}
-	// Successful
+	buf := make([]byte, 2+len(message))
+	binary.BigEndian.PutUint16(buf[:2], uint16(len(message)))
+	copy(buf[2:], message)
+	if err := writeFull(c, buf); err != nil {
+		return fmt.Errorf("failed to send message: %w", err)
+	}
 	return nil
 }
 
 func ReceiveBinaryString(conn interface{}) (string, error) {
-	// Header size
-	const headerSize = 2
-
-	// Create a buffer to read the first 2 bytes (the length of the message)
-	lenBuf := make([]byte, headerSize)
-
-	switch c := conn.(type) {
-	case net.Conn:
-		// Read exactly 2 bytes for the message length
-		if _, err := io.ReadFull(c, lenBuf); err != nil {
-			return "", fmt.Errorf("failed to read message length from net.Conn: %w", err)
-		}
-
-	default:
+	c, ok := conn.(net.Conn)
+	if !ok {
 		return "", fmt.Errorf("unsupported connection type: %T", conn)
 	}
-
-	// Decode the length of the message from the 2-byte buffer
-	messageLength := binary.BigEndian.Uint16(lenBuf[:2])
-
-	// Create a buffer of the appropriate size to hold the message
-	messageBuf := make([]byte, messageLength)
-
-	switch c := conn.(type) {
-	case net.Conn:
-		if _, err := io.ReadFull(c, messageBuf); err != nil {
-			return "", fmt.Errorf("failed to read message from net.Conn: %w", err)
-		}
-
-	default:
-		return "", fmt.Errorf("unsupported connection type: %T", conn)
+	var header [2]byte
+	if _, err := io.ReadFull(c, header[:]); err != nil {
+		return "", fmt.Errorf("failed to read message length: %w", err)
 	}
-
-	// Convert the message buffer to a string and return it
-	return string(messageBuf), nil
+	message := make([]byte, int(binary.BigEndian.Uint16(header[:])))
+	if _, err := io.ReadFull(c, message); err != nil {
+		return "", fmt.Errorf("failed to read message: %w", err)
+	}
+	return string(message), nil
 }
 
 func SendBinaryTransportString(conn interface{}, message string, transport byte) error {
-	// Header size
-	const headerSize = 3
-
-	// Create a buffer with the appropriate size for the message
-	buf := make([]byte, headerSize+len(message))
-
-	// Encode the length of the message as a big-endian 2-byte unsigned integer
-	binary.BigEndian.PutUint16(buf[:headerSize], uint16(len(message)))
-
-	// encode the transport tyope
-	buf[2] = transport
-
-	// Copy the message into the buffer after the length
-	copy(buf[headerSize:], message)
-
-	switch c := conn.(type) {
-	case net.Conn:
-		// Send the buffer over the connection
-		if _, err := c.Write(buf); err != nil {
-			return fmt.Errorf("failed to send message: %w", err)
-		}
-
-	default:
-		// Handle unsupported connection types
+	if err := validateBinaryString(message); err != nil {
+		return err
+	}
+	c, ok := conn.(net.Conn)
+	if !ok {
 		return fmt.Errorf("unsupported connection type: %T", conn)
 	}
-	// Successful
+	buf := make([]byte, 3+len(message))
+	binary.BigEndian.PutUint16(buf[:2], uint16(len(message)))
+	buf[2] = transport
+	copy(buf[3:], message)
+	if err := writeFull(c, buf); err != nil {
+		return fmt.Errorf("failed to send transport message: %w", err)
+	}
 	return nil
 }
 
 func ReceiveBinaryTransportString(conn interface{}) (string, byte, error) {
-	// Header size
-	const headerSize = 3
-
-	// Create a buffer to read the first 2 bytes (the length of the message)
-	lenBuf := make([]byte, headerSize)
-
-	switch c := conn.(type) {
-	case net.Conn:
-		// Read exactly 2 bytes for the message length
-		if _, err := io.ReadFull(c, lenBuf); err != nil {
-			return "", 0, fmt.Errorf("failed to read message length from net.Conn: %w", err)
-		}
-
-	default:
+	c, ok := conn.(net.Conn)
+	if !ok {
 		return "", 0, fmt.Errorf("unsupported connection type: %T", conn)
 	}
-
-	// Decode the length of the message from the 2-byte buffer
-	messageLength := binary.BigEndian.Uint16(lenBuf[:2])
-
-	// decode the transport
-	transport := lenBuf[2]
-
-	// Create a buffer of the appropriate size to hold the message
-	messageBuf := make([]byte, messageLength)
-
-	switch c := conn.(type) {
-	case net.Conn:
-		if _, err := io.ReadFull(c, messageBuf); err != nil {
-			return "", 0, fmt.Errorf("failed to read message from net.Conn: %w", err)
-		}
-
-	default:
-		return "", 0, fmt.Errorf("unsupported connection type: %T", conn)
+	var header [3]byte
+	if _, err := io.ReadFull(c, header[:]); err != nil {
+		return "", 0, fmt.Errorf("failed to read transport message header: %w", err)
 	}
-
-	// Convert the message buffer to a string and return it
-	return string(messageBuf), transport, nil
+	message := make([]byte, int(binary.BigEndian.Uint16(header[:2])))
+	if _, err := io.ReadFull(c, message); err != nil {
+		return "", 0, fmt.Errorf("failed to read transport message: %w", err)
+	}
+	return string(message), header[2], nil
 }
 
-// SendPort sends the port number as a 2-byte big-endian unsigned integer.
+// SendBinaryInt sends a port number as a two-byte big-endian unsigned integer.
 func SendBinaryInt(conn net.Conn, port uint16) error {
-	// Create a 2-byte slice to hold the port number
-	buf := make([]byte, 2)
-
-	// Encode the port number as a big-endian 2-byte unsigned integer
-	binary.BigEndian.PutUint16(buf, port)
-
-	// Send the 2-byte buffer over the connection
-	if _, err := conn.Write(buf); err != nil {
+	var buf [2]byte
+	binary.BigEndian.PutUint16(buf[:], port)
+	if err := writeFull(conn, buf[:]); err != nil {
 		return fmt.Errorf("failed to send port number %d: %w", port, err)
 	}
-
-	// Successful
 	return nil
 }
 
-// ReceivePort reads a 2-byte big-endian unsigned integer directly from the connection
 func ReceiveBinaryInt(conn net.Conn) (uint16, error) {
-	var port uint16
-
-	// Use binary.Read to read the port directly from the connection
-	err := binary.Read(conn, binary.BigEndian, &port)
-	if err != nil {
-		return 0, fmt.Errorf("failed to read port number from connection: %w", err)
+	var buf [2]byte
+	if _, err := io.ReadFull(conn, buf[:]); err != nil {
+		return 0, fmt.Errorf("failed to read port number: %w", err)
 	}
-
-	// Successful
-	return port, nil
+	return binary.BigEndian.Uint16(buf[:]), nil
 }
 
 func SendBinaryByte(conn interface{}, message byte) error {
-	// Create a 1-byte buffer and send the message
-	messageBuf := [1]byte{message}
-
-	switch c := conn.(type) {
-	case net.Conn:
-		if _, err := c.Write(messageBuf[:]); err != nil {
-			return fmt.Errorf("failed to read message from net.Conn: %w", err)
-		}
-
-	default:
+	c, ok := conn.(net.Conn)
+	if !ok {
 		return fmt.Errorf("unsupported connection type: %T", conn)
 	}
-
-	// Successful
+	buf := [1]byte{message}
+	if err := writeFull(c, buf[:]); err != nil {
+		return fmt.Errorf("failed to send byte: %w", err)
+	}
 	return nil
 }
 
 func ReceiveBinaryByte(conn net.Conn) (byte, error) {
-	var messageBuf [1]byte
-
-	switch c := conn.(type) {
-	case net.Conn:
-		if _, err := io.ReadFull(c, messageBuf[:]); err != nil {
-			return 0, fmt.Errorf("failed to read message from net.Conn: %w", err)
-		}
-
-	default:
-		return 0, fmt.Errorf("unsupported connection type: %T", conn)
+	var buf [1]byte
+	if _, err := io.ReadFull(conn, buf[:]); err != nil {
+		return 0, fmt.Errorf("failed to read byte: %w", err)
 	}
-
-	// Convert the message buffer to a string and return it
-	return messageBuf[0], nil
+	return buf[0], nil
 }

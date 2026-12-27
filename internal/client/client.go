@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"time"
+	"sync"
 
 	"github.com/musix/backhaul/internal/security"
 	"github.com/musix/backhaul/internal/utils"
@@ -13,8 +14,6 @@ import (
 
 	"github.com/musix/backhaul/internal/client/transport"
 
-	"net/http"
-	_ "net/http/pprof"
 
 	"github.com/sirupsen/logrus"
 )
@@ -27,6 +26,7 @@ type Client struct {
 	logger      *logrus.Logger
 	tlsConfig   *tls.Config
 	dtlsOptions []dtls.ClientOption
+	wg sync.WaitGroup
 }
 
 func NewClient(cfg *config.ClientConfig, parentCtx context.Context) (*Client, error) {
@@ -49,14 +49,23 @@ func NewClient(cfg *config.ClientConfig, parentCtx context.Context) (*Client, er
 	}, nil
 }
 
-// Run starts the client and begins dialing the tunnel server
+// launch tracks a transport worker until its blocking Start method returns.
+func (c *Client) launch(task func()) {
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		task()
+	}()
+}
+
+// Start starts the selected transport and waits for all of its workers to stop.
 func (c *Client) Start() {
 	// for pprof
 	if c.config.PPROF {
-		go func() {
+		c.launch(func() {
 			c.logger.Info("pprof started at port 6061")
-			http.ListenAndServe("127.0.0.1:6061", nil)
-		}()
+			utils.ServeHTTP(c.ctx, "127.0.0.1:6061", nil, c.logger)
+		})
 	}
 
 	c.logger.Infof("client with remote address %s started successfully", c.config.RemoteAddr)
@@ -81,7 +90,7 @@ func (c *Client) Start() {
 			SO_SNDBUF:      c.config.SO_SNDBUF,
 		}
 		tcpClient := transport.NewTCPClient(c.ctx, tcpConfig, c.logger)
-		go tcpClient.Start()
+		c.launch(tcpClient.Start)
 
 	case config.TCPMUX:
 		tcpMuxConfig := &transport.TcpMuxConfig{
@@ -106,7 +115,7 @@ func (c *Client) Start() {
 			SO_SNDBUF:        c.config.SO_SNDBUF,
 		}
 		tcpMuxClient := transport.NewMuxClient(c.ctx, tcpMuxConfig, c.logger)
-		go tcpMuxClient.Start()
+		c.launch(tcpMuxClient.Start)
 
 	case config.WS, config.WSS:
 		WsConfig := &transport.WsConfig{
@@ -126,7 +135,7 @@ func (c *Client) Start() {
 			TLSConfig:      c.tlsConfig,
 		}
 		WsClient := transport.NewWSClient(c.ctx, WsConfig, c.logger)
-		go WsClient.Start()
+		c.launch(WsClient.Start)
 
 	case config.WSMUX, config.WSSMUX:
 		wsMuxConfig := &transport.WsMuxConfig{
@@ -150,7 +159,7 @@ func (c *Client) Start() {
 			TLSConfig:        c.tlsConfig,
 		}
 		wsMuxClient := transport.NewWSMuxClient(c.ctx, wsMuxConfig, c.logger)
-		go wsMuxClient.Start()
+		c.launch(wsMuxClient.Start)
 
 	case config.UDP:
 		udpConfig := &transport.UdpConfig{
@@ -167,15 +176,17 @@ func (c *Client) Start() {
 			AggressivePool: c.config.AggressivePool,
 		}
 		udpClient := transport.NewUDPClient(c.ctx, udpConfig, c.logger)
-		go udpClient.Start()
+		c.launch(udpClient.Start)
 
 	default:
-		c.logger.Fatal("invalid transport type: ", c.config.Transport)
+		c.logger.Errorf("invalid transport type: %q", c.config.Transport)
+		c.cancel()
 	}
 
 	<-c.ctx.Done()
+	c.wg.Wait()
 
-	c.logger.Info("all workers stopped successfully")
+	c.logger.Info("all client transport workers stopped")
 
 	// suppress other logs
 	c.logger.SetLevel(logrus.FatalLevel)

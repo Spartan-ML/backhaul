@@ -39,7 +39,8 @@ type ServerConfig struct {
 	Heartbeat        int           `toml:"heartbeat"`
 	MuxCon           int           `toml:"mux_con"`
 	AcceptUDP        bool          `toml:"accept_udp"`
-	SkipOptz         bool          `toml:"skip_optz"`
+	SkipOptz         bool          `toml:"skip_optz"` // deprecated; host tuning is now opt-in
+	ApplyHostTuning  bool          `toml:"apply_host_tuning"`
 	MSS              int           `toml:"mss"`
 	SO_RCVBUF        int           `toml:"so_rcvbuf"`
 	SO_SNDBUF        int           `toml:"so_sndbuf"`
@@ -73,7 +74,8 @@ type ClientConfig struct {
 	DialTimeout      int           `toml:"dial_timeout"`
 	AggressivePool   bool          `toml:"aggressive_pool"`
 	EdgeIP           string        `toml:"edge_ip"`
-	SkipOptz         bool          `toml:"skip_optz"`
+	SkipOptz         bool          `toml:"skip_optz"` // deprecated; host tuning is now opt-in
+	ApplyHostTuning  bool          `toml:"apply_host_tuning"`
 	MSS              int           `toml:"mss"`
 	SO_RCVBUF        int           `toml:"so_rcvbuf"`
 	SO_SNDBUF        int           `toml:"so_sndbuf"`

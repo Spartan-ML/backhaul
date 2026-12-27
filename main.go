@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"flag"
 	"fmt"
 	"os"
@@ -14,98 +15,119 @@ import (
 	"github.com/musix/backhaul/internal/utils"
 )
 
-var (
-	logger     = utils.NewLogger("info")
-	configPath *string
-	ctx        context.Context
-	cancel     context.CancelFunc
-)
+var logger = utils.NewLogger("info")
 
-// Define the version of the application
 const version = "v0.7.2"
 
 func main() {
-	configPath = flag.String("c", "", "path to the configuration file (TOML format)")
+	configPath := flag.String("c", "", "path to the configuration file (TOML format)")
 	showVersion := flag.Bool("v", false, "print the version and exit")
-
 	flag.Parse()
 
-	// If the version flag is provided, print the version and exit
 	if *showVersion {
 		fmt.Println(version)
-		os.Exit(0)
+		return
 	}
-
-	// Check if the configPath is provided
 	if *configPath == "" {
 		logger.Fatalf("Usage: %s -c /path/to/config.toml", flag.CommandLine.Name())
 	}
 
-	// Create a context for graceful shutdown handling
-	ctx, cancel = context.WithCancel(context.Background())
-
-	// Set up signal handling for graceful shutdown
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
-
-	go cmd.Run(*configPath, ctx)
-	go hotReload()
-
-	<-sigChan
-
-	cancel()
-
-	time.Sleep(1 * time.Second)
-}
-
-func hotReload() {
-	// Get initial modification time of the config file
-	lastModTime, err := getLastModTime(*configPath)
+	absPath, err := filepath.Abs(*configPath)
 	if err != nil {
-		logger.Fatalf("Error getting modification time: %v", err)
+		logger.Fatalf("resolve configuration path: %v", err)
 	}
 
-	ticker := time.NewTicker(2 * time.Second)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := runConfigManager(ctx, absPath, 2*time.Second, cmd.Run); err != nil {
+		logger.Fatalf("configuration manager: %v", err)
+	}
+}
+
+// runConfigManager serializes config reloads: the previous instance must return
+// before a replacement starts. This prevents overlapping listeners and mutable
+// package-global contexts during repeated file changes.
+func runConfigManager(ctx context.Context, configPath string, interval time.Duration, run func(string, context.Context) error) error {
+	lastFingerprint, err := getConfigFingerprint(configPath)
+	if err != nil {
+		return fmt.Errorf("read initial configuration snapshot: %w", err)
+	}
+
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+
+	var instanceCancel context.CancelFunc
+	var instanceDone <-chan error
+	startInstance := func() {
+		instanceCtx, cancel := context.WithCancel(ctx)
+		done := make(chan error, 1)
+		instanceCancel = cancel
+		instanceDone = done
+		go func() {
+			done <- run(configPath, instanceCtx)
+		}()
+	}
+	startInstance()
 
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			if instanceCancel != nil {
+				instanceCancel()
+			}
+			if instanceDone != nil {
+				<-instanceDone
+			}
+			return nil
+
+		case runErr := <-instanceDone:
+			instanceDone = nil
+			instanceCancel = nil
+			if runErr != nil {
+				logger.Errorf("configuration instance stopped: %v; waiting for a configuration change", runErr)
+			} else if ctx.Err() == nil {
+				logger.Warn("configuration instance stopped unexpectedly; waiting for a configuration change")
+			}
+
 		case <-ticker.C:
-			modTime, err := getLastModTime(*configPath)
+			fingerprint, err := getConfigFingerprint(configPath)
 			if err != nil {
-				logger.Errorf("Error checking file modification time: %v", err)
+				logger.Errorf("read configuration snapshot: %v", err)
+				continue
+			}
+			if fingerprint == lastFingerprint {
 				continue
 			}
 
-			// If the modification time has changed, reload the app
-			if modTime.After(lastModTime) {
-				logger.Info("Config file changed, reloading application")
+			logger.Info("configuration changed; stopping the current instance before reloading")
+			if instanceCancel != nil {
+				instanceCancel()
+				select {
+				case <-instanceDone:
+				case <-ctx.Done():
+					return nil
+				}
+				instanceCancel = nil
+				instanceDone = nil
+			}
 
-				// Cancel the previous context to stop the old running instance
-				cancel()
-
-				time.Sleep(2 * time.Second)
-
-				// Create a new context for the new instance
-				newCtx, newCancel := context.WithCancel(context.Background())
-				go cmd.Run(*configPath, newCtx)
-
-				// Update the last modification time and the context
-				lastModTime = modTime
-				ctx = newCtx
-				cancel = newCancel
+			lastFingerprint = fingerprint
+			if ctx.Err() == nil {
+				startInstance()
 			}
 		}
 	}
 }
 
-func getLastModTime(file string) (time.Time, error) {
-	absPath, _ := filepath.Abs(file)
-	fileInfo, err := os.Stat(absPath)
+func getConfigFingerprint(file string) ([32]byte, error) {
+	absPath, err := filepath.Abs(file)
 	if err != nil {
-		return time.Time{}, err
+		return [32]byte{}, err
 	}
-	return fileInfo.ModTime(), nil
+	contents, err := os.ReadFile(absPath)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return sha256.Sum256(contents), nil
 }

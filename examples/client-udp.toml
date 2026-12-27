@@ -11,5 +11,5 @@ retry_interval = 3
 keepalive_period = 75
 dial_timeout = 10
 log_level = "info"
-skip_optz = true
+apply_host_tuning = false
 web_port = 0

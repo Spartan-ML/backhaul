@@ -3,9 +3,8 @@ package server
 import (
 	"context"
 	"crypto/tls"
-	"net/http"
-	_ "net/http/pprof"
 	"time"
+	"sync"
 
 	"github.com/musix/backhaul/config"
 	"github.com/musix/backhaul/internal/security"
@@ -23,6 +22,7 @@ type Server struct {
 	logger      *logrus.Logger
 	tlsConfig   *tls.Config
 	dtlsOptions []dtls.ServerOption
+	wg sync.WaitGroup
 }
 
 func NewServer(cfg *config.ServerConfig, parentCtx context.Context) (*Server, error) {
@@ -45,13 +45,22 @@ func NewServer(cfg *config.ServerConfig, parentCtx context.Context) (*Server, er
 	}, nil
 }
 
+func (s *Server) launch(task func()) {
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		task()
+	}()
+}
+
+// Start starts the selected transport and waits for its workers to stop.
 func (s *Server) Start() {
 	// for pprof and debugging
 	if s.config.PPROF {
-		go func() {
+		s.launch(func() {
 			s.logger.Info("pprof started at port 6060")
-			http.ListenAndServe("127.0.0.1:6060", nil)
-		}()
+			utils.ServeHTTP(s.ctx, "127.0.0.1:6060", nil, s.logger)
+		})
 	}
 
 	switch s.config.Transport {
@@ -76,7 +85,7 @@ func (s *Server) Start() {
 		}
 
 		tcpServer := transport.NewTCPServer(s.ctx, tcpConfig, s.logger)
-		go tcpServer.Start()
+		s.launch(tcpServer.Start)
 
 	case config.TCPMUX:
 		tcpMuxConfig := &transport.TcpMuxConfig{
@@ -103,7 +112,7 @@ func (s *Server) Start() {
 		}
 
 		tcpMuxServer := transport.NewTcpMuxServer(s.ctx, tcpMuxConfig, s.logger)
-		go tcpMuxServer.Start()
+		s.launch(tcpMuxServer.Start)
 
 	case config.WS, config.WSS:
 		wsConfig := &transport.WsConfig{
@@ -124,7 +133,7 @@ func (s *Server) Start() {
 		}
 
 		wsServer := transport.NewWSServer(s.ctx, wsConfig, s.logger)
-		go wsServer.Start()
+		s.launch(wsServer.Start)
 
 	case config.WSMUX, config.WSSMUX:
 		wsMuxConfig := &transport.WsMuxConfig{
@@ -151,7 +160,7 @@ func (s *Server) Start() {
 		}
 
 		wsMuxServer := transport.NewWSMuxServer(s.ctx, wsMuxConfig, s.logger)
-		go wsMuxServer.Start()
+		s.launch(wsMuxServer.Start)
 
 	case config.UDP:
 		udpConfig := &transport.UdpConfig{
@@ -168,7 +177,7 @@ func (s *Server) Start() {
 		}
 
 		udpServer := transport.NewUDPServer(s.ctx, udpConfig, s.logger)
-		go udpServer.Start()
+		s.launch(udpServer.Start)
 
 	default:
 		s.logger.Errorf("invalid transport type: %q", s.config.Transport)
@@ -177,8 +186,9 @@ func (s *Server) Start() {
 	}
 
 	<-s.ctx.Done()
+	s.wg.Wait()
 
-	s.logger.Info("all workers stopped successfully")
+	s.logger.Info("all server transport workers stopped")
 
 }
 
