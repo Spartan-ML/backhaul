@@ -1,0 +1,61 @@
+name: Milestone 3 format and verify
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+concurrency:
+  group: milestone-3-format-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  format-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache-dependency-path: go.sum
+
+      - name: Format sources and tidy dependencies
+        run: |
+          gofmt -w $(git ls-files '*.go')
+          go mod tidy
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add $(git ls-files '*.go') go.mod go.sum
+          if ! git diff --cached --quiet; then
+            git commit -m "Format and tidy Milestone 3 reliability changes"
+            git push origin HEAD:main
+          fi
+
+      - name: Verify dependencies
+        run: go mod verify
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Race tests
+        run: go test -race ./...
+
+      - name: Package build
+        run: go build ./...
+
+      - name: Cross-compile release targets
+        shell: bash
+        run: |
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            export GOOS="${target%/*}"
+            export GOARCH="${target#*/}"
+            CGO_ENABLED=0 go build -trimpath ./...
+          done
