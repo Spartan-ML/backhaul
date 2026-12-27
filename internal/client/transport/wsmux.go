@@ -250,8 +250,12 @@ func (c *WsMuxTransport) channelHandler() {
 					}
 					return
 				}
+				if len(msg) != 1 {
+					c.logger.Warnf("ignoring malformed control message of %d bytes", len(msg))
+					continue
+				}
 				select {
-				case msgChan <- msg:
+				case msgChan <- msg[0]:
 				case <-c.ctx.Done():
 					return
 				}
@@ -311,7 +315,8 @@ func (c *WsMuxTransport) tunnelDialer() {
 		c.logger.Errorf("tunnel server dialer: %v", err)
 		return
 	}
-	context.AfterFunc(c.ctx, func() { _ = tunnelConn.Close() })
+	stopClose := context.AfterFunc(c.ctx, func() { _ = tunnelWSConn.Close() })
+	defer stopClose()
 
 	// Increment active connections counter
 	atomic.AddInt32(&c.poolConnections, 1)

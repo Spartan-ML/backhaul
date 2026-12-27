@@ -806,17 +806,6 @@ func (s *UdpTransport) closeActiveConnections() {
 	}
 }
 
-func (s *UdpTransport) closeActiveConnections() {
-	s.activeMu.Lock()
-	connections := make([]*TunnelUDPConn, 0, len(s.activeConnections))
-	for _, conn := range s.activeConnections {
-		connections = append(connections, conn)
-	}
-	s.activeMu.Unlock()
-	for _, conn := range connections {
-		conn.Close()
-	}
-}
 
 func (s *UdpTransport) keepAlive(conn *TunnelUDPConn) {
 	ticker := time.NewTicker(s.config.Heartbeat)

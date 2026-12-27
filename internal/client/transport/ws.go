@@ -236,8 +236,12 @@ func (c *WsTransport) channelHandler() {
 					return
 				}
 
+				if len(msg) != 1 {
+					c.logger.Warnf("ignoring malformed control message of %d bytes", len(msg))
+					continue
+				}
 				select {
-				case msgChan <- msg:
+				case msgChan <- msg[0]:
 				case <-c.ctx.Done():
 					return
 				}

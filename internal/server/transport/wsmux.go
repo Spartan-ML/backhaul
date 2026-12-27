@@ -167,29 +167,6 @@ closeLocal:
 	}
 }
 
-func (s *WsMuxTransport) closePendingConnections() {
-	for {
-		select {
-		case session := <-s.tunnelChannel:
-			if session != nil {
-				_ = session.Close()
-			}
-		default:
-			goto closeLocal
-		}
-	}
-closeLocal:
-	for {
-		select {
-		case local := <-s.localChannel:
-			if local.conn != nil {
-				_ = local.conn.Close()
-			}
-		default:
-			return
-		}
-	}
-}
 
 func (s *WsMuxTransport) Restart() {
 	s.restartMutex.Lock()
