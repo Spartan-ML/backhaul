@@ -46,4 +46,3 @@ func ApplyTCPTuning() {
 	}
 	logger.Infof("process file-descriptor soft limit raised to existing hard limit: %d", limit.Cur)
 }
-

@@ -62,7 +62,7 @@ func attemptTcpDialer(
 
 	var (
 		localTCPAddr *net.TCPAddr
-		err error
+		err          error
 	)
 	if localSrc != "" {
 		localTCPAddr, err = net.ResolveTCPAddr("tcp", localSrc)

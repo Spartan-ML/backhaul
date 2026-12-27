@@ -3,8 +3,8 @@ package client
 import (
 	"context"
 	"crypto/tls"
-	"time"
 	"sync"
+	"time"
 
 	"github.com/musix/backhaul/internal/security"
 	"github.com/musix/backhaul/internal/utils"
@@ -13,7 +13,6 @@ import (
 	"github.com/musix/backhaul/config"
 
 	"github.com/musix/backhaul/internal/client/transport"
-
 
 	"github.com/sirupsen/logrus"
 )
@@ -26,7 +25,7 @@ type Client struct {
 	logger      *logrus.Logger
 	tlsConfig   *tls.Config
 	dtlsOptions []dtls.ClientOption
-	wg sync.WaitGroup
+	wg          sync.WaitGroup
 }
 
 func NewClient(cfg *config.ClientConfig, parentCtx context.Context) (*Client, error) {

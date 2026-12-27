@@ -2,8 +2,8 @@ package transport
 
 import (
 	"context"
-	"errors"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"runtime"
@@ -347,7 +347,7 @@ func (s *TcpMuxTransport) tunnelListener() {
 
 	s.logger.Infof("server started successfully, listening on address: %s", listener.Addr().String())
 
-		s.acceptTunnelConn(listener)
+	s.acceptTunnelConn(listener)
 
 	<-s.ctx.Done()
 }
@@ -473,7 +473,7 @@ func (s *TcpMuxTransport) parsePortMappings() {
 					s.launch(func() { s.localListener(localAddr, strconv.Itoa(port)) }) // Use port as the remoteAddr
 					if !network.SleepContext(s.ctx, time.Millisecond) {
 						return
-				}                  // for wide port ranges
+					} // for wide port ranges
 				}
 				continue
 			} else {
@@ -521,7 +521,7 @@ func (s *TcpMuxTransport) parsePortMappings() {
 					s.launch(func() { s.localListener(localAddr, remoteAddr) })
 					if !network.SleepContext(s.ctx, time.Millisecond) {
 						return
-				} // for wide port ranges
+					} // for wide port ranges
 				}
 				continue
 			} else {

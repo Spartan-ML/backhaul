@@ -4,11 +4,11 @@ import "testing"
 
 func TestResolveRemoteAddr(t *testing.T) {
 	tests := []struct {
-		name string
-		input string
+		name     string
+		input    string
 		wantPort int
 		wantAddr string
-		wantErr bool
+		wantErr  bool
 	}{
 		{name: "port only", input: "443", wantPort: 443, wantAddr: "127.0.0.1:443"},
 		{name: "hostname", input: "example.com:8443", wantPort: 8443, wantAddr: "example.com:8443"},

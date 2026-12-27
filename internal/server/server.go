@@ -3,8 +3,8 @@ package server
 import (
 	"context"
 	"crypto/tls"
-	"time"
 	"sync"
+	"time"
 
 	"github.com/musix/backhaul/config"
 	"github.com/musix/backhaul/internal/security"
@@ -22,7 +22,7 @@ type Server struct {
 	logger      *logrus.Logger
 	tlsConfig   *tls.Config
 	dtlsOptions []dtls.ServerOption
-	wg sync.WaitGroup
+	wg          sync.WaitGroup
 }
 
 func NewServer(cfg *config.ServerConfig, parentCtx context.Context) (*Server, error) {

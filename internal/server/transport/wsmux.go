@@ -2,8 +2,8 @@ package transport
 
 import (
 	"context"
-	"errors"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -166,7 +166,6 @@ closeLocal:
 		}
 	}
 }
-
 
 func (s *WsMuxTransport) Restart() {
 	s.restartMutex.Lock()
@@ -417,7 +416,7 @@ func (s *WsMuxTransport) parsePortMappings() {
 					s.launch(func() { s.localListener(localAddr, strconv.Itoa(port)) }) // Use port as the remoteAddr
 					if !network.SleepContext(s.ctx, time.Millisecond) {
 						return
-				}                  // for wide port ranges
+					} // for wide port ranges
 				}
 				continue
 			} else {
@@ -465,7 +464,7 @@ func (s *WsMuxTransport) parsePortMappings() {
 					s.launch(func() { s.localListener(localAddr, remoteAddr) })
 					if !network.SleepContext(s.ctx, time.Millisecond) {
 						return
-				} // for wide port ranges
+					} // for wide port ranges
 				}
 				continue
 			} else {

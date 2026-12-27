@@ -152,8 +152,8 @@ func (c *WsMuxTransport) channelDialer() {
 				continue
 			}
 			c.controlChannel = tunnelWSConn
-				stopClose := context.AfterFunc(c.ctx, func() { _ = tunnelWSConn.Close() })
-	defer stopClose()
+			stopClose := context.AfterFunc(c.ctx, func() { _ = tunnelWSConn.Close() })
+			defer stopClose()
 			c.logger.Info("control channel established successfully")
 
 			c.config.TunnelStatus = fmt.Sprintf("Connected (%s)", c.config.Mode)

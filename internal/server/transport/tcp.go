@@ -2,8 +2,8 @@ package transport
 
 import (
 	"context"
-	"errors"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"runtime"
@@ -326,7 +326,7 @@ func (s *TcpTransport) tunnelListener() {
 
 	s.logger.Infof("server started successfully, listening on address: %s", listener.Addr().String())
 
-		s.acceptTunnelConn(listener)
+	s.acceptTunnelConn(listener)
 
 	<-s.ctx.Done()
 }
@@ -432,7 +432,7 @@ func (s *TcpTransport) parsePortMappings() {
 					s.launch(func() { s.startListeners(localAddr, strconv.Itoa(port)) }) // Use port as the remoteAddr
 					if !network.SleepContext(s.ctx, time.Millisecond) {
 						return
-				}                   // for wide port ranges
+					} // for wide port ranges
 				}
 				continue
 			} else {
@@ -480,7 +480,7 @@ func (s *TcpTransport) parsePortMappings() {
 					s.launch(func() { s.startListeners(localAddr, remoteAddr) })
 					if !network.SleepContext(s.ctx, time.Millisecond) {
 						return
-				} // for wide port ranges
+					} // for wide port ranges
 				}
 				continue
 			} else {
@@ -613,7 +613,9 @@ func (s *TcpTransport) handleLoop() {
 					}
 
 					// Handle data exchange between connections
-					s.launch(func() { handlers.TCPConnectionHandler(s.ctx, s.config.ProxyProtocol, localConn.conn, tunnelConn, s.logger, s.usageMonitor, localConn.conn.LocalAddr().(*net.TCPAddr).Port, s.config.Sniffer) })
+					s.launch(func() {
+						handlers.TCPConnectionHandler(s.ctx, s.config.ProxyProtocol, localConn.conn, tunnelConn, s.logger, s.usageMonitor, localConn.conn.LocalAddr().(*net.TCPAddr).Port, s.config.Sniffer)
+					})
 					break loop
 
 				}

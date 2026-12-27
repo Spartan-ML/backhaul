@@ -2,8 +2,8 @@ package transport
 
 import (
 	"context"
-	"errors"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -235,10 +235,10 @@ func (s *UdpTransport) channelHandler() {
 					return
 				}
 				select {
-					case messageChan <- message:
-					case <-s.ctx.Done():
-						return
-					}
+				case messageChan <- message:
+				case <-s.ctx.Done():
+					return
+				}
 			}
 		}
 	})
@@ -573,86 +573,86 @@ func (s *UdpTransport) localListener(localAddr, remoteAddr string) {
 				continue
 			}
 
-				// Create a unique identifier for the connection based on IP and port
-				key := addr.String()
+			// Create a unique identifier for the connection based on IP and port
+			key := addr.String()
 
-				mu.Lock()
-				// Check if the connection is already active
-				if existingConn, exists := activeConnections[key]; exists {
-					// If connection is active and not closed, send payload
-					select {
-					case existingConn.payload <- append([]byte(nil), buf[:n]...):
-						s.logger.Tracef("buffered %d bytes for existing connection %s", n, addr.String())
-					default:
-						s.logger.Warnf("payload channel for connection %s is full, dropping UDP packet", addr.String())
-					}
-					mu.Unlock()
-					continue
-				}
-
-				mu.Unlock()
-
-				flowKey := listener.LocalAddr().String() + "|" + key
-				s.activeMu.Lock()
-				if _, exists := s.activeLocalFlows[flowKey]; exists {
-					s.activeMu.Unlock()
-					continue
-				}
-				if len(s.activeLocalFlows) >= maxActiveUDPFlows {
-					s.activeMu.Unlock()
-					s.logger.Warnf("local UDP flow limit reached; dropping packet from %s", addr)
-					continue
-				}
-				s.activeLocalFlows[flowKey] = struct{}{}
-				s.activeMu.Unlock()
-
-				// Keep a bounded queue for each UDP peer to cap per-client memory use.
-				payloadChan := make(chan []byte, maxDTLSPayloadQueue)
-
-				// Build the UDP connection object
-				newUDPConn := LocalUDPConn{
-					key:         flowKey,
-					timeCreated: time.Now().UnixMilli(), // Just for debugging
-					payload:     payloadChan,
-					remoteAddr:  remoteAddr,
-					listener:    listener,
-					addr:        addr,
-				}
-
-				mu.Lock()
-				// Store the new connection
-				activeConnections[key] = &newUDPConn
-				mu.Unlock()
-
+			mu.Lock()
+			// Check if the connection is already active
+			if existingConn, exists := activeConnections[key]; exists {
+				// If connection is active and not closed, send payload
 				select {
-				case udpChan <- &newUDPConn:
-					s.logger.Debugf("accepted UDP connection from %s", addr.String())
-					select {
+				case existingConn.payload <- append([]byte(nil), buf[:n]...):
+					s.logger.Tracef("buffered %d bytes for existing connection %s", n, addr.String())
+				default:
+					s.logger.Warnf("payload channel for connection %s is full, dropping UDP packet", addr.String())
+				}
+				mu.Unlock()
+				continue
+			}
+
+			mu.Unlock()
+
+			flowKey := listener.LocalAddr().String() + "|" + key
+			s.activeMu.Lock()
+			if _, exists := s.activeLocalFlows[flowKey]; exists {
+				s.activeMu.Unlock()
+				continue
+			}
+			if len(s.activeLocalFlows) >= maxActiveUDPFlows {
+				s.activeMu.Unlock()
+				s.logger.Warnf("local UDP flow limit reached; dropping packet from %s", addr)
+				continue
+			}
+			s.activeLocalFlows[flowKey] = struct{}{}
+			s.activeMu.Unlock()
+
+			// Keep a bounded queue for each UDP peer to cap per-client memory use.
+			payloadChan := make(chan []byte, maxDTLSPayloadQueue)
+
+			// Build the UDP connection object
+			newUDPConn := LocalUDPConn{
+				key:         flowKey,
+				timeCreated: time.Now().UnixMilli(), // Just for debugging
+				payload:     payloadChan,
+				remoteAddr:  remoteAddr,
+				listener:    listener,
+				addr:        addr,
+			}
+
+			mu.Lock()
+			// Store the new connection
+			activeConnections[key] = &newUDPConn
+			mu.Unlock()
+
+			select {
+			case udpChan <- &newUDPConn:
+				s.logger.Debugf("accepted UDP connection from %s", addr.String())
+				select {
 				case payloadChan <- append([]byte(nil), buf[:n]...):
 				default:
 					s.logger.Warnf("new UDP peer queue full for %s; dropping initial packet", addr)
 				}
 
-					// Request a new TCP connection
-					select {
-					case s.reqNewConnChan <- struct{}{}:
-						// Successfully requested a new TCP connection
-					default:
-						// The channel is full, do nothing
-						s.logger.Warn("channel is full, cannot request a new connection")
-					}
-
+				// Request a new TCP connection
+				select {
+				case s.reqNewConnChan <- struct{}{}:
+					// Successfully requested a new TCP connection
 				default:
-					s.logger.Warn("UDP channel is full, dropping packet.")
-					// Close the newly created connection as it couldn't be added
-					close(newUDPConn.payload)
-					mu.Lock()
-					delete(activeConnections, key)
-					mu.Unlock()
-					s.activeMu.Lock()
-					delete(s.activeLocalFlows, flowKey)
-					s.activeMu.Unlock()
+					// The channel is full, do nothing
+					s.logger.Warn("channel is full, cannot request a new connection")
 				}
+
+			default:
+				s.logger.Warn("UDP channel is full, dropping packet.")
+				// Close the newly created connection as it couldn't be added
+				close(newUDPConn.payload)
+				mu.Lock()
+				delete(activeConnections, key)
+				mu.Unlock()
+				s.activeMu.Lock()
+				delete(s.activeLocalFlows, flowKey)
+				s.activeMu.Unlock()
+			}
 
 		}
 	}
@@ -805,7 +805,6 @@ func (s *UdpTransport) closeActiveConnections() {
 		conn.Close()
 	}
 }
-
 
 func (s *UdpTransport) keepAlive(conn *TunnelUDPConn) {
 	ticker := time.NewTicker(s.config.Heartbeat)

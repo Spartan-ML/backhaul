@@ -2,8 +2,8 @@ package transport
 
 import (
 	"context"
-	"errors"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -144,7 +144,6 @@ closeLocal:
 		}
 	}
 }
-
 
 func (s *WsTransport) Restart() {
 	s.restartMutex.Lock()
@@ -390,7 +389,7 @@ func (s *WsTransport) parsePortMappings() {
 					s.launch(func() { s.localListener(localAddr, strconv.Itoa(port)) }) // Use port as the remoteAddr
 					if !network.SleepContext(s.ctx, time.Millisecond) {
 						return
-				}                  // for wide port ranges
+					} // for wide port ranges
 				}
 				continue
 			} else {
@@ -438,7 +437,7 @@ func (s *WsTransport) parsePortMappings() {
 					s.launch(func() { s.localListener(localAddr, remoteAddr) })
 					if !network.SleepContext(s.ctx, time.Millisecond) {
 						return
-				} // for wide port ranges
+					} // for wide port ranges
 				}
 				continue
 			} else {
@@ -571,7 +570,9 @@ func (s *WsTransport) handleLoop() {
 						continue loop
 					}
 					// Handle data exchange between connections
-					s.launch(func() { handlers.WSConnectionHandler(s.ctx, tunnelConnection.conn, localConn.conn, s.logger, s.usageMonitor, localConn.conn.LocalAddr().(*net.TCPAddr).Port, s.config.Sniffer) })
+					s.launch(func() {
+						handlers.WSConnectionHandler(s.ctx, tunnelConnection.conn, localConn.conn, s.logger, s.usageMonitor, localConn.conn.LocalAddr().(*net.TCPAddr).Port, s.config.Sniffer)
+					})
 					break loop
 				}
 			}

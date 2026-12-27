@@ -195,7 +195,7 @@ func (c *TcpMuxTransport) channelDialer() {
 			if security.TokenMatches(c.config.Token, message) {
 				c.controlChannel = tunnelConn
 				stopClose := context.AfterFunc(c.ctx, func() { _ = tunnelConn.Close() })
-	defer stopClose()
+				defer stopClose()
 				c.logger.Info("control channel established successfully")
 
 				c.config.TunnelStatus = "Connected (TCPMux)"
