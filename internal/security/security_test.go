@@ -213,9 +213,15 @@ func TestMutualDTLSHandshake(t *testing.T) {
 	}
 	defer serverConn.Close()
 
+	handshaker, ok := serverConn.(interface {
+		HandshakeContext(context.Context) error
+	})
+	if !ok {
+		t.Fatal("accepted DTLS connection does not expose HandshakeContext")
+	}
 	serverHandshakeErr := make(chan error, 1)
 	go func() {
-		serverHandshakeErr <- serverConn.HandshakeContext(ctx)
+		serverHandshakeErr <- handshaker.HandshakeContext(ctx)
 	}()
 	if err := clientConn.HandshakeContext(ctx); err != nil {
 		t.Fatalf("DTLS client handshake failed: %v", err)
