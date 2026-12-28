@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -80,6 +81,9 @@ func NewDataStore(listenAddr string, shutdownCtx context.Context, snifferLog str
 func (m *Usage) Monitor() {
 	defer m.cancelFunc()
 
+	_, port, addrErr := net.SplitHostPort(m.listenAddr)
+	monitoringEnabled := addrErr != nil || port != "0"
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", m.handleIndex)
 	mux.HandleFunc("/stats", m.statsHandler)
@@ -87,11 +91,13 @@ func (m *Usage) Monitor() {
 	if m.sniffer {
 		mux.HandleFunc("/data", m.handleData)
 	}
-	m.server = &http.Server{
-		Addr:              m.listenAddr,
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
-		IdleTimeout:       30 * time.Second,
+	if monitoringEnabled {
+		m.server = &http.Server{
+			Addr:              m.listenAddr,
+			Handler:           mux,
+			ReadHeaderTimeout: 5 * time.Second,
+			IdleTimeout:       30 * time.Second,
+		}
 	}
 
 	var saveWG sync.WaitGroup
@@ -110,6 +116,17 @@ func (m *Usage) Monitor() {
 				}
 			}
 		}()
+	}
+
+	if !monitoringEnabled {
+		if !m.sniffer {
+			return
+		}
+		m.logger.Info("usage persistence enabled without the monitoring HTTP interface")
+		<-m.shutdownCtx.Done()
+		saveWG.Wait()
+		m.saveUsageData()
+		return
 	}
 
 	serveDone := make(chan error, 1)
@@ -141,6 +158,9 @@ func (m *Usage) Monitor() {
 		}
 	}
 	saveWG.Wait()
+	if m.sniffer {
+		m.saveUsageData()
+	}
 }
 
 //go:embed index.html
