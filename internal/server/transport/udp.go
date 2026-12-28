@@ -398,7 +398,7 @@ func (s *UdpTransport) acceptTunnelConn(listener net.Listener) {
 }
 
 func (s *UdpTransport) readTunnelConn(conn *TunnelUDPConn) {
-	buf := make([]byte, maxDTLSPayloadSize)
+	buf := make([]byte, maxDTLSPayloadSize+1)
 	for {
 		n, err := conn.conn.Read(buf)
 		if err != nil {
@@ -410,6 +410,10 @@ func (s *UdpTransport) readTunnelConn(conn *TunnelUDPConn) {
 			delete(s.activeConnections, conn.key)
 			s.activeMu.Unlock()
 			return
+		}
+		if n > maxDTLSPayloadSize {
+			s.logger.Warnf("dropping oversized DTLS datagram (%d bytes, maximum %d)", n, maxDTLSPayloadSize)
+			continue
 		}
 		if n == 0 {
 			continue
@@ -559,7 +563,7 @@ func (s *UdpTransport) localListener(localAddr, remoteAddr string) {
 	s.logger.Infof("UDP listener started successfully, listening on address: %s", listener.LocalAddr().String())
 
 	// Buffer for UDP reads
-	buf := make([]byte, 16*1024)
+	buf := make([]byte, maxDTLSPayloadSize+1)
 
 	// Track active connections
 	activeConnections := map[string]*LocalUDPConn{}
@@ -588,6 +592,11 @@ func (s *UdpTransport) localListener(localAddr, remoteAddr string) {
 			}
 
 			// Create a unique identifier for the connection based on IP and port
+			if n > maxDTLSPayloadSize {
+				s.logger.Warnf("dropping oversized local UDP datagram (%d bytes, maximum %d) from %s", n, maxDTLSPayloadSize, addr)
+				continue
+			}
+
 			key := addr.String()
 
 			mu.Lock()
