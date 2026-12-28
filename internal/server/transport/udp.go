@@ -21,10 +21,11 @@ import (
 
 const (
 	maxActiveDTLSSessions = 256
-	maxDTLSPayloadSize      = 16 * 1024
-	maxUDPReadBufferSize    = 65535
-	maxDTLSPayloadQueue     = 32
+	maxDTLSPayloadSize    = 16 * 1024
+	maxUDPReadBufferSize  = 65535
+	maxDTLSPayloadQueue   = 32
 	maxActiveUDPFlows     = 256
+
 )
 
 type UdpTransport struct {
