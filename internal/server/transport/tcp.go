@@ -36,6 +36,7 @@ type TcpTransport struct {
 	restartMutex   sync.Mutex
 	wg             sync.WaitGroup
 	usageMonitor   *web.Usage
+	activeUDPFlows atomic.Int32
 	rtt            atomic.Int64 // in ms, for UDP
 }
 
