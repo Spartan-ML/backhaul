@@ -39,3 +39,50 @@ func TestSignalPoolDecreaseQueuesSignal(t *testing.T) {
 		t.Fatalf("queued signals = %d, want 1", len(queue))
 	}
 }
+
+func TestReservePoolSlotHonorsHardLimit(t *testing.T) {
+	var inUse int32
+	for i := 0; i < maxDynamicPoolConnections; i++ {
+		if !reservePoolSlot(&inUse) {
+			t.Fatalf("reservation %d was rejected below the limit", i+1)
+		}
+	}
+	if reservePoolSlot(&inUse) {
+		t.Fatal("reservation succeeded beyond the hard limit")
+	}
+	releasePoolSlot(&inUse)
+	if !reservePoolSlot(&inUse) {
+		t.Fatal("released slot could not be reserved again")
+	}
+}
+
+func TestReservePoolSlotIsSafeUnderConcurrency(t *testing.T) {
+	var inUse int32
+	var accepted int32
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < maxDynamicPoolConnections*4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if reservePoolSlot(&inUse) {
+				atomic.AddInt32(&accepted, 1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if got := atomic.LoadInt32(&accepted); got != maxDynamicPoolConnections {
+		t.Fatalf("successful reservations = %d, want %d", got, maxDynamicPoolConnections)
+	}
+	if got := atomic.LoadInt32(&inUse); got != maxDynamicPoolConnections {
+		t.Fatalf("slots in use = %d, want %d", got, maxDynamicPoolConnections)
+	}
+	for i := int32(0); i < maxDynamicPoolConnections; i++ {
+		releasePoolSlot(&inUse)
+	}
+	if got := atomic.LoadInt32(&inUse); got != 0 {
+		t.Fatalf("slots after cleanup = %d, want 0", got)
+	}
+}
