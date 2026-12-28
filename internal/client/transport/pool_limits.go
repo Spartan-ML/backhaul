@@ -10,7 +10,6 @@ func poolCanGrow(current int) bool {
 	return current < maxDynamicPoolConnections
 }
 
-
 // signalPoolDecrease queues a request to suppress one replacement connection.
 // It never blocks pool maintenance when the queue is full or the transport is
 // shutting down.
