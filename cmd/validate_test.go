@@ -139,6 +139,7 @@ func TestValidatePortMappings(t *testing.T) {
 	valid := []string{
 		"443",
 		"1000-1010",
+		"443-600=5201",
 		"443=127.0.0.1:443",
 		"8443=example.test:443",
 		"443=[2001:db8::1]:443",
