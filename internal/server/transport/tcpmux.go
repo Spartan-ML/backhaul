@@ -368,97 +368,99 @@ func (s *TcpMuxTransport) tunnelListener() {
 }
 
 func (s *TcpMuxTransport) acceptTunnelConn(listener net.Listener) {
+	limiter := newHandshakeLimiter(maxConcurrentServerHandshakes)
 	for {
-		select {
-		case <-s.ctx.Done():
+		if s.ctx.Err() != nil {
 			return
-		default:
-			s.logger.Debugf("waiting for accept incoming tunnel connection on %s", listener.Addr().String())
-			conn, err := network.AcceptContext(s.ctx, listener)
-			if err != nil {
-				if s.ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
-					return
-				}
-				s.logger.Debugf("failed to accept tunnel connection on %s: %v", listener.Addr().String(), err)
-				continue
+		}
+		conn, err := network.AcceptContext(s.ctx, listener)
+		if err != nil {
+			if s.ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return
 			}
+			s.logger.Debugf("failed to accept tunnel connection on %s: %v", listener.Addr(), err)
+			continue
+		}
 
-			//discard any non tcp connection
-			tcpConn := network.UnderlyingTCPConn(conn)
-			if tcpConn == nil {
-				s.logger.Warnf("discarding non-TCP tunnel connection from %s", conn.RemoteAddr())
-				_ = conn.Close()
-				continue
-			}
+		if !limiter.TryAcquire() {
+			s.logger.Warnf("server handshake capacity reached; rejecting connection from %s", conn.RemoteAddr())
+			_ = conn.Close()
+			continue
+		}
+		s.launch(func() {
+			defer limiter.Release()
+			s.handleTunnelConn(conn)
+		})
+	}
+}
 
-			// Drop tunnel sessions from a different peer than the authenticated control channel.
-			controlChannel := s.getControlChannel()
-			if controlChannel != nil {
-				expectedAddr, expectedOK := controlChannel.RemoteAddr().(*net.TCPAddr)
-				actualAddr, actualOK := tcpConn.RemoteAddr().(*net.TCPAddr)
-				if !expectedOK || !actualOK || !expectedAddr.IP.Equal(actualAddr.IP) {
-					s.logger.Debugf("suspicious tunnel connection from %s; authenticated control peer is %s", tcpConn.RemoteAddr(), controlChannel.RemoteAddr())
-					_ = tcpConn.Close()
-					continue
-				}
-			}
+func (s *TcpMuxTransport) handleTunnelConn(conn net.Conn) {
+	tcpConn := network.UnderlyingTCPConn(conn)
+	if tcpConn == nil {
+		s.logger.Warnf("discarding non-TCP tunnel connection from %s", conn.RemoteAddr())
+		_ = conn.Close()
+		return
+	}
 
-			// trying to set tcpnodelay
-			if !s.config.Nodelay {
-				if err := tcpConn.SetNoDelay(s.config.Nodelay); err != nil {
-					s.logger.Warnf("failed to set TCP_NODELAY for %s: %v", tcpConn.RemoteAddr().String(), err)
-				} else {
-					s.logger.Tracef("TCP_NODELAY disabled for %s", tcpConn.RemoteAddr().String())
-				}
-			}
-
-			// Set keep-alive settings
-			if err := tcpConn.SetKeepAlive(true); err != nil {
-				s.logger.Warnf("failed to enable TCP keep-alive for %s: %v", tcpConn.RemoteAddr().String(), err)
-			} else {
-				s.logger.Tracef("TCP keep-alive enabled for %s", tcpConn.RemoteAddr().String())
-			}
-			if err := tcpConn.SetKeepAlivePeriod(s.config.KeepAlive); err != nil {
-				s.logger.Warnf("failed to set TCP keep-alive period for %s: %v", tcpConn.RemoteAddr().String(), err)
-			}
-
-			secureConn, handshakeErr := completeServerTLSHandshake(s.ctx, conn)
-			if handshakeErr != nil {
-				if s.ctx.Err() == nil {
-					s.logger.Debugf("rejecting TCPMUX connection from %s: %v", tcpConn.RemoteAddr(), handshakeErr)
-				}
-				continue
-			}
-			conn = secureConn
-
-			// try to establish a new channel
-			if controlChannel == nil {
-				s.logger.Info("control channel not found, attempting to establish a new session")
-				select {
-				case s.handshakeChannel <- conn: // ok
-				default:
-					s.logger.Warnf("control channel handshake in progress...")
-					conn.Close()
-				}
-				continue
-			}
-
-			session, err := smux.Client(conn, s.smuxConfig)
-			if err != nil {
-				s.logger.Errorf("failed to create MUX session for connection %s: %v", conn.RemoteAddr().String(), err)
-				conn.Close()
-				continue
-			}
-
-			select {
-			case s.tunnelChannel <- session: // ok
-			default:
-				s.logger.Warnf("tunnel listener channel is full, discarding TCP connection from %s", conn.LocalAddr().String())
-				session.Close()
-			}
+	// Drop tunnel sessions from a different peer than the authenticated control channel.
+	controlChannel := s.getControlChannel()
+	if controlChannel != nil {
+		expectedAddr, expectedOK := controlChannel.RemoteAddr().(*net.TCPAddr)
+		actualAddr, actualOK := tcpConn.RemoteAddr().(*net.TCPAddr)
+		if !expectedOK || !actualOK || !expectedAddr.IP.Equal(actualAddr.IP) {
+			s.logger.Debugf("suspicious tunnel connection from %s; authenticated control peer is %s", tcpConn.RemoteAddr(), controlChannel.RemoteAddr())
+			_ = conn.Close()
+			return
 		}
 	}
 
+	if err := tcpConn.SetNoDelay(s.config.Nodelay); err != nil {
+		s.logger.Warnf("failed to set TCP_NODELAY for %s: %v", tcpConn.RemoteAddr(), err)
+	}
+	if err := tcpConn.SetKeepAlive(true); err != nil {
+		s.logger.Warnf("failed to enable TCP keep-alive for %s: %v", tcpConn.RemoteAddr(), err)
+	}
+	if err := tcpConn.SetKeepAlivePeriod(s.config.KeepAlive); err != nil {
+		s.logger.Warnf("failed to set TCP keep-alive period for %s: %v", tcpConn.RemoteAddr(), err)
+	}
+
+	secureConn, handshakeErr := completeServerTLSHandshake(s.ctx, conn)
+	if handshakeErr != nil {
+		if s.ctx.Err() == nil {
+			s.logger.Debugf("rejecting TCPMUX connection from %s: %v", tcpConn.RemoteAddr(), handshakeErr)
+		}
+		return
+	}
+	conn = secureConn
+
+	if controlChannel == nil {
+		s.logger.Info("control channel not found, attempting to establish a new session")
+		select {
+		case s.handshakeChannel <- conn:
+		case <-s.ctx.Done():
+			_ = conn.Close()
+		default:
+			s.logger.Warn("control channel handshake already in progress; discarding connection")
+			_ = conn.Close()
+		}
+		return
+	}
+
+	session, err := smux.Client(conn, s.smuxConfig)
+	if err != nil {
+		s.logger.Errorf("failed to create MUX session for connection %s: %v", conn.RemoteAddr(), err)
+		_ = conn.Close()
+		return
+	}
+
+	select {
+	case s.tunnelChannel <- session:
+	case <-s.ctx.Done():
+		_ = session.Close()
+	default:
+		s.logger.Warnf("tunnel listener channel is full, discarding TCP connection from %s", conn.RemoteAddr())
+		_ = session.Close()
+	}
 }
 
 func (s *TcpMuxTransport) parsePortMappings() {
