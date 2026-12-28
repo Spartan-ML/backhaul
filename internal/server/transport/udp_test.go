@@ -67,7 +67,6 @@ func TestDTLSUDPFlowExpiresWhenNoAssociationArrives(t *testing.T) {
 	}
 }
 
-
 func TestDTLSUDPListenerSetupFailureCancelsTransport(t *testing.T) {
 	server := NewUDPServer(context.Background(), &UdpConfig{ChannelSize: 1}, logrus.New())
 
