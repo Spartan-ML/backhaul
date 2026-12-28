@@ -72,7 +72,9 @@ func (s *TcpTransport) udpListener(localAddr, remoteAddr string) {
 				select {
 				case existing.payload <- append([]byte(nil), buf[:n]...):
 				default:
-					s.logger.Warnf("payload queue for UDP peer %s is full; dropping packet", key)
+					// Queue pressure is measured locally; it does not depend on clock synchronization.
+					existing.IsCongested = true
+					s.logger.Warnf("payload queue for UDP peer %s is full; marking flow congested", key)
 				}
 				mu.Unlock()
 				continue
@@ -300,28 +302,20 @@ func udpToTCP(ctx context.Context, udp *LocalAcceptUDPConn, tcp net.Conn, logger
 
 func tcpToUDP(ctx context.Context, tcp net.Conn, udp *LocalAcceptUDPConn, logger *logrus.Logger, usage *web.Usage, remotePort int, sniffer bool, rtt int64, activeConnections *map[string]*LocalAcceptUDPConn, mu *sync.Mutex) {
 	buf := make([]byte, maxTCPUDPPayloadSize)
-	var timestampBuf [4]byte
+	var legacyTimestamp [4]byte
 	var lenBuf [2]byte
-	const timestampWindowMS = int64(10 * 60 * 1000)
 
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		if _, err := io.ReadFull(tcp, timestampBuf[:]); err != nil {
+		// Retain the four-byte field for wire compatibility, but ignore its value:
+		// it is produced by the remote host and cannot be compared with this clock.
+		if _, err := io.ReadFull(tcp, legacyTimestamp[:]); err != nil {
 			if ctx.Err() == nil {
-				logger.Debugf("failed to read timestamp from TCP-carried UDP flow: %v", err)
+				logger.Debugf("failed to read legacy timestamp from TCP-carried UDP flow: %v", err)
 			}
 			return
-		}
-
-		packetTimestamp := int64(binary.BigEndian.Uint32(timestampBuf[:]))
-		lastMillis := time.Now().UnixMilli() % timestampWindowMS
-		packetAge := (lastMillis - packetTimestamp + timestampWindowMS) % timestampWindowMS
-		if packetAge > 3*rtt {
-			mu.Lock()
-			udp.IsCongested = true
-			mu.Unlock()
 		}
 
 		if _, err := io.ReadFull(tcp, lenBuf[:]); err != nil {
