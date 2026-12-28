@@ -208,6 +208,8 @@ func (s *UdpTransport) channelHandshake() {
 		break
 	}
 
+	s.config.TunnelStatus = "Connected (UDP)"
+	s.usageMonitor.SetTunnelStatus(s.config.TunnelStatus)
 	s.launch(s.tunnelListener)
 	s.launch(s.parsePortMappings)
 	s.launch(s.channelHandler)
