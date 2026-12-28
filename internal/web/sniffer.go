@@ -66,8 +66,13 @@ func NewDataStore(listenAddr string, shutdownCtx context.Context, snifferLog str
 		sniffer:      sniffer,
 		snifferLog:   snifferLog,
 		tunnelStatus: tunnelStatus,
-		mu:           sync.Mutex{},
-		totalTraffic: 0,
+	}
+	if existing, err := readUsageFile(snifferLog); err != nil {
+		logger.Warnf("unable to load existing usage totals from %s: %v", snifferLog, err)
+	} else {
+		for _, usage := range existing {
+			u.totalTraffic = saturatingAdd(u.totalTraffic, usage.Usage)
+		}
 	}
 	return u
 }
@@ -198,17 +203,18 @@ func (m *Usage) AddOrUpdatePort(port int, usage uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	// Retrieve current usage data for the port
 	value, ok := m.dataStore.Load(port)
 	if ok {
-		// Port exists, update usage
-		portUsage := value.(PortUsage)
-		portUsage.Usage += usage
+		portUsage, valid := value.(PortUsage)
+		if !valid {
+			portUsage = PortUsage{Port: port}
+		}
+		portUsage.Usage = saturatingAdd(portUsage.Usage, usage)
 		m.dataStore.Store(port, portUsage)
 	} else {
-		// Port does not exist, create new entry
 		m.dataStore.Store(port, PortUsage{Port: port, Usage: usage})
 	}
+	m.totalTraffic = saturatingAdd(m.totalTraffic, usage)
 }
 
 func (m *Usage) saveUsageData() {
@@ -239,14 +245,10 @@ func (m *Usage) persistUsageData() error {
 		return fmt.Errorf("write usage data: %w", err)
 	}
 
-	var total uint64
-	for _, usage := range merged {
-		total += usage.Usage
-	}
-
 	// AddOrUpdatePort may have received more bytes while the file was being
 	// written. Subtract only the snapshot that was committed, leaving newer
-	// increments pending for the next flush.
+	// increments pending for the next flush. totalTraffic is maintained live
+	// by AddOrUpdatePort and must not be overwritten with this older snapshot.
 	m.mu.Lock()
 	for _, saved := range pending {
 		value, ok := m.dataStore.Load(saved.Port)
@@ -264,7 +266,6 @@ func (m *Usage) persistUsageData() error {
 		current.Usage -= saved.Usage
 		m.dataStore.Store(saved.Port, current)
 	}
-	m.totalTraffic = total
 	m.mu.Unlock()
 
 	return nil
@@ -312,10 +313,10 @@ func readUsageFile(path string) ([]PortUsage, error) {
 func mergeUsageData(existing, pending []PortUsage) []PortUsage {
 	usageByPort := make(map[int]uint64, len(existing)+len(pending))
 	for _, usage := range existing {
-		usageByPort[usage.Port] += usage.Usage
+		usageByPort[usage.Port] = saturatingAdd(usageByPort[usage.Port], usage.Usage)
 	}
 	for _, usage := range pending {
-		usageByPort[usage.Port] += usage.Usage
+		usageByPort[usage.Port] = saturatingAdd(usageByPort[usage.Port], usage.Usage)
 	}
 
 	merged := make([]PortUsage, 0, len(usageByPort))
@@ -370,9 +371,16 @@ func (m *Usage) getUsageFromFile() []PortUsage {
 	usageData, err := readUsageFile(m.snifferLog)
 	if err != nil {
 		m.logger.Errorf("error reading usage data: %v", err)
-		return nil
+		return m.snapshotPendingUsage()
 	}
-	return usageData
+	return mergeUsageData(usageData, m.snapshotPendingUsage())
+}
+
+func saturatingAdd(a, b uint64) uint64 {
+	if ^uint64(0)-a < b {
+		return ^uint64(0)
+	}
+	return a + b
 }
 
 func (m *Usage) SetTunnelStatus(status string) {
@@ -527,8 +535,22 @@ func (m *Usage) getSystemStats(ctx context.Context) (*SystemStats, error) {
 	}
 
 	// Calculate upload and download speeds
-	uploadSpeed := float64(finalStats.BytesSent - initialStats.BytesSent)
-	downloadSpeed := float64(finalStats.BytesRecv - initialStats.BytesRecv)
+	var uploadBytes, downloadBytes uint64
+	if finalStats.BytesSent >= initialStats.BytesSent {
+		uploadBytes = finalStats.BytesSent - initialStats.BytesSent
+	}
+	if finalStats.BytesRecv >= initialStats.BytesRecv {
+		downloadBytes = finalStats.BytesRecv - initialStats.BytesRecv
+	}
+	uploadSpeed := float64(uploadBytes)
+	downloadSpeed := float64(downloadBytes)
+
+	if len(cpuPercent) == 0 {
+		return nil, fmt.Errorf("no CPU usage data available")
+	}
+	if len(netStats) == 0 {
+		return nil, fmt.Errorf("no network IO counters found")
+	}
 
 	stats := &SystemStats{
 		TunnelStatus:    m.currentTunnelStatus(),
