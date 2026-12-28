@@ -51,17 +51,6 @@ func TestTCPMuxSessionHandlerExitsWhenPeerSessionCloses(t *testing.T) {
 	cfg.KeepAliveInterval = 50 * time.Millisecond
 	cfg.KeepAliveTimeout = 200 * time.Millisecond
 
-	serverResult := make(chan *smux.Session, 1)
-	serverErr := make(chan error, 1)
-	go func() {
-		session, err := smux.Server(serverConn, cfg)
-		if err != nil {
-			serverErr <- err
-			return
-		}
-		serverResult <- session
-	}()
-
 	clientSession, err := smux.Client(clientConn, cfg)
 	if err != nil {
 		_ = serverConn.Close()
@@ -69,15 +58,6 @@ func TestTCPMuxSessionHandlerExitsWhenPeerSessionCloses(t *testing.T) {
 		t.Fatalf("create client SMUX session: %v", err)
 	}
 	defer clientSession.Close()
-
-	var serverSession *smux.Session
-	select {
-	case serverSession = <-serverResult:
-	case err := <-serverErr:
-		t.Fatalf("create server SMUX session: %v", err)
-	case <-time.After(2 * time.Second):
-		t.Fatal("server SMUX session did not initialize")
-	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -92,7 +72,7 @@ func TestTCPMuxSessionHandlerExitsWhenPeerSessionCloses(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		transport.handleSession(serverSession)
+		transport.handleSession(serverConn)
 	}()
 
 	if err := clientSession.Close(); err != nil {
