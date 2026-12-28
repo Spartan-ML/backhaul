@@ -66,6 +66,7 @@ func WebSocketDialer(
 		}
 		conn, response, err := dialer.DialContext(ctx, wsURL, headers)
 		if err == nil {
+			SetWebSocketReadLimit(conn, path)
 			return conn, nil
 		}
 		if response != nil && response.Body != nil {
