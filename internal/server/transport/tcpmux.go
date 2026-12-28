@@ -34,6 +34,7 @@ type TcpMuxTransport struct {
 	handshakeChannel chan net.Conn
 	localChannel     chan LocalTCPConn
 	reqNewConnChan   chan struct{}
+	controlMu        sync.RWMutex
 	controlChannel   net.Conn
 	usageMonitor     *web.Usage
 	restartMutex     sync.Mutex
