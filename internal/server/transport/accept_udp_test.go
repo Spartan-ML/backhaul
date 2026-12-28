@@ -137,7 +137,6 @@ func TestTCPUDPFlowExpiresWhenNoTunnelConnectionArrives(t *testing.T) {
 	}
 }
 
-
 func TestTCPToUDPIgnoresRemoteTimestampClockSkew(t *testing.T) {
 	forwarder, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
 	if err != nil {
