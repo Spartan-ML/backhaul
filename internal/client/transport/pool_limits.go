@@ -32,7 +32,6 @@ func signalPoolDecrease(ctx context.Context, controlFlow chan<- struct{}) bool {
 	}
 }
 
-
 // reservePoolSlot atomically reserves one place in the transport-wide tunnel
 // budget. It includes connections still dialing, not only established ones.
 func reservePoolSlot(inUse *int32) bool {
