@@ -70,10 +70,10 @@ func applyDefaults(cfg *config.Config) {
 	}
 
 	// Mux version
-	if cfg.Server.MuxVersion <= 0 || cfg.Server.MuxVersion > 2 {
+	if cfg.Server.MuxVersion <= 0 {
 		cfg.Server.MuxVersion = defaultMuxVersion
 	}
-	if cfg.Client.MuxVersion <= 0 || cfg.Client.MuxVersion > 2 {
+	if cfg.Client.MuxVersion <= 0 {
 		cfg.Client.MuxVersion = defaultMuxVersion
 	}
 	// MaxFrameSize
