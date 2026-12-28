@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"sync"
@@ -167,6 +168,8 @@ func UDPConnectionHandler(ctx context.Context, udp *LocalAcceptUDPConn, tcp net.
 	go func() {
 		defer close(readerDone)
 		udpToTCP(handlerCtx, udp, tcp, logger, usage, remotePort, sniffer)
+		cancel()
+		_ = tcp.Close()
 	}()
 
 	tcpToUDP(handlerCtx, tcp, udp, logger, usage, remotePort, sniffer, rtt, activeConnections, mu)
