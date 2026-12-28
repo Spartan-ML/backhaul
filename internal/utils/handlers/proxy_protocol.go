@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"net"
 )
 
@@ -24,14 +25,26 @@ func WriteProxyProtocol(from, to net.Conn) error {
 
 	}
 
-	// Send the Proxy Protocol v2 header
-	_, err = to.Write(header)
-	if err != nil {
-		return fmt.Errorf("failed to send Proxy Protocol v2 header: %v", err)
+	// net.Conn.Write is permitted to return a short write without an error.
+	for len(header) > 0 {
+		n, writeErr := to.Write(header)
+		if n > 0 {
+			header = header[n:]
+		}
+		if writeErr != nil {
+			return fmt.Errorf("failed to send Proxy Protocol v2 header: %w", writeErr)
+		}
+		if n == 0 {
+			return fmt.Errorf("failed to send Proxy Protocol v2 header: %w", io.ErrShortWrite)
+		}
 	}
 	return nil
 }
 func buildProxyProtocolV2Header(srcIP, dstIP string, srcPort, dstPort int) ([]byte, error) {
+	if srcPort < 1 || srcPort > 65535 || dstPort < 1 || dstPort > 65535 {
+		return nil, fmt.Errorf("source and destination ports must be between 1 and 65535")
+	}
+
 	var buf bytes.Buffer
 
 	// Magic signature for Proxy Protocol v2
