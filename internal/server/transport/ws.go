@@ -33,6 +33,7 @@ type WsTransport struct {
 	tunnelChannel  chan TunnelChannel
 	localChannel   chan LocalTCPConn
 	reqNewConnChan chan struct{}
+	controlMu      sync.RWMutex
 	controlChannel *websocket.Conn
 	restartMutex   sync.Mutex
 	wg             sync.WaitGroup
@@ -79,6 +80,18 @@ func NewWSServer(parentCtx context.Context, config *WsConfig, logger *logrus.Log
 	return server
 }
 
+func (s *WsTransport) setControlChannel(conn *websocket.Conn) {
+	s.controlMu.Lock()
+	s.controlChannel = conn
+	s.controlMu.Unlock()
+}
+
+func (s *WsTransport) getControlChannel() *websocket.Conn {
+	s.controlMu.RLock()
+	defer s.controlMu.RUnlock()
+	return s.controlChannel
+}
+
 func (s *WsTransport) launch(task func()) {
 	s.wg.Add(1)
 	go func() {
@@ -98,7 +111,7 @@ func (s *WsTransport) Start() {
 		s.tunnelChannel = make(chan TunnelChannel, s.config.ChannelSize)
 		s.localChannel = make(chan LocalTCPConn, s.config.ChannelSize)
 		s.reqNewConnChan = make(chan struct{}, s.config.ChannelSize)
-		s.controlChannel = nil
+		s.setControlChannel(nil)
 		s.config.TunnelStatus = fmt.Sprintf("Disconnected (%s)", "WS")
 		s.usageMonitor.SetTunnelStatus(fmt.Sprintf("Disconnected (%s)", "WS"))
 		s.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", s.config.WebPort), cycleCtx, s.config.SnifferLog, s.config.Sniffer, s.config.TunnelStatus, s.logger)
@@ -108,8 +121,8 @@ func (s *WsTransport) Start() {
 		s.launch(s.tunnelListener)
 
 		<-cycleCtx.Done()
-		if s.controlChannel != nil {
-			_ = s.controlChannel.Close()
+		if controlChannel := s.getControlChannel(); controlChannel != nil {
+			_ = controlChannel.Close()
 		}
 		s.wg.Wait()
 		s.closePendingConnections()
@@ -156,6 +169,11 @@ func (s *WsTransport) Restart() {
 }
 
 func (s *WsTransport) channelHandler() {
+	controlChannel := s.getControlChannel()
+	if controlChannel == nil {
+		s.Restart()
+		return
+	}
 	ticker := time.NewTicker(s.config.Heartbeat)
 	defer ticker.Stop()
 
@@ -170,7 +188,7 @@ func (s *WsTransport) channelHandler() {
 				return
 
 			default:
-				_, msg, err := s.controlChannel.ReadMessage()
+				_, msg, err := controlChannel.ReadMessage()
 				// Exit if there's an error
 				if err != nil {
 					if s.cancel != nil {
@@ -195,10 +213,10 @@ func (s *WsTransport) channelHandler() {
 	for {
 		select {
 		case <-s.ctx.Done():
-			_ = s.controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_Closed})
+			_ = controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_Closed})
 			return
 		case <-s.reqNewConnChan:
-			err := s.controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_Chan})
+			err := controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_Chan})
 			if err != nil {
 				s.logger.Error("failed to send request new connection signal. ", err)
 				s.Restart()
@@ -206,7 +224,7 @@ func (s *WsTransport) channelHandler() {
 			}
 
 		case <-ticker.C:
-			err := s.controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_HB})
+			err := controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_HB})
 			if err != nil {
 				s.logger.Errorf("failed to send heartbeat signal. Error: %v.", err)
 				s.Restart()
@@ -273,14 +291,19 @@ func (s *WsTransport) tunnelListener() {
 				return
 			}
 			if r.URL.Path == "/channel" {
-				if s.controlChannel != nil {
+				s.controlMu.Lock()
+				existingControl := s.controlChannel
+				if existingControl == nil {
+					s.controlChannel = conn
+				}
+				s.controlMu.Unlock()
+				if existingControl != nil {
 					s.logger.Warn("new control channel requested.")
-					s.controlChannel.Close()
-					conn.Close()
+					_ = existingControl.Close()
+					_ = conn.Close()
 					s.Restart()
 					return
 				}
-				s.controlChannel = conn
 				context.AfterFunc(s.ctx, func() { _ = conn.Close() })
 
 				s.logger.Info("control channel established successfully")
@@ -344,8 +367,8 @@ func (s *WsTransport) tunnelListener() {
 		s.logger.Errorf("WebSocket server stopped: %v", err)
 	}
 
-	if s.controlChannel != nil {
-		s.controlChannel.Close()
+	if controlChannel := s.getControlChannel(); controlChannel != nil {
+		_ = controlChannel.Close()
 	}
 
 }
