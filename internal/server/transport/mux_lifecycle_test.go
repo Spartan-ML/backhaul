@@ -15,10 +15,14 @@ func newTestSMUXSessionPair(t *testing.T) (*smux.Session, *smux.Session) {
 	t.Helper()
 
 	serverConn, clientConn := net.Pipe()
+	cfg := smux.DefaultConfig()
+	cfg.KeepAliveInterval = 50 * time.Millisecond
+	cfg.KeepAliveTimeout = 200 * time.Millisecond
+
 	serverResult := make(chan *smux.Session, 1)
 	serverErr := make(chan error, 1)
 	go func() {
-		session, err := smux.Server(serverConn, smux.DefaultConfig())
+		session, err := smux.Server(serverConn, cfg)
 		if err != nil {
 			serverErr <- err
 			return
@@ -26,7 +30,7 @@ func newTestSMUXSessionPair(t *testing.T) (*smux.Session, *smux.Session) {
 		serverResult <- session
 	}()
 
-	clientSession, err := smux.Client(clientConn, smux.DefaultConfig())
+	clientSession, err := smux.Client(clientConn, cfg)
 	if err != nil {
 		_ = serverConn.Close()
 		_ = clientConn.Close()
@@ -65,8 +69,8 @@ func TestTCPMuxSessionHandlerExitsWhenSessionCloses(t *testing.T) {
 		transport.handleSession(serverSession)
 	}()
 
-	if err := serverSession.Close(); err != nil {
-		t.Fatalf("close server SMUX session: %v", err)
+	if err := clientSession.Close(); err != nil {
+		t.Fatalf("close client SMUX session: %v", err)
 	}
 	select {
 	case <-done:
