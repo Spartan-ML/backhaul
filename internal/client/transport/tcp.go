@@ -64,7 +64,7 @@ func NewTCPClient(parentCtx context.Context, config *TcpConfig, logger *logrus.L
 		cancel:          cancel,
 		logger:          logger,
 		controlChannel:  nil, // will be set when a control connection is established
-		usageMonitor:    web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", config.WebPort), ctx, config.SnifferLog, config.Sniffer, &config.TunnelStatus, logger),
+		usageMonitor:    web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", config.WebPort), ctx, config.SnifferLog, config.Sniffer, config.TunnelStatus, logger),
 		poolConnections: 0,
 		loadConnections: 0,
 		controlFlow:     make(chan struct{}, 100),
@@ -93,8 +93,9 @@ func (c *TcpTransport) Start() {
 		c.poolConnections = 0
 		c.loadConnections = 0
 		c.controlFlow = make(chan struct{}, 100)
-		c.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", c.config.WebPort), cycleCtx, c.config.SnifferLog, c.config.Sniffer, &c.config.TunnelStatus, c.logger)
+		c.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", c.config.WebPort), cycleCtx, c.config.SnifferLog, c.config.Sniffer, c.config.TunnelStatus, c.logger)
 		c.config.TunnelStatus = "Disconnected (TCP)"
+		c.usageMonitor.SetTunnelStatus("Disconnected (TCP)")
 
 		if c.config.WebPort > 0 {
 			c.launch(c.usageMonitor.Monitor)
@@ -185,6 +186,7 @@ func (c *TcpTransport) channelDialer() {
 				c.logger.Info("control channel established successfully")
 
 				c.config.TunnelStatus = "Connected (TCP)"
+				c.usageMonitor.SetTunnelStatus("Connected (TCP)")
 				c.launch(c.poolMaintainer)
 				c.launch(c.channelHandler)
 
