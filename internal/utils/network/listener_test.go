@@ -14,7 +14,7 @@ func TestListenWithBuffersReturnsSOOptErrors(t *testing.T) {
 	}
 	invalidBuffer := int(int64(1) << 31)
 
-	_, err := ListenWithBuffers("tcp", "127.0.0.1:0", 0, invalidBuffer, 1, time.Second, false)
+	_, err := ListenWithBuffers("tcp", "127.0.0.1:0", 0, invalidBuffer, 0, time.Second, false)
 	if err == nil {
 		t.Fatal("listener accepted an invalid SO_SNDBUF value")
 	}
@@ -24,7 +24,11 @@ func TestListenWithBuffersReturnsSOOptErrors(t *testing.T) {
 }
 
 func TestListenWithBuffersReturnsMSSFailure(t *testing.T) {
-	_, err := ListenWithBuffers("tcp", "127.0.0.1:0", 0, 0, 1, time.Second, false)
+	if strconvIntSize() < 64 {
+		t.Skip("requires a 64-bit int to provoke the invalid MSS value")
+	}
+	invalidMSS := int(int64(1) << 31)
+	_, err := ListenWithBuffers("tcp", "127.0.0.1:0", 0, 0, invalidMSS, time.Second, false)
 	if err == nil {
 		t.Fatal("listener accepted an invalid MSS value")
 	}
