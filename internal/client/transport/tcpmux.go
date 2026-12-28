@@ -452,4 +452,3 @@ func (c *TcpMuxTransport) launchTunnelDialer() bool {
 	})
 	return true
 }
-
