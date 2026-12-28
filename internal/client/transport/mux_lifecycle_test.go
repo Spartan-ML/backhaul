@@ -82,10 +82,10 @@ func TestTCPMuxSessionHandlerExitsWhenPeerSessionCloses(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	transport := &TcpMuxTransport{
-		config:      &TcpMuxConfig{},
-		smuxConfig:  cfg,
-		ctx:         ctx,
-		logger:      logrus.New(),
+		config:          &TcpMuxConfig{},
+		smuxConfig:      cfg,
+		ctx:             ctx,
+		logger:          logrus.New(),
 		poolConnections: 1,
 	}
 
