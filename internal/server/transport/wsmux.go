@@ -312,6 +312,7 @@ func (s *WsMuxTransport) tunnelListener() {
 				s.logger.Errorf("failed to upgrade connection from %s: %v", r.RemoteAddr, err)
 				return
 			}
+			network.SetWebSocketReadLimit(conn, r.URL.Path)
 			if r.URL.Path == "/channel" {
 				s.controlMu.Lock()
 				existingControl := s.controlChannel
