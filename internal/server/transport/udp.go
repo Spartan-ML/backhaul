@@ -542,12 +542,14 @@ func (s *UdpTransport) localListener(localAddr, remoteAddr string) {
 	localUDPAddr, err := net.ResolveUDPAddr("udp", localAddr)
 	if err != nil {
 		s.logger.Errorf("failed to resolve local UDP address %s: %v", localAddr, err)
+		s.cancel()
 		return
 	}
 
 	listener, err := net.ListenUDP("udp", localUDPAddr)
 	if err != nil {
 		s.logger.Errorf("failed to listen on local UDP port %s: %v", localAddr, err)
+		s.cancel()
 		return
 	}
 	context.AfterFunc(s.ctx, func() { _ = listener.Close() })
