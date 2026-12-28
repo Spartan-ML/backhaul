@@ -18,7 +18,7 @@ const BufferSize = 16 * 1024
 
 const (
 	maxTCPUDPFlows        = 256
-	maxTCPUDPPayloadQueue = 64
+	maxTCPUDPPayloadQueue = 32
 )
 
 func (s *TcpTransport) udpListener(localAddr, remoteAddr string) {
@@ -71,9 +71,17 @@ func (s *TcpTransport) udpListener(localAddr, remoteAddr string) {
 				continue
 			}
 
-			if !exists && len(activeConnections) >= maxTCPUDPFlows {
+			if exists {
+				// A congested flow is being replaced. Close it idempotently so
+				// its handler releases the shared flow slot when it exits.
+				delete(activeConnections, key)
+				existing.Close()
+			}
+
+			if active := s.activeUDPFlows.Add(1); active > maxTCPUDPFlows {
+				s.activeUDPFlows.Add(-1)
 				mu.Unlock()
-				s.logger.Warnf("TCP-carried UDP flow limit reached; dropping packet from %s", key)
+				s.logger.Warnf("TCP-carried UDP transport flow limit reached; dropping packet from %s", key)
 				continue
 			}
 
@@ -83,6 +91,7 @@ func (s *TcpTransport) udpListener(localAddr, remoteAddr string) {
 				remoteAddr:  remoteAddr,
 				listener:    listener,
 				clientAddr:  addr,
+				onClose:     func() { s.activeUDPFlows.Add(-1) },
 			}
 			activeConnections[key] = localConn
 			mu.Unlock()
@@ -99,16 +108,16 @@ func (s *TcpTransport) udpListener(localAddr, remoteAddr string) {
 				mu.Lock()
 				if activeConnections[key] == localConn {
 					delete(activeConnections, key)
-					close(localConn.payload)
 				}
+				localConn.Close()
 				mu.Unlock()
 				return
 			default:
 				mu.Lock()
 				if activeConnections[key] == localConn {
 					delete(activeConnections, key)
-					close(localConn.payload)
 				}
+				localConn.Close()
 				mu.Unlock()
 				s.logger.Warnf("UDP dispatch queue is full; dropping packet from %s", key)
 			}
@@ -116,6 +125,12 @@ func (s *TcpTransport) udpListener(localAddr, remoteAddr string) {
 	})
 
 	<-s.ctx.Done()
+	mu.Lock()
+	for key, localConn := range activeConnections {
+		delete(activeConnections, key)
+		localConn.Close()
+	}
+	mu.Unlock()
 }
 
 func (s *TcpTransport) handleUDPLoop(udpChan chan *LocalAcceptUDPConn, activeConnections *map[string]*LocalAcceptUDPConn, mu *sync.Mutex) {
@@ -181,7 +196,7 @@ func UDPConnectionHandler(ctx context.Context, udp *LocalAcceptUDPConn, tcp net.
 	if current, ok := (*activeConnections)[udp.clientAddr.String()]; ok && current == udp {
 		delete(*activeConnections, udp.clientAddr.String())
 	}
-	close(udp.payload)
+	udp.Close()
 	mu.Unlock()
 }
 
