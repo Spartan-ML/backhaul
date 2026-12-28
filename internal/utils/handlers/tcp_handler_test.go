@@ -90,10 +90,10 @@ type addressedConn struct {
 	writeOnce    sync.Once
 }
 
-func (c addressedConn) LocalAddr() net.Addr  { return c.local }
-func (c addressedConn) RemoteAddr() net.Addr { return c.remote }
+func (c *addressedConn) LocalAddr() net.Addr  { return c.local }
+func (c *addressedConn) RemoteAddr() net.Addr { return c.remote }
 
-func (c addressedConn) Write(p []byte) (int, error) {
+func (c *addressedConn) Write(p []byte) (int, error) {
 	if c.writeStarted != nil {
 		c.writeOnce.Do(func() { close(c.writeStarted) })
 	}
@@ -107,7 +107,7 @@ func TestTCPConnectionHandlerStopsBlockedProxyHeaderOnCancellation(t *testing.T)
 	toHandler, toPeer := net.Pipe()
 	defer toPeer.Close()
 	writeStarted := make(chan struct{})
-	to := addressedConn{
+	to := &addressedConn{
 		Conn:         toHandler,
 		local:        fromHandler.LocalAddr(),
 		remote:       fromHandler.RemoteAddr(),
