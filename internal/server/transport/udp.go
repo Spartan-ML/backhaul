@@ -37,6 +37,7 @@ type UdpTransport struct {
 	activeLocalFlows  map[string]struct{}
 	activeMu          sync.Mutex
 	reqNewConnChan    chan struct{}
+	controlMu         sync.RWMutex
 	controlChannel    net.Conn
 	controlCloseStop  func() bool
 	restartMutex      sync.Mutex
@@ -82,6 +83,18 @@ func NewUDPServer(parentCtx context.Context, config *UdpConfig, logger *logrus.L
 
 	return server
 }
+func (s *UdpTransport) setControlChannel(conn net.Conn) {
+	s.controlMu.Lock()
+	s.controlChannel = conn
+	s.controlMu.Unlock()
+}
+
+func (s *UdpTransport) getControlChannel() net.Conn {
+	s.controlMu.RLock()
+	defer s.controlMu.RUnlock()
+	return s.controlChannel
+}
+
 func (s *UdpTransport) launch(task func()) {
 	s.wg.Add(1)
 	go func() {
@@ -103,7 +116,7 @@ func (s *UdpTransport) Start() {
 		s.activeConnections = make(map[string]*TunnelUDPConn)
 		s.activeLocalFlows = make(map[string]struct{})
 		s.activeMu = sync.Mutex{}
-		s.controlChannel = nil
+		s.setControlChannel(nil)
 		s.config.TunnelStatus = fmt.Sprintf("Disconnected (%s)", "UDP")
 		s.usageMonitor.SetTunnelStatus(fmt.Sprintf("Disconnected (%s)", "UDP"))
 		s.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", s.config.WebPort), cycleCtx, s.config.SnifferLog, s.config.Sniffer, s.config.TunnelStatus, s.logger)
@@ -117,8 +130,8 @@ func (s *UdpTransport) Start() {
 			s.controlCloseStop()
 			s.controlCloseStop = nil
 		}
-		if s.controlChannel != nil {
-			_ = s.controlChannel.Close()
+		if controlChannel := s.getControlChannel(); controlChannel != nil {
+			_ = controlChannel.Close()
 		}
 		s.closeActiveConnections()
 		s.wg.Wait()
@@ -202,7 +215,7 @@ func (s *UdpTransport) channelHandshake() {
 			continue
 		}
 
-		s.controlChannel = conn
+		s.setControlChannel(conn)
 		s.controlCloseStop = stopConnClose
 		s.logger.Info("UDP control channel successfully established")
 		break
