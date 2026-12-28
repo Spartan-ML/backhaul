@@ -217,7 +217,6 @@ func TestUsagePersistenceContinuesWhenMonitoringPortIsUnavailable(t *testing.T) 
 	}
 }
 
-
 func TestIndependentUsageStoresSerializePersistence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "shared-usage.json")
 	first := newTestUsage(path)
