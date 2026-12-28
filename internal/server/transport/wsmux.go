@@ -625,8 +625,12 @@ func (s *WsMuxTransport) handleSession(session *smux.Session) {
 	defer close(counter)
 
 	for {
-		// +1 for mux connection counter
-		counter <- struct{}{}
+		// Wait for a stream slot without making shutdown wait for the session.
+		select {
+		case <-s.ctx.Done():
+			return
+		case counter <- struct{}{}:
+		}
 
 		select {
 		case <-s.ctx.Done():
@@ -652,8 +656,13 @@ func (s *WsMuxTransport) handleSession(session *smux.Session) {
 			// Send the target port over the tunnel connection
 			if err := utils.SendBinaryString(stream, incomingConn.remoteAddr); err != nil {
 				s.logger.Tracef("failed to send address over stream: %v", err)
-				// Put local connection back to local channel
-				s.localChannel <- incomingConn
+				// Return the local connection only while the transport is active.
+				select {
+				case s.localChannel <- incomingConn:
+				case <-s.ctx.Done():
+					_ = incomingConn.conn.Close()
+					return
+				}
 				continue
 			}
 
@@ -672,8 +681,13 @@ func (s *WsMuxTransport) handleSessionError(incomingConn *LocalTCPConn, err erro
 
 	// The handleSession deferred cleanup decrements the active session count.
 
-	// Put local connection back to local channel
-	s.localChannel <- *incomingConn
+	// Return the local connection only while the transport is active.
+	select {
+	case s.localChannel <- *incomingConn:
+	case <-s.ctx.Done():
+		_ = incomingConn.conn.Close()
+		return
+	}
 
 	// Attempt to request a new connection
 	select {
