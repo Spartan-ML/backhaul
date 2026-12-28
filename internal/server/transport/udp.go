@@ -676,24 +676,36 @@ func (s *UdpTransport) handleLoop(udpChan chan *LocalUDPConn, activeConnections 
 		case <-s.ctx.Done():
 			return
 		case localConn := <-udpChan:
-			if time.Since(time.UnixMilli(localConn.timeCreated)) > 3*time.Second {
-				s.logger.Debugf("timed out waiting for DTLS capacity for %s", localConn.addr)
-				mu.Lock()
-				if current, ok := (*activeConnections)[localConn.addr.String()]; ok && current == localConn {
-					delete(*activeConnections, localConn.addr.String())
-					close(localConn.payload)
-				}
-				mu.Unlock()
-				s.activeMu.Lock()
-				delete(s.activeLocalFlows, localConn.key)
-				s.activeMu.Unlock()
+			if localConn == nil {
 				continue
 			}
-			for {
+
+			remaining := 3*time.Second - time.Since(time.UnixMilli(localConn.timeCreated))
+			if remaining <= 0 {
+				s.expireLocalUDPFlow(localConn, activeConnections, mu)
+				continue
+			}
+
+			timer := time.NewTimer(remaining)
+			assigned := false
+			for !assigned {
 				select {
 				case <-s.ctx.Done():
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
 					return
+				case <-timer.C:
+					s.expireLocalUDPFlow(localConn, activeConnections, mu)
+					s.logger.Debugf("timed out waiting for DTLS capacity for %s", localConn.addr)
+					assigned = true
 				case tunnelConn := <-s.tunnelChannel:
+					if tunnelConn == nil {
+						continue
+					}
 					select {
 					case <-tunnelConn.done:
 						continue
@@ -712,14 +724,32 @@ func (s *UdpTransport) handleLoop(udpChan chan *LocalUDPConn, activeConnections 
 						tunnelConn.Close()
 						continue
 					}
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
 					s.launch(func() { s.udpCopy(localConn, tunnelConn, activeConnections, mu) })
 					s.logger.Debugf("assigned DTLS association %s to local UDP peer %s", tunnelConn.key, localConn.addr)
-					goto assigned
+					assigned = true
 				}
 			}
-		assigned:
 		}
 	}
+}
+
+func (s *UdpTransport) expireLocalUDPFlow(localConn *LocalUDPConn, activeConnections *map[string]*LocalUDPConn, mu *sync.Mutex) {
+	mu.Lock()
+	if current, ok := (*activeConnections)[localConn.addr.String()]; ok && current == localConn {
+		delete(*activeConnections, localConn.addr.String())
+		close(localConn.payload)
+	}
+	mu.Unlock()
+
+	s.activeMu.Lock()
+	delete(s.activeLocalFlows, localConn.key)
+	s.activeMu.Unlock()
 }
 
 func (s *UdpTransport) udpCopy(udpLocal *LocalUDPConn, udpTunnel *TunnelUDPConn, activeConnections *map[string]*LocalUDPConn, mu *sync.Mutex) {
