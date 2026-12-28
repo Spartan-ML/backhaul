@@ -2,6 +2,8 @@ package transport
 
 import (
 	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
