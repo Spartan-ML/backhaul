@@ -58,7 +58,7 @@ func NewUDPClient(parentCtx context.Context, config *UdpConfig, logger *logrus.L
 		cancel:          cancel,
 		logger:          logger,
 		controlChannel:  nil, // will be set when a control connection is established
-		usageMonitor:    web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", config.WebPort), ctx, config.SnifferLog, config.Sniffer, &config.TunnelStatus, logger),
+		usageMonitor:    web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", config.WebPort), ctx, config.SnifferLog, config.Sniffer, config.TunnelStatus, logger),
 		poolConnections: 0,
 		loadConnections: 0,
 		controlFlow:     make(chan struct{}, 100),
@@ -87,8 +87,9 @@ func (c *UdpTransport) Start() {
 		c.poolConnections = 0
 		c.loadConnections = 0
 		c.controlFlow = make(chan struct{}, 100)
-		c.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", c.config.WebPort), cycleCtx, c.config.SnifferLog, c.config.Sniffer, &c.config.TunnelStatus, c.logger)
+		c.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", c.config.WebPort), cycleCtx, c.config.SnifferLog, c.config.Sniffer, c.config.TunnelStatus, c.logger)
 		c.config.TunnelStatus = "Disconnected (UDP)"
+		c.usageMonitor.SetTunnelStatus("Disconnected (UDP)")
 
 		if c.config.WebPort > 0 {
 			c.launch(c.usageMonitor.Monitor)
@@ -178,6 +179,7 @@ func (c *UdpTransport) channelDialer() {
 				c.logger.Info("control channel established successfully")
 
 				c.config.TunnelStatus = "Connected (UDP)"
+				c.usageMonitor.SetTunnelStatus("Connected (UDP)")
 
 				c.launch(c.poolMaintainer)
 				c.launch(c.channelHandler)
