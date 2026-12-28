@@ -367,9 +367,18 @@ func (s *TcpTransport) acceptTunnelConn(listener net.Listener) {
 			tcpConn := network.UnderlyingTCPConn(conn)
 			if tcpConn == nil {
 				s.logger.Warnf("discarding non-TCP tunnel connection from %s", conn.RemoteAddr())
-				conn.Close()
+				_ = conn.Close()
 				continue
 			}
+
+			secureConn, handshakeErr := completeServerTLSHandshake(s.ctx, conn)
+			if handshakeErr != nil {
+				if s.ctx.Err() == nil {
+					s.logger.Debugf("rejecting tunnel connection from %s: %v", conn.RemoteAddr(), handshakeErr)
+				}
+				continue
+			}
+			conn = secureConn
 
 			// Drop all suspicious packets from other address rather than server
 			controlChannel := s.getControlChannel()
