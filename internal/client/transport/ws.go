@@ -206,16 +206,9 @@ func (c *WsTransport) poolMaintainer() {
 
 				// Add a new connection to the pool
 				c.launch(c.tunnelDialer)
-			} else if float64(loadConnections+x) < float64(poolConnectionsAvg)*y && newPoolSize > c.config.ConnPoolSize {
-				// A full control-flow queue must never stall pool maintenance.
-				select {
-				case c.controlFlow <- struct{}{}:
-					newPoolSize--
-					c.logger.Debugf("decreasing pool target to %d, avg pool conn: %d, avg load conn: %d", newPoolSize, poolConnectionsAvg, loadConnections)
-				case <-c.ctx.Done():
-					return
-				default:
-				}
+			} else if float64(loadConnections+x) < float64(poolConnectionsAvg)*y && newPoolSize > c.config.ConnPoolSize && signalPoolDecrease(c.ctx, c.controlFlow) {
+				newPoolSize--
+				c.logger.Debugf("decreasing pool target to %d, avg pool conn: %d, avg load conn: %d", newPoolSize, poolConnectionsAvg, loadConnections)
 			}
 		}
 	}
