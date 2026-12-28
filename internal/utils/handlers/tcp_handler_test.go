@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -83,12 +84,21 @@ func TestTCPConnectionHandlerPreservesHalfClose(t *testing.T) {
 
 type addressedConn struct {
 	net.Conn
-	local  net.Addr
-	remote net.Addr
+	local        net.Addr
+	remote       net.Addr
+	writeStarted chan struct{}
+	writeOnce    sync.Once
 }
 
 func (c addressedConn) LocalAddr() net.Addr  { return c.local }
 func (c addressedConn) RemoteAddr() net.Addr { return c.remote }
+
+func (c addressedConn) Write(p []byte) (int, error) {
+	if c.writeStarted != nil {
+		c.writeOnce.Do(func() { close(c.writeStarted) })
+	}
+	return c.Conn.Write(p)
+}
 
 func TestTCPConnectionHandlerStopsBlockedProxyHeaderOnCancellation(t *testing.T) {
 	fromClient, fromHandler := newTCPPair(t)
@@ -96,10 +106,12 @@ func TestTCPConnectionHandlerStopsBlockedProxyHeaderOnCancellation(t *testing.T)
 
 	toHandler, toPeer := net.Pipe()
 	defer toPeer.Close()
+	writeStarted := make(chan struct{})
 	to := addressedConn{
-		Conn:   toHandler,
-		local:  fromHandler.LocalAddr(),
-		remote: fromHandler.RemoteAddr(),
+		Conn:         toHandler,
+		local:        fromHandler.LocalAddr(),
+		remote:       fromHandler.RemoteAddr(),
+		writeStarted: writeStarted,
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -109,9 +121,14 @@ func TestTCPConnectionHandlerStopsBlockedProxyHeaderOnCancellation(t *testing.T)
 		TCPConnectionHandler(ctx, true, fromHandler, to, logrus.New(), nil, 0, false)
 	}()
 
-	// The peer deliberately does not read the PROXY header, keeping the
-	// initial stream write blocked until cancellation closes both sockets.
-	time.Sleep(20 * time.Millisecond)
+	// Wait until the PROXY header write has started. The peer deliberately
+	// does not read, so the write remains blocked until cancellation.
+	select {
+	case <-writeStarted:
+	case <-time.After(2 * time.Second):
+		cancel()
+		t.Fatal("handler did not start writing the PROXY header")
+	}
 	cancel()
 
 	select {
