@@ -221,7 +221,6 @@ func TestRunConfigManagerRollsBackFailedStartup(t *testing.T) {
 	}
 }
 
-
 func TestWriteConfigSnapshotUsesPrivateTempStorage(t *testing.T) {
 	configDir := t.TempDir()
 	configPath := filepath.Join(configDir, "backhaul.toml")
