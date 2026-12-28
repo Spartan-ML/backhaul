@@ -26,9 +26,11 @@ func makeReconnectTestCertificate(t *testing.T) (tls.Certificate, *x509.Certific
 	}
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
+		IsCA:         true,
+		BasicConstraintsValid: true,
 		NotBefore:    time.Now().Add(-time.Minute),
 		NotAfter:     time.Now().Add(time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		DNSNames:     []string{"localhost"},
 	}
