@@ -128,6 +128,7 @@ func runConfigManagerWithValidation(
 			} else if ctx.Err() == nil {
 				logger.Warn("configuration instance stopped unexpectedly")
 			}
+			rolledBack := false
 			// If a newly accepted configuration fails immediately during startup,
 			// restore the previously validated configuration once.
 			if ctx.Err() == nil && runErr != nil && rollbackContents != nil && time.Since(instanceStarted) < 10*time.Second {
@@ -144,8 +145,9 @@ func runConfigManagerWithValidation(
 				}
 				logger.Warn("new configuration failed during startup; restoring the last-known-good configuration")
 				startInstance(rollbackPath)
+				rolledBack = true
 			}
-			if ctx.Err() == nil && runErr != nil && rollbackContents == nil {
+			if ctx.Err() == nil && runErr != nil && !rolledBack {
 				logger.Warn("waiting for a valid configuration change before restarting")
 			}
 
