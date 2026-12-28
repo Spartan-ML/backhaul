@@ -260,3 +260,13 @@ func TestValidatePortMappingsLimitsExpandedRanges(t *testing.T) {
 		t.Fatalf("hyphenated local host was misinterpreted as a port range: %v", err)
 	}
 }
+
+
+func TestValidatePortMappingsEnforcesCumulativeListenerLimit(t *testing.T) {
+	if err := validatePortMappings([]string{"1-3000", "3001-4096"}); err != nil {
+		t.Fatalf("combined listener range at the limit was rejected: %v", err)
+	}
+	if err := validatePortMappings([]string{"1-3000", "3001-5000"}); err == nil {
+		t.Fatal("combined port ranges exceeding the listener budget were accepted")
+	}
+}
