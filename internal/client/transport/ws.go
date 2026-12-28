@@ -384,4 +384,3 @@ func (c *WsTransport) launchTunnelDialer() bool {
 	})
 	return true
 }
-
