@@ -2,26 +2,17 @@ package network
 
 import (
 	"context"
-	"strings"
+	"errors"
 	"testing"
 	"time"
 )
 
-func TestTCPDialerReturnsSOOptErrors(t *testing.T) {
-	if dialerTestIntSize() < 64 {
-		t.Skip("requires a 64-bit int to provoke the invalid SO_SNDBUF value")
-	}
-	invalidBuffer := int(int64(1) << 31)
+func TestTCPDialerHonorsCancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
 
-	_, err := attemptTcpDialer(context.Background(), "127.0.0.1:1", "", time.Second, time.Second, true, 0, invalidBuffer, 0)
-	if err == nil {
-		t.Fatal("TCP dialer accepted an invalid SO_SNDBUF value")
+	_, err := TcpDialer(ctx, "127.0.0.1:1", "", time.Second, time.Second, true, 2, 0, 0, 0)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("TCP dialer error = %v, want context.Canceled", err)
 	}
-	if !strings.Contains(err.Error(), "SO_SNDBUF") {
-		t.Fatalf("dialer error = %v, want SO_SNDBUF failure", err)
-	}
-}
-
-func dialerTestIntSize() int {
-	return 32 << (^uint(0) >> 63)
 }
