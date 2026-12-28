@@ -26,6 +26,22 @@ type LocalAcceptUDPConn struct {
 	listener    *net.UDPConn
 	clientAddr  *net.UDPAddr
 	IsCongested bool
+	closeOnce   sync.Once
+	onClose     func()
+}
+
+func (c *LocalAcceptUDPConn) Close() {
+	if c == nil {
+		return
+	}
+	c.closeOnce.Do(func() {
+		if c.payload != nil {
+			close(c.payload)
+		}
+		if c.onClose != nil {
+			c.onClose()
+		}
+	})
 }
 
 type LocalUDPConn struct {
