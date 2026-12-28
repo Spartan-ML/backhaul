@@ -234,12 +234,11 @@ func readConfigContents(configPath string) ([]byte, [32]byte, error) {
 	return contents, sha256.Sum256(contents), nil
 }
 
-func writeConfigSnapshot(configPath string, contents []byte) (string, error) {
-	absPath, err := filepath.Abs(configPath)
-	if err != nil {
-		return "", err
-	}
-	temp, err := os.CreateTemp(filepath.Dir(absPath), ".backhaul-config-*.toml")
+func writeConfigSnapshot(_ string, contents []byte) (string, error) {
+	// Keep snapshots in the system temporary directory. Configuration
+	// directories such as /etc/backhaul are commonly read-only to the service
+	// account and must not need write access for safe reloads.
+	temp, err := os.CreateTemp("", ".backhaul-config-*.toml")
 	if err != nil {
 		return "", err
 	}
