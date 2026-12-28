@@ -89,7 +89,6 @@ func TestDTLSUDPListenerSetupFailureCancelsTransport(t *testing.T) {
 	}
 }
 
-
 type contextHandshakeConn struct {
 	net.Conn
 	started chan struct{}
