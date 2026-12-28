@@ -346,21 +346,44 @@ func (c *UdpTransport) channelHandler() {
 
 func (c *UdpTransport) tunnelDialer() {
 	c.logger.Debugf("initiating new DTLS tunnel connection to %s", c.config.RemoteAddr)
-	remoteAddr, err := network.ResolveUDPAddrContext(c.ctx, c.config.RemoteAddr)
+	remoteAddrs, err := network.ResolveUDPAddrCandidatesContext(c.ctx, c.config.RemoteAddr)
 	if err != nil {
-		c.logger.Errorf("failed to resolve DTLS tunnel address: %v", err)
+		if c.ctx.Err() == nil {
+			c.logger.Errorf("failed to resolve DTLS tunnel address: %v", err)
+		}
 		return
 	}
-	tunConn, err := dtls.DialWithOptions("udp", remoteAddr, c.config.DTLSOptions...)
-	if err != nil {
-		c.logger.Errorf("DTLS dial failed: %v", err)
-		return
+
+	var tunConn *dtls.Conn
+	var lastErr error
+	for _, remoteAddr := range remoteAddrs {
+		if c.ctx.Err() != nil {
+			return
+		}
+		candidate, dialErr := dtls.DialWithOptions("udp", remoteAddr, c.config.DTLSOptions...)
+		if dialErr != nil {
+			lastErr = fmt.Errorf("dial %s: %w", remoteAddr, dialErr)
+			continue
+		}
+
+		handshakeCtx, cancel := context.WithTimeout(c.ctx, c.config.DialTimeOut)
+		handshakeErr := candidate.HandshakeContext(handshakeCtx)
+		cancel()
+		if handshakeErr != nil {
+			_ = candidate.Close()
+			lastErr = fmt.Errorf("DTLS handshake with %s: %w", remoteAddr, handshakeErr)
+			if c.ctx.Err() != nil {
+				return
+			}
+			continue
+		}
+		tunConn = candidate
+		break
 	}
-	handshakeCtx, cancel := context.WithTimeout(c.ctx, c.config.DialTimeOut)
-	defer cancel()
-	if err := tunConn.HandshakeContext(handshakeCtx); err != nil {
-		c.logger.Errorf("DTLS handshake failed: %v", err)
-		_ = tunConn.Close()
+	if tunConn == nil {
+		if c.ctx.Err() == nil {
+			c.logger.Errorf("all DTLS address candidates failed: %v", lastErr)
+		}
 		return
 	}
 	defer tunConn.Close()
