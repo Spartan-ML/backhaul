@@ -39,7 +39,6 @@ type UdpTransport struct {
 	reqNewConnChan    chan struct{}
 	controlMu         sync.RWMutex
 	controlChannel    net.Conn
-	controlCloseStop  func() bool
 	restartMutex      sync.Mutex
 	wg                sync.WaitGroup
 	usageMonitor      *web.Usage
@@ -126,10 +125,6 @@ func (s *UdpTransport) Start() {
 		s.launch(s.channelHandshake)
 
 		<-cycleCtx.Done()
-		if s.controlCloseStop != nil {
-			s.controlCloseStop()
-			s.controlCloseStop = nil
-		}
 		if controlChannel := s.getControlChannel(); controlChannel != nil {
 			_ = controlChannel.Close()
 		}
@@ -216,7 +211,6 @@ func (s *UdpTransport) channelHandshake() {
 		}
 
 		s.setControlChannel(conn)
-		s.controlCloseStop = stopConnClose
 		s.logger.Info("UDP control channel successfully established")
 		break
 	}
