@@ -86,7 +86,6 @@ func TestRunConfigManagerSerializesReloads(t *testing.T) {
 	}
 }
 
-
 func TestRunConfigManagerKeepsLastGoodInstanceForInvalidUpdate(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "backhaul.toml")
 	if err := os.WriteFile(configPath, []byte("version = 1\n"), 0600); err != nil {
