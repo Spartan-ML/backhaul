@@ -380,10 +380,13 @@ func (s *WsMuxTransport) tunnelListener() {
 	}
 	listener := tls.NewListener(rawListener, s.config.TLSConfig)
 	serveDone := make(chan error, 1)
+	serveFinished := make(chan struct{})
 	go func() {
 		s.logger.Infof("mutually authenticated WebSocket TLS listener starting on %s", addr)
 		serveDone <- server.Serve(listener)
+		close(serveFinished)
 	}()
+	go watchHTTPServer(s.ctx, serveFinished, s.Restart, s.logger, "WebSocket mux")
 
 	<-s.ctx.Done()
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
