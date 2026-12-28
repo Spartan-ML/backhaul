@@ -13,24 +13,12 @@ func TestTunnelDialerReleasesPoolSlotAfterSetupFailure(t *testing.T) {
 	ctx := context.Background()
 	logger := logrus.New()
 
-	tests := []struct {
-		name   string
-		launch func() bool
-		wait   func()
-		slots  *int32
-	}{
-		{
-			name: "tcp",
-			slots: func() *int32 { c := &TcpTransport{config: &TcpConfig{RemoteAddr: "127.0.0.1:1"}, ctx: ctx, logger: logger}; return &c.poolSlotsInUse }(),
-		},
-	}
-
 	tcp := &TcpTransport{config: &TcpConfig{RemoteAddr: "127.0.0.1:1"}, ctx: ctx, logger: logger}
 	tcpMux := &TcpMuxTransport{config: &TcpMuxConfig{RemoteAddr: "127.0.0.1:1"}, smuxConfig: smux.DefaultConfig(), ctx: ctx, logger: logger}
 	ws := &WsTransport{config: &WsConfig{RemoteAddr: "127.0.0.1:1"}, ctx: ctx, logger: logger}
 	wsMux := &WsMuxTransport{config: &WsMuxConfig{RemoteAddr: "127.0.0.1:1"}, smuxConfig: smux.DefaultConfig(), ctx: ctx, logger: logger}
 
-	tests = []struct {
+	tests := []struct {
 		name   string
 		launch func() bool
 		wait   func()
