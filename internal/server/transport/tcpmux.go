@@ -92,7 +92,7 @@ func NewTcpMuxServer(parentCtx context.Context, config *TcpMuxConfig, logger *lo
 		controlChannel:   nil, // will be set when a control connection is established
 		streamCounter:    0,
 		sessionCounter:   0,
-		usageMonitor:     web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", config.WebPort), ctx, config.SnifferLog, config.Sniffer, &config.TunnelStatus, logger),
+		usageMonitor:     web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", config.WebPort), ctx, config.SnifferLog, config.Sniffer, config.TunnelStatus, logger),
 	}
 
 	return server
@@ -122,7 +122,8 @@ func (s *TcpMuxTransport) Start() {
 		s.sessionCounter = 0
 		s.controlChannel = nil
 		s.config.TunnelStatus = "Disconnected (TCPMux)"
-		s.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", s.config.WebPort), cycleCtx, s.config.SnifferLog, s.config.Sniffer, &s.config.TunnelStatus, s.logger)
+		s.usageMonitor.SetTunnelStatus("Disconnected (TCPMux)")
+		s.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", s.config.WebPort), cycleCtx, s.config.SnifferLog, s.config.Sniffer, s.config.TunnelStatus, s.logger)
 		if s.config.WebPort > 0 {
 			s.launch(s.usageMonitor.Monitor)
 		}
@@ -131,6 +132,7 @@ func (s *TcpMuxTransport) Start() {
 		s.channelHandshake()
 		if cycleCtx.Err() == nil && s.controlChannel != nil {
 			s.config.TunnelStatus = "Connected (TCPMux)"
+			s.usageMonitor.SetTunnelStatus("Connected (TCPMux)")
 			numCPU := runtime.NumCPU()
 			if numCPU > 4 {
 				numCPU = 4
