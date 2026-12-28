@@ -220,3 +220,37 @@ func TestRunConfigManagerRollsBackFailedStartup(t *testing.T) {
 		t.Fatal("configuration manager did not stop after rollback")
 	}
 }
+
+
+func TestWriteConfigSnapshotUsesPrivateTempStorage(t *testing.T) {
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "backhaul.toml")
+	contents := []byte("version = 1\n")
+	if err := os.WriteFile(configPath, contents, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshotPath, err := writeConfigSnapshot(configPath, contents)
+	if err != nil {
+		t.Fatalf("write snapshot for read-only config directory: %v", err)
+	}
+	defer os.Remove(snapshotPath)
+
+	if filepath.Dir(snapshotPath) != os.TempDir() {
+		t.Fatalf("snapshot directory = %q, want system temp directory %q", filepath.Dir(snapshotPath), os.TempDir())
+	}
+	info, err := os.Stat(snapshotPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0600 {
+		t.Fatalf("snapshot permissions = %#o, want 0600", got)
+	}
+	got, err := os.ReadFile(snapshotPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(contents) {
+		t.Fatalf("snapshot contents = %q, want %q", got, contents)
+	}
+}
