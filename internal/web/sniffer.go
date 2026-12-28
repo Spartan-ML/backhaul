@@ -258,45 +258,47 @@ func (m *Usage) persistUsageData() error {
 	m.saveMu.Lock()
 	defer m.saveMu.Unlock()
 
-	existing, err := readUsageFile(m.snifferLog)
-	if err != nil {
-		return fmt.Errorf("read existing usage data: %w", err)
-	}
-
-	pending := m.snapshotPendingUsage()
-	merged := mergeUsageData(existing, pending)
-	data, err := json.MarshalIndent(merged, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal usage data: %w", err)
-	}
-	if err := writeUsageFileAtomically(m.snifferLog, data); err != nil {
-		return fmt.Errorf("write usage data: %w", err)
-	}
-
-	// AddOrUpdatePort may have received more bytes while the file was being
-	// written. Subtract only the snapshot that was committed, leaving newer
-	// increments pending for the next flush. totalTraffic is maintained live
-	// by AddOrUpdatePort and must not be overwritten with this older snapshot.
-	m.mu.Lock()
-	for _, saved := range pending {
-		value, ok := m.dataStore.Load(saved.Port)
-		if !ok {
-			continue
+	// Serialize the complete read/merge/rename transaction across processes
+	// that share the same persistence path.
+	return withUsageFileLock(m.snifferLog, func() error {
+		existing, err := readUsageFile(m.snifferLog)
+		if err != nil {
+			return fmt.Errorf("read existing usage data: %w", err)
 		}
-		current, ok := value.(PortUsage)
-		if !ok {
-			continue
-		}
-		if current.Usage <= saved.Usage {
-			m.dataStore.Delete(saved.Port)
-			continue
-		}
-		current.Usage -= saved.Usage
-		m.dataStore.Store(saved.Port, current)
-	}
-	m.mu.Unlock()
 
-	return nil
+		pending := m.snapshotPendingUsage()
+		merged := mergeUsageData(existing, pending)
+		data, err := json.MarshalIndent(merged, "", "  ")
+		if err != nil {
+			return fmt.Errorf("marshal usage data: %w", err)
+		}
+		if err := writeUsageFileAtomically(m.snifferLog, data); err != nil {
+			return fmt.Errorf("write usage data: %w", err)
+		}
+
+		// AddOrUpdatePort may have received more bytes while the file was being
+		// written. Subtract only the snapshot that was committed, leaving newer
+		// increments pending for the next flush.
+		m.mu.Lock()
+		for _, saved := range pending {
+			value, ok := m.dataStore.Load(saved.Port)
+			if !ok {
+				continue
+			}
+			current, ok := value.(PortUsage)
+			if !ok {
+				continue
+			}
+			if current.Usage <= saved.Usage {
+				m.dataStore.Delete(saved.Port)
+				continue
+			}
+			current.Usage -= saved.Usage
+			m.dataStore.Store(saved.Port, current)
+		}
+		m.mu.Unlock()
+		return nil
+	})
 }
 
 func (m *Usage) snapshotPendingUsage() []PortUsage {
