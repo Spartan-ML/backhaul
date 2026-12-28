@@ -39,7 +39,7 @@ jobs:
         run: |
           files="$(gofmt -l $(git ls-files '*.go'))"
           if [[ -n "$files" ]]; then
-            printf 'The following Go files need gofmt:\n%s\n' "$files"
+            printf 'The following Go files need gofmt:\\n%s\\n' "$files"
             gofmt -d $files
             exit 1
           fi
@@ -64,6 +64,45 @@ jobs:
 
       - name: Test with race detector
         run: go test -race ./...
+
+      - name: Build packages
+        run: go build ./...
+
+  windows:
+    name: Native Windows tests
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        go-version:
+          - "1.27.5"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go-version }}
+          cache-dependency-path: go.sum
+
+      - name: Verify formatting
+        shell: pwsh
+        run: |
+          $files = git ls-files '*.go' | ForEach-Object { gofmt -l $_ } | Where-Object { $_ }
+          if ($files) {
+            $files | ForEach-Object { Write-Error "Go file needs formatting: $_" }
+            exit 1
+          }
+
+      - name: Verify module dependencies
+        run: go mod verify
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./...
 
       - name: Build packages
         run: go build ./...
