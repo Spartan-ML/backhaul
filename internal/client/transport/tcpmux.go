@@ -112,7 +112,7 @@ func (c *TcpMuxTransport) Start() {
 		c.config.TunnelStatus = "Disconnected (TCPMUX)"
 		c.usageMonitor.SetTunnelStatus("Disconnected (TCPMUX)")
 
-		if c.config.WebPort > 0 {
+		if c.config.WebPort > 0 || c.config.Sniffer {
 			c.launch(c.usageMonitor.Monitor)
 		}
 		c.launch(c.channelDialer)
