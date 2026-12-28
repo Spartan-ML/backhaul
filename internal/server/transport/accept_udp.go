@@ -140,7 +140,7 @@ func (s *TcpTransport) handleUDPLoop(udpChan chan *LocalAcceptUDPConn, activeCon
 
 					s.launch(func() {
 						UDPConnectionHandler(s.ctx, localConn, tunnelConn, s.logger, s.usageMonitor,
-							localConn.listener.LocalAddr().(*net.UDPAddr).Port, s.config.Sniffer, s.rtt, activeConnections, mu)
+							localConn.listener.LocalAddr().(*net.UDPAddr).Port, s.config.Sniffer, s.rtt.Load(), activeConnections, mu)
 					})
 					s.logger.Debugf("started TCP-carried UDP handler for %s", localConn.clientAddr)
 					goto assigned
