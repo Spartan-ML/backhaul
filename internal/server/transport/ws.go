@@ -102,7 +102,7 @@ func (s *WsTransport) Start() {
 		s.config.TunnelStatus = fmt.Sprintf("Disconnected (%s)", "WS")
 		s.usageMonitor.SetTunnelStatus(fmt.Sprintf("Disconnected (%s)", "WS"))
 		s.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", s.config.WebPort), cycleCtx, s.config.SnifferLog, s.config.Sniffer, s.config.TunnelStatus, s.logger)
-		if s.config.WebPort > 0 {
+		if s.config.WebPort > 0 || s.config.Sniffer {
 			s.launch(s.usageMonitor.Monitor)
 		}
 		s.launch(s.tunnelListener)
