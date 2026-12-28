@@ -264,7 +264,7 @@ func (c *WsTransport) channelHandler() {
 
 				default:
 					c.logger.Debug("channel signal received, initiating tunnel dialer")
-					c.launch(c.tunnelDialer)
+					c.launchTunnelDialer()
 				}
 
 			case utils.SG_HB:
