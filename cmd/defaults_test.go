@@ -79,3 +79,16 @@ func TestApplyDefaultsPreservesConfiguredValues(t *testing.T) {
 		t.Fatalf("client values changed unexpectedly: %+v", cfg.Client)
 	}
 }
+
+
+func TestApplyDefaultsDoesNotMaskUnsupportedMuxVersion(t *testing.T) {
+	cfg := validServerConfig()
+	cfg.Server.MuxVersion = 3
+	applyDefaults(cfg)
+	if cfg.Server.MuxVersion != 3 {
+		t.Fatalf("unsupported MUX version was silently replaced with %d", cfg.Server.MuxVersion)
+	}
+	if err := validateConfig(cfg); err == nil {
+		t.Fatal("unsupported MUX version passed validation")
+	}
+}
