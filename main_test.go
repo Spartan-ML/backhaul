@@ -156,3 +156,67 @@ func TestRunConfigManagerKeepsLastGoodInstanceForInvalidUpdate(t *testing.T) {
 		t.Fatal("configuration manager did not stop")
 	}
 }
+
+
+func TestRunConfigManagerRollsBackFailedStartup(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "backhaul.toml")
+	if err := os.WriteFile(configPath, []byte("version = 1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var active atomic.Int32
+	started := make(chan string, 8)
+	run := func(snapshotPath string, ctx context.Context) error {
+		contents, err := os.ReadFile(snapshotPath)
+		if err != nil {
+			return err
+		}
+		started <- string(contents)
+		if string(contents) == "version = 2\n" {
+			return errors.New("simulated listener startup failure")
+		}
+		active.Add(1)
+		<-ctx.Done()
+		active.Add(-1)
+		return nil
+	}
+	validate := func(string) error { return nil }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- runConfigManagerWithValidation(ctx, configPath, 10*time.Millisecond, run, validate)
+	}()
+
+	waitForConfigStart := func(want string) {
+		t.Helper()
+		select {
+		case got := <-started:
+			if got != want {
+				t.Fatalf("started configuration = %q, want %q", got, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("configuration %q did not start", want)
+		}
+	}
+	waitForConfigStart("version = 1\n")
+	if err := os.WriteFile(configPath, []byte("version = 2\n"), 0600); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	waitForConfigStart("version = 2\n")
+	waitForConfigStart("version = 1\n")
+
+	if got := active.Load(); got != 1 {
+		t.Fatalf("active instances after rollback = %d, want 1", got)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("configuration manager returned an error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("configuration manager did not stop after rollback")
+	}
+}
