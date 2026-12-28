@@ -70,7 +70,6 @@ func TestResolveUDPAddrContextRejectsInvalidAddress(t *testing.T) {
 	}
 }
 
-
 func TestUDPAddrCandidatesPreserveResolverOrder(t *testing.T) {
 	resolved := []net.IPAddr{
 		{IP: net.ParseIP("192.0.2.10")},
