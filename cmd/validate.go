@@ -310,10 +310,10 @@ func validateServerResourceLimits(cfg *config.ServerConfig) error {
 
 func validateClientResourceLimits(cfg *config.ClientConfig) error {
 	checks := []struct {
-		name string
+		name  string
 		value int
-		min int
-		max int
+		min   int
+		max   int
 	}{
 		{"client.connection_pool", cfg.ConnectionPool, 1, maxConfigConnectionPool},
 		{"client.retry_interval", cfg.RetryInterval, 1, maxConfigRetrySeconds},
