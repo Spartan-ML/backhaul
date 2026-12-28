@@ -270,11 +270,10 @@ func TestValidatePortMappingsEnforcesCumulativeListenerLimit(t *testing.T) {
 	}
 }
 
-
 func TestValidateConfigRejectsUnsafeResourceLimits(t *testing.T) {
 	clientCases := []struct {
 		name string
-		set func(*config.ClientConfig)
+		set  func(*config.ClientConfig)
 	}{
 		{"connection pool", func(cfg *config.ClientConfig) { cfg.ConnectionPool = maxConfigConnectionPool + 1 }},
 		{"dial timeout", func(cfg *config.ClientConfig) { cfg.DialTimeout = maxConfigDialTimeoutSecond + 1 }},
@@ -294,7 +293,7 @@ func TestValidateConfigRejectsUnsafeResourceLimits(t *testing.T) {
 
 	serverCases := []struct {
 		name string
-		set func(*config.ServerConfig)
+		set  func(*config.ServerConfig)
 	}{
 		{"channel size", func(cfg *config.ServerConfig) { cfg.ChannelSize = maxConfigChannelSize + 1 }},
 		{"heartbeat", func(cfg *config.ServerConfig) { cfg.Heartbeat = maxConfigHeartbeatSeconds + 1 }},
@@ -330,7 +329,6 @@ func TestValidateConfigAcceptsResourceLimitsAtCaps(t *testing.T) {
 		t.Fatalf("server values at supported limits were rejected: %v", err)
 	}
 }
-
 
 func TestLoadConfigRejectsUnknownTOMLKeys(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "backhaul.toml")
