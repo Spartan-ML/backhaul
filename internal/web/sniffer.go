@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
-	"net"
+	stdnet "net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -81,7 +81,7 @@ func NewDataStore(listenAddr string, shutdownCtx context.Context, snifferLog str
 func (m *Usage) Monitor() {
 	defer m.cancelFunc()
 
-	_, port, addrErr := net.SplitHostPort(m.listenAddr)
+	_, port, addrErr := stdnet.SplitHostPort(m.listenAddr)
 	monitoringEnabled := addrErr != nil || port != "0"
 
 	mux := http.NewServeMux()
