@@ -175,7 +175,6 @@ func TestMonitorPersistsWithoutHTTPMonitoring(t *testing.T) {
 	}
 }
 
-
 func TestUsagePersistenceContinuesWhenMonitoringPortIsUnavailable(t *testing.T) {
 	occupied, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
