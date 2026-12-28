@@ -9,7 +9,7 @@ import (
 )
 
 func TestListenWithBuffersReturnsSOOptErrors(t *testing.T) {
-	if strconvIntSize() < 64 {
+	if listenerTestIntSize() < 64 {
 		t.Skip("requires a 64-bit int to provoke the invalid SO_SNDBUF value")
 	}
 	invalidBuffer := int(int64(1) << 31)
@@ -33,6 +33,6 @@ func TestListenWithBuffersReturnsMSSFailure(t *testing.T) {
 	}
 }
 
-func strconvIntSize() int {
+func listenerTestIntSize() int {
 	return 32 << (^uint(0) >> 63)
 }
