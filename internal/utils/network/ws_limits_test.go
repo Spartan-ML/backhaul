@@ -11,8 +11,9 @@ import (
 
 func TestSetWebSocketReadLimitRejectsOversizedControlMessage(t *testing.T) {
 	serverRead := make(chan error, 1)
+	upgrader := websocket.Upgrader{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := (websocket.Upgrader{}).Upgrade(w, r, nil)
+		conn, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
 			serverRead <- err
 			return
