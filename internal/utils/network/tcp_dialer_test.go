@@ -13,7 +13,7 @@ func TestTCPDialerReturnsSOOptErrors(t *testing.T) {
 	}
 	invalidBuffer := int(int64(1) << 31)
 
-	_, err := attemptTcpDialer(context.Background(), "127.0.0.1:1", "", time.Second, time.Second, true, 0, 0, invalidBuffer, 1)
+	_, err := attemptTcpDialer(context.Background(), "127.0.0.1:1", "", time.Second, time.Second, true, 0, 0, invalidBuffer, 0)
 	if err == nil {
 		t.Fatal("TCP dialer accepted an invalid SO_SNDBUF value")
 	}
