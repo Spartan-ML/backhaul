@@ -11,7 +11,6 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-
 const serverTLSHandshakeTimeout = 15 * time.Second
 
 type contextBoundConn struct {
