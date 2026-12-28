@@ -65,8 +65,8 @@ func TestTCPMuxSessionHandlerExitsWhenSessionCloses(t *testing.T) {
 		transport.handleSession(serverSession)
 	}()
 
-	if err := clientSession.Close(); err != nil {
-		t.Fatalf("close client SMUX session: %v", err)
+	if err := serverSession.Close(); err != nil {
+		t.Fatalf("close server SMUX session: %v", err)
 	}
 	select {
 	case <-done:
