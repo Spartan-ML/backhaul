@@ -202,7 +202,7 @@ func (s *TcpTransport) handleUDPLoop(udpChan chan *LocalAcceptUDPConn, activeCon
 					}
 					s.launch(func() {
 						UDPConnectionHandler(s.ctx, localConn, tunnelConn, s.logger, s.usageMonitor,
-							localConn.listener.LocalAddr().(*net.UDPAddr).Port, s.config.Sniffer, s.rtt.Load(), activeConnections, mu)
+							localConn.listener.LocalAddr().(*net.UDPAddr).Port, s.config.Sniffer, activeConnections, mu)
 					})
 					s.logger.Debugf("started TCP-carried UDP handler for %s", localConn.clientAddr)
 					assigned = true
@@ -212,18 +212,12 @@ func (s *TcpTransport) handleUDPLoop(udpChan chan *LocalAcceptUDPConn, activeCon
 	}
 }
 
-func UDPConnectionHandler(ctx context.Context, udp *LocalAcceptUDPConn, tcp net.Conn, logger *logrus.Logger, usage *web.Usage, remotePort int, sniffer bool, rtt int64, activeConnections *map[string]*LocalAcceptUDPConn, mu *sync.Mutex) {
+func UDPConnectionHandler(ctx context.Context, udp *LocalAcceptUDPConn, tcp net.Conn, logger *logrus.Logger, usage *web.Usage, remotePort int, sniffer bool, activeConnections *map[string]*LocalAcceptUDPConn, mu *sync.Mutex) {
 	handlerCtx, cancel := context.WithCancel(ctx)
 	stopClose := context.AfterFunc(handlerCtx, func() { _ = tcp.Close() })
 	defer stopClose()
 	defer cancel()
 	defer tcp.Close()
-
-	if rtt <= 0 {
-		// A zero RTT means measurement was unavailable; use a conservative
-		// default so congestion detection remains bounded and meaningful.
-		rtt = 100
-	}
 
 	readerDone := make(chan struct{})
 	go func() {
@@ -233,7 +227,7 @@ func UDPConnectionHandler(ctx context.Context, udp *LocalAcceptUDPConn, tcp net.
 		_ = tcp.Close()
 	}()
 
-	tcpToUDP(handlerCtx, tcp, udp, logger, usage, remotePort, sniffer, rtt, activeConnections, mu)
+	tcpToUDP(handlerCtx, tcp, udp, logger, usage, remotePort, sniffer)
 	cancel()
 	_ = tcp.Close()
 	<-readerDone
@@ -300,7 +294,7 @@ func udpToTCP(ctx context.Context, udp *LocalAcceptUDPConn, tcp net.Conn, logger
 	}
 }
 
-func tcpToUDP(ctx context.Context, tcp net.Conn, udp *LocalAcceptUDPConn, logger *logrus.Logger, usage *web.Usage, remotePort int, sniffer bool, rtt int64, activeConnections *map[string]*LocalAcceptUDPConn, mu *sync.Mutex) {
+func tcpToUDP(ctx context.Context, tcp net.Conn, udp *LocalAcceptUDPConn, logger *logrus.Logger, usage *web.Usage, remotePort int, sniffer bool) {
 	buf := make([]byte, maxTCPUDPPayloadSize)
 	var legacyTimestamp [4]byte
 	var lenBuf [2]byte
