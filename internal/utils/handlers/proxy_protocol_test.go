@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"bytes"
 	"encoding/binary"
 	"io"
 	"net"
@@ -29,7 +30,7 @@ func TestWriteProxyProtocolV2HandlesShortWrites(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- WriteProxyProtocol(fromClient, shortWriteConn{Conn: toHandler, maxWrite: 2})
+		done <- WriteProxyProtocol(fromHandler, shortWriteConn{Conn: toHandler, maxWrite: 2})
 	}()
 
 	// Both peers are IPv4 loopback sockets, so the PROXY v2 IPv4 header is 28 bytes.
@@ -46,6 +47,20 @@ func TestWriteProxyProtocolV2HandlesShortWrites(t *testing.T) {
 	if got := binary.BigEndian.Uint16(header[14:16]); got != 12 {
 		t.Fatalf("PROXY v2 address length = %d, want 12", got)
 	}
+
+	source := fromHandler.RemoteAddr().(*net.TCPAddr)
+	destination := fromHandler.LocalAddr().(*net.TCPAddr)
+	if !bytes.Equal(header[16:20], source.IP.To4()) || !bytes.Equal(header[20:24], destination.IP.To4()) {
+		t.Fatalf("PROXY v2 IPs = source %v destination %v, want source %v destination %v",
+			net.IP(header[16:20]), net.IP(header[20:24]), source.IP, destination.IP)
+	}
+	if got := binary.BigEndian.Uint16(header[24:26]); got != uint16(source.Port) {
+		t.Fatalf("PROXY v2 source port = %d, want %d", got, source.Port)
+	}
+	if got := binary.BigEndian.Uint16(header[26:28]); got != uint16(destination.Port) {
+		t.Fatalf("PROXY v2 destination port = %d, want %d", got, destination.Port)
+	}
+
 	if err := <-done; err != nil {
 		t.Fatalf("write PROXY header: %v", err)
 	}
