@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
 	"testing"
@@ -85,5 +86,56 @@ func TestDTLSUDPListenerSetupFailureCancelsTransport(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("UDP listener did not return after setup failure")
+	}
+}
+
+
+type contextHandshakeConn struct {
+	net.Conn
+	started chan struct{}
+}
+
+func (c *contextHandshakeConn) HandshakeContext(ctx context.Context) error {
+	close(c.started)
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestCompleteDTLSHandshakeHonorsTransportCancellation(t *testing.T) {
+	raw, peer := net.Pipe()
+	defer peer.Close()
+	conn := &contextHandshakeConn{Conn: raw, started: make(chan struct{})}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- completeDTLSHandshake(ctx, conn)
+	}()
+
+	select {
+	case <-conn.started:
+	case <-time.After(time.Second):
+		cancel()
+		t.Fatal("DTLS handshake was not started")
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("DTLS handshake error = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("DTLS handshake did not stop after transport cancellation")
+	}
+}
+
+func TestCompleteDTLSHandshakeRejectsUnexpectedConnection(t *testing.T) {
+	raw, peer := net.Pipe()
+	defer raw.Close()
+	defer peer.Close()
+
+	if err := completeDTLSHandshake(context.Background(), raw); err == nil {
+		t.Fatal("non-DTLS connection was accepted")
 	}
 }
