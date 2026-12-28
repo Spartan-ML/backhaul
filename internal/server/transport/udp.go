@@ -161,67 +161,100 @@ func (s *UdpTransport) channelHandshake() {
 	s.logger.Infof("secure UDP control listener started on %s", listener.Addr())
 	defer listener.Close()
 
+	// Multiple bounded workers prevent a peer that stalls the TLS/application
+	// handshake from monopolizing the control listener.
+	limiter := newHandshakeLimiter(8)
 	for {
+		if s.ctx.Err() != nil {
+			return
+		}
 		conn, err := network.AcceptContext(s.ctx, listener)
 		if err != nil {
-			if s.ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+			if s.ctx.Err() != nil {
 				return
+			}
+			if s.getControlChannel() != nil {
+				break
 			}
 			s.logger.Debugf("failed to accept control connection on %s: %v", listener.Addr(), err)
 			continue
 		}
 
-		stopConnClose := context.AfterFunc(s.ctx, func() { _ = conn.Close() })
-		if err := conn.SetReadDeadline(time.Now().Add(15 * time.Second)); err != nil {
-			s.logger.Warnf("failed to set control-channel handshake deadline: %v", err)
-			stopConnClose()
+		if !limiter.TryAcquire() {
+			s.logger.Warnf("UDP control handshake capacity reached; rejecting %s", conn.RemoteAddr())
 			_ = conn.Close()
 			continue
 		}
-
-		message, transport, err := utils.ReceiveBinaryTransportString(conn)
-		if err != nil {
-			s.logger.Warnf("failed to receive control-channel handshake: %v", err)
-			stopConnClose()
-			_ = conn.Close()
-			continue
-		}
-		if transport != utils.SG_Chan {
-			s.logger.Warnf("discarding non-control connection from %s", conn.RemoteAddr())
-			stopConnClose()
-			_ = conn.Close()
-			continue
-		}
-		if err := conn.SetReadDeadline(time.Time{}); err != nil {
-			s.logger.Warnf("failed to clear control-channel handshake deadline: %v", err)
-			stopConnClose()
-			_ = conn.Close()
-			continue
-		}
-		if !security.TokenMatches(s.config.Token, message) {
-			s.logger.Warn("invalid authentication token received")
-			stopConnClose()
-			_ = conn.Close()
-			continue
-		}
-		if err := utils.SendBinaryTransportString(conn, s.config.Token, utils.SG_Chan); err != nil {
-			s.logger.Warnf("failed to complete control-channel handshake: %v", err)
-			stopConnClose()
-			_ = conn.Close()
-			continue
-		}
-
-		s.setControlChannel(conn)
-		s.logger.Info("UDP control channel successfully established")
-		break
+		s.launch(func() {
+			defer limiter.Release()
+			s.handleControlConnection(conn, listener)
+		})
 	}
 
+	if s.ctx.Err() != nil || s.getControlChannel() == nil {
+		return
+	}
 	s.config.TunnelStatus = "Connected (UDP)"
 	s.usageMonitor.SetTunnelStatus(s.config.TunnelStatus)
 	s.launch(s.tunnelListener)
 	s.launch(s.parsePortMappings)
 	s.launch(s.channelHandler)
 	<-s.ctx.Done()
+}
+
+func (s *UdpTransport) handleControlConnection(conn net.Conn, listener net.Listener) {
+	stopConnClose := context.AfterFunc(s.ctx, func() { _ = conn.Close() })
+	authenticated := false
+	defer func() {
+		if !authenticated {
+			stopConnClose()
+			_ = conn.Close()
+		}
+	}()
+
+	if err := conn.SetReadDeadline(time.Now().Add(15 * time.Second)); err != nil {
+		s.logger.Warnf("failed to set control-channel handshake deadline: %v", err)
+		return
+	}
+	message, transport, err := utils.ReceiveBinaryTransportString(conn)
+	if err != nil {
+		s.logger.Warnf("failed to receive control-channel handshake: %v", err)
+		return
+	}
+	if transport != utils.SG_Chan {
+		s.logger.Warnf("discarding non-control connection from %s", conn.RemoteAddr())
+		return
+	}
+	if err := conn.SetReadDeadline(time.Time{}); err != nil {
+		s.logger.Warnf("failed to clear control-channel handshake deadline: %v", err)
+		return
+	}
+	if !security.TokenMatches(s.config.Token, message) {
+		s.logger.Warn("invalid authentication token received")
+		return
+	}
+	if s.ctx.Err() != nil {
+		return
+	}
+	if err := utils.SendBinaryTransportString(conn, s.config.Token, utils.SG_Chan); err != nil {
+		s.logger.Warnf("failed to complete control-channel handshake: %v", err)
+		return
+	}
+
+	s.controlMu.Lock()
+	if s.controlChannel != nil {
+		s.controlMu.Unlock()
+		s.logger.Warnf("rejecting duplicate UDP control connection from %s", conn.RemoteAddr())
+		return
+	}
+	s.controlChannel = conn
+	s.controlMu.Unlock()
+
+	authenticated = true
+	s.logger.Info("UDP control channel successfully established")
+	// Closing the listener wakes its accept loop, which then starts the
+	// transport workers exactly once.
+	_ = listener.Close()
 }
 
 func (s *UdpTransport) channelHandler() {
