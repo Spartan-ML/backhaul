@@ -155,6 +155,7 @@ func (c *WsMuxTransport) channelDialer() {
 				}
 				continue
 			}
+			network.SetWebSocketReadLimit(tunnelWSConn, "/channel")
 			c.controlChannel = tunnelWSConn
 			// Keep the callback active for the full lifetime of the control channel.
 			closeWhenContextDone(c.ctx, tunnelWSConn)
