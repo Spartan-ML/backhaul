@@ -174,3 +174,89 @@ func TestValidatePortMappings(t *testing.T) {
 		})
 	}
 }
+
+
+
+func TestValidateConfigRejectsUnsupportedServerOptions(t *testing.T) {
+	cfg := validServerConfig()
+	cfg.Server.Transport = config.WS
+	cfg.Server.AcceptUDP = true
+	if err := validateConfig(cfg); err == nil {
+		t.Fatal("accept_udp was accepted for WebSocket transport")
+	}
+
+	cfg = validServerConfig()
+	cfg.Server.Transport = config.WS
+	cfg.Server.ProxyProtocol = true
+	if err := validateConfig(cfg); err == nil {
+		t.Fatal("proxy_protocol was accepted for WebSocket transport")
+	}
+}
+
+func TestValidateConfigChecksMonitoringPorts(t *testing.T) {
+	for _, port := range []int{-1, 65536} {
+		cfg := validServerConfig()
+		cfg.Server.WebPort = port
+		if err := validateConfig(cfg); err == nil {
+			t.Fatalf("invalid server web_port %d was accepted", port)
+		}
+
+		client := validClientConfig()
+		client.Client.WebPort = port
+		if err := validateConfig(client); err == nil {
+			t.Fatalf("invalid client web_port %d was accepted", port)
+		}
+	}
+
+	cfg := validServerConfig()
+	cfg.Server.WebPort = 0
+	if err := validateConfig(cfg); err != nil {
+		t.Fatalf("web_port=0 should disable monitoring: %v", err)
+	}
+}
+
+func TestValidateClientRemoteAddressRequiresHost(t *testing.T) {
+	cfg := validClientConfig()
+	cfg.Client.RemoteAddr = ":3080"
+	if err := validateConfig(cfg); err == nil {
+		t.Fatal("client remote_addr with an empty host was accepted")
+	}
+}
+
+func TestValidateClientEdgeIP(t *testing.T) {
+	cfg := validClientConfig()
+	cfg.Client.Transport = config.WSS
+	cfg.Client.EdgeIP = "2001:db8::10"
+	if err := validateConfig(cfg); err != nil {
+		t.Fatalf("valid IPv6 edge_ip was rejected: %v", err)
+	}
+
+	cfg.Client.EdgeIP = "not-an-ip"
+	if err := validateConfig(cfg); err == nil {
+		t.Fatal("invalid edge_ip was accepted")
+	}
+
+	cfg = validClientConfig()
+	cfg.Client.EdgeIP = "192.0.2.10"
+	if err := validateConfig(cfg); err == nil {
+		t.Fatal("edge_ip was accepted for TCP transport")
+	}
+}
+
+func TestValidatePortMappingsRejectsUnparseableBareBindAddress(t *testing.T) {
+	if err := validatePortMappings([]string{"127.0.0.1:443"}); err == nil {
+		t.Fatal("bare bind address without an explicit remote target was accepted")
+	}
+}
+
+func TestValidatePortMappingsLimitsExpandedRanges(t *testing.T) {
+	if err := validatePortMappings([]string{"1-4096"}); err != nil {
+		t.Fatalf("maximum supported port range was rejected: %v", err)
+	}
+	if err := validatePortMappings([]string{"1-4097"}); err == nil {
+		t.Fatal("port range larger than the listener limit was accepted")
+	}
+	if err := validatePortMappings([]string{"my-proxy-host:443=127.0.0.1:443"}); err != nil {
+		t.Fatalf("hyphenated local host was misinterpreted as a port range: %v", err)
+	}
+}
