@@ -69,3 +69,23 @@ func TestResolveUDPAddrContextRejectsInvalidAddress(t *testing.T) {
 		}
 	}
 }
+
+
+func TestUDPAddrCandidatesPreserveResolverOrder(t *testing.T) {
+	resolved := []net.IPAddr{
+		{IP: net.ParseIP("192.0.2.10")},
+		{IP: net.ParseIP("2001:db8::10")},
+		{IP: nil},
+		{IP: net.ParseIP("192.0.2.10")},
+	}
+	got := udpAddrCandidatesFromIPs(resolved, 443)
+	if len(got) != 2 {
+		t.Fatalf("candidate count = %d, want 2: %#v", len(got), got)
+	}
+	if !got[0].IP.Equal(net.ParseIP("192.0.2.10")) || !got[1].IP.Equal(net.ParseIP("2001:db8::10")) {
+		t.Fatalf("candidate order = %v, want IPv4 then IPv6 resolver order", got)
+	}
+	if got[0].Port != 443 || got[1].Port != 443 {
+		t.Fatalf("candidate ports = %d, %d; want 443", got[0].Port, got[1].Port)
+	}
+}
