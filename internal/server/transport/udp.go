@@ -746,8 +746,11 @@ func (s *UdpTransport) udpLocalCopy(from *LocalUDPConn, to *TunnelUDPConn) {
 			if !ok {
 				return
 			}
-			if _, err := to.conn.Write(data); err != nil {
-				s.logger.Debugf("DTLS write to tunnel %s failed: %v", to.key, err)
+			to.mu.Lock()
+			_, writeErr := to.conn.Write(data)
+			to.mu.Unlock()
+			if writeErr != nil {
+				s.logger.Debugf("DTLS write to tunnel %s failed: %v", to.key, writeErr)
 				return
 			}
 			if s.config.Sniffer {
