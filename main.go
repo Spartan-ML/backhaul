@@ -106,6 +106,9 @@ func runConfigManager(ctx context.Context, configPath string, interval time.Dura
 				select {
 				case <-instanceDone:
 				case <-ctx.Done():
+					// The active instance has already been cancelled. Wait for its
+					// cleanup before returning so shutdown never abandons workers.
+					<-instanceDone
 					return nil
 				}
 				instanceCancel = nil
