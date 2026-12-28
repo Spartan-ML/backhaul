@@ -176,8 +176,6 @@ func TestValidatePortMappings(t *testing.T) {
 	}
 }
 
-
-
 func TestValidateConfigRejectsUnsupportedServerOptions(t *testing.T) {
 	cfg := validServerConfig()
 	cfg.Server.Transport = config.WS
@@ -261,7 +259,6 @@ func TestValidatePortMappingsLimitsExpandedRanges(t *testing.T) {
 		t.Fatalf("hyphenated local host was misinterpreted as a port range: %v", err)
 	}
 }
-
 
 func TestValidatePortMappingsEnforcesCumulativeListenerLimit(t *testing.T) {
 	if err := validatePortMappings([]string{"1-3000", "3001-4096"}); err != nil {
