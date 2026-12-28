@@ -14,7 +14,10 @@ func WriteProxyProtocol(from, to net.Conn) error {
 	if !ok {
 		return fmt.Errorf("source connection address is not a TCP address")
 	}
-	dstAddr, ok := to.RemoteAddr().(*net.TCPAddr)
+	// The destination is the local endpoint that accepted the original
+	// client connection. The tunnel socket's remote address belongs to the
+	// Backhaul peer and is not the proxied destination.
+	dstAddr, ok := from.LocalAddr().(*net.TCPAddr)
 	if !ok {
 		return fmt.Errorf("destination connection address is not a TCP address")
 	}
