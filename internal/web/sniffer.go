@@ -157,6 +157,9 @@ func (m *Usage) Monitor() {
 			<-serveDone
 		}
 	}
+	// Stop the persistence ticker as well when the HTTP listener exits
+	// unexpectedly; otherwise its worker would outlive Monitor indefinitely.
+	m.cancelFunc()
 	saveWG.Wait()
 	if m.sniffer {
 		m.saveUsageData()
@@ -568,10 +571,6 @@ func (m *Usage) getSystemStats(ctx context.Context) (*SystemStats, error) {
 	if len(cpuPercent) == 0 {
 		return nil, fmt.Errorf("no CPU usage data available")
 	}
-	if len(netStats) == 0 {
-		return nil, fmt.Errorf("no network IO counters found")
-	}
-
 	stats := &SystemStats{
 		TunnelStatus:    m.currentTunnelStatus(),
 		CPUUsage:        m.formatFloat(cpuPercent[0]),
