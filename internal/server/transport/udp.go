@@ -25,7 +25,6 @@ const (
 	maxUDPReadBufferSize  = 65535
 	maxDTLSPayloadQueue   = 32
 	maxActiveUDPFlows     = 256
-
 )
 
 type UdpTransport struct {
