@@ -182,6 +182,8 @@ func (s *Server) Start() {
 	default:
 		s.logger.Errorf("invalid transport type: %q", s.config.Transport)
 		s.cancel()
+		<-s.ctx.Done()
+		s.wg.Wait()
 		return
 	}
 
