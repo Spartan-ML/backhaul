@@ -243,7 +243,6 @@ func parsePort(value string) (int, error) {
 	return port, nil
 }
 
-
 const (
 	maxConfigChannelSize       = 65536
 	maxConfigConnectionPool    = 128 // Must match internal/client/transport.maxDynamicPoolConnections.
@@ -272,10 +271,10 @@ func validateOptionalLimit(name string, value, minimum, maximum int) error {
 
 func validateServerResourceLimits(cfg *config.ServerConfig) error {
 	checks := []struct {
-		name string
+		name  string
 		value int
-		min int
-		max int
+		min   int
+		max   int
 	}{
 		{"server.channel_size", cfg.ChannelSize, 1, maxConfigChannelSize},
 		{"server.keepalive_period", cfg.Keepalive, 1, maxConfigKeepaliveSeconds},
@@ -302,6 +301,9 @@ func validateServerResourceLimits(cfg *config.ServerConfig) error {
 	}
 	if cfg.MuxVersion != 0 && (cfg.MuxVersion < 1 || cfg.MuxVersion > 2) {
 		return fmt.Errorf("server.mux_version must be 1 or 2")
+	}
+	if err := validateMuxBufferRelationship("server", cfg.MaxFrameSize, cfg.MaxReceiveBuffer, cfg.MaxStreamBuffer); err != nil {
+		return err
 	}
 	return nil
 }
@@ -335,6 +337,19 @@ func validateClientResourceLimits(cfg *config.ClientConfig) error {
 	}
 	if cfg.MuxVersion != 0 && (cfg.MuxVersion < 1 || cfg.MuxVersion > 2) {
 		return fmt.Errorf("client.mux_version must be 1 or 2")
+	}
+	if err := validateMuxBufferRelationship("client", cfg.MaxFrameSize, cfg.MaxReceiveBuffer, cfg.MaxStreamBuffer); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateMuxBufferRelationship(role string, frameSize, receiveBuffer, streamBuffer int) error {
+	if frameSize > 0 && receiveBuffer > 0 && frameSize > receiveBuffer {
+		return fmt.Errorf("%s.mux_framesize must not exceed %s.mux_recievebuffer", role, role)
+	}
+	if frameSize > 0 && streamBuffer > 0 && frameSize > streamBuffer {
+		return fmt.Errorf("%s.mux_framesize must not exceed %s.mux_streambuffer", role, role)
 	}
 	return nil
 }
