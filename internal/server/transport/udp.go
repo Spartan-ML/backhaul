@@ -76,7 +76,7 @@ func NewUDPServer(parentCtx context.Context, config *UdpConfig, logger *logrus.L
 		activeMu:          sync.Mutex{},
 		reqNewConnChan:    make(chan struct{}, config.ChannelSize),
 		controlChannel:    nil, // will be set when a control connection is established
-		usageMonitor:      web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", config.WebPort), ctx, config.SnifferLog, config.Sniffer, &config.TunnelStatus, logger),
+		usageMonitor:      web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", config.WebPort), ctx, config.SnifferLog, config.Sniffer, config.TunnelStatus, logger),
 		rtt:               0,
 	}
 
@@ -105,7 +105,8 @@ func (s *UdpTransport) Start() {
 		s.activeMu = sync.Mutex{}
 		s.controlChannel = nil
 		s.config.TunnelStatus = fmt.Sprintf("Disconnected (%s)", "UDP")
-		s.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", s.config.WebPort), cycleCtx, s.config.SnifferLog, s.config.Sniffer, &s.config.TunnelStatus, s.logger)
+		s.usageMonitor.SetTunnelStatus(fmt.Sprintf("Disconnected (%s)", "UDP"))
+		s.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", s.config.WebPort), cycleCtx, s.config.SnifferLog, s.config.Sniffer, s.config.TunnelStatus, s.logger)
 		if s.config.WebPort > 0 {
 			s.launch(s.usageMonitor.Monitor)
 		}
