@@ -15,6 +15,15 @@ func TCPConnectionHandler(ctx context.Context, proxyProtocol bool, from net.Conn
 	defer from.Close()
 	defer to.Close()
 
+	// Install cancellation before writing the optional PROXY header as well as
+	// before starting the bidirectional copy. A blocked header write must not
+	// hold shutdown or configuration reload open.
+	stopClose := context.AfterFunc(ctx, func() {
+		_ = from.Close()
+		_ = to.Close()
+	})
+	defer stopClose()
+
 	if proxyProtocol {
 		if err := WriteProxyProtocol(from, to); err != nil {
 			logger.Error(err)
@@ -23,13 +32,6 @@ func TCPConnectionHandler(ctx context.Context, proxyProtocol bool, from net.Conn
 			return
 		}
 	}
-
-	// Closing either socket on cancellation unblocks both copy directions.
-	stopClose := context.AfterFunc(ctx, func() {
-		_ = from.Close()
-		_ = to.Close()
-	})
-	defer stopClose()
 
 	var wg sync.WaitGroup
 	wg.Add(2)
