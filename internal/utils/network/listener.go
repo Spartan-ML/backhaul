@@ -39,18 +39,24 @@ func ListenWithBuffers(network, address string, rcvBufSize, sndBufSize, mss int,
 			if sndBufSize > 0 {
 				err = s.Control(func(fd uintptr) {
 					if err = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_SNDBUF, sndBufSize); err != nil {
-						err = fmt.Errorf("failed to set SO_SNDBUF: %v", err)
+						err = fmt.Errorf("failed to set SO_SNDBUF: %w", err)
 					}
 				})
+			}
+			if err != nil {
+				return err
 			}
 
 			// Set MSS (Maximum Segment Size)
 			if mss > 0 {
 				err = s.Control(func(fd uintptr) {
 					if err = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_TCP, syscall.TCP_MAXSEG, mss); err != nil {
-						err = fmt.Errorf("failed to set MSS: %v", err)
+						err = fmt.Errorf("failed to set MSS: %w", err)
 					}
 				})
+			}
+			if err != nil {
+				return err
 			}
 
 			// Set TCP_NODELAY based on tcpNoDelay flag (enabled or disabled)
