@@ -382,12 +382,6 @@ func (s *TcpTransport) acceptTunnelConn(listener net.Listener) {
 					continue
 				}
 			}
-			/*
-				tcpConn.Close()
-				continue
-			}
-			*/
-
 			// trying to set tcpnodelay
 			if !s.config.Nodelay {
 				if err := tcpConn.SetNoDelay(s.config.Nodelay); err != nil {
