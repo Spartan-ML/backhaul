@@ -81,6 +81,47 @@ func TestTCPConnectionHandlerPreservesHalfClose(t *testing.T) {
 	}
 }
 
+
+type addressedConn struct {
+	net.Conn
+	local  net.Addr
+	remote net.Addr
+}
+
+func (c addressedConn) LocalAddr() net.Addr  { return c.local }
+func (c addressedConn) RemoteAddr() net.Addr { return c.remote }
+
+func TestTCPConnectionHandlerStopsBlockedProxyHeaderOnCancellation(t *testing.T) {
+	fromClient, fromHandler := newTCPPair(t)
+	defer fromClient.Close()
+
+	toHandler, toPeer := net.Pipe()
+	defer toPeer.Close()
+	to := addressedConn{
+		Conn:   toHandler,
+		local:  fromHandler.LocalAddr(),
+		remote: fromHandler.RemoteAddr(),
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		TCPConnectionHandler(ctx, true, fromHandler, to, logrus.New(), nil, 0, false)
+	}()
+
+	// The peer deliberately does not read the PROXY header, keeping the
+	// initial stream write blocked until cancellation closes both sockets.
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler remained blocked writing the PROXY header after cancellation")
+	}
+}
+
 func TestTCPConnectionHandlerStopsOnContextCancellation(t *testing.T) {
 	fromClient, fromHandler := newTCPPair(t)
 	toHandler, toService := newTCPPair(t)
