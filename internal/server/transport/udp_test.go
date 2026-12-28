@@ -66,3 +66,25 @@ func TestDTLSUDPFlowExpiresWhenNoAssociationArrives(t *testing.T) {
 		t.Fatal("DTLS UDP handler loop did not stop after cancellation")
 	}
 }
+
+
+func TestDTLSUDPListenerSetupFailureCancelsTransport(t *testing.T) {
+	server := NewUDPServer(context.Background(), &UdpConfig{ChannelSize: 1}, logrus.New())
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		server.localListener("not-a-valid-address", "53")
+	}()
+
+	select {
+	case <-server.ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("invalid local UDP listener did not stop the transport")
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("UDP listener did not return after setup failure")
+	}
+}
