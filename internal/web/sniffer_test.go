@@ -216,3 +216,39 @@ func TestUsagePersistenceContinuesWhenMonitoringPortIsUnavailable(t *testing.T) 
 		t.Fatalf("persisted usage = %#v, want port 443 usage 9876", got)
 	}
 }
+
+
+func TestIndependentUsageStoresSerializePersistence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shared-usage.json")
+	first := newTestUsage(path)
+	second := newTestUsage(path)
+	first.AddOrUpdatePort(443, 1200)
+	second.AddOrUpdatePort(443, 3400)
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		errs <- first.persistUsageData()
+	}()
+	go func() {
+		defer wg.Done()
+		errs <- second.persistUsageData()
+	}()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("persist shared usage file: %v", err)
+		}
+	}
+
+	got, err := readUsageFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != (PortUsage{Port: 443, Usage: 4600}) {
+		t.Fatalf("shared usage totals = %#v, want port 443 usage 4600", got)
+	}
+}
