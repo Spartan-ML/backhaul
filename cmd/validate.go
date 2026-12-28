@@ -17,6 +17,15 @@ func validateConfig(cfg *config.Config) error {
 	if isServer == isClient {
 		return fmt.Errorf("configure exactly one of [server] bind_addr or [client] remote_addr")
 	}
+	if isServer {
+		if err := validateServerResourceLimits(&cfg.Server); err != nil {
+			return err
+		}
+	} else {
+		if err := validateClientResourceLimits(&cfg.Client); err != nil {
+			return err
+		}
+	}
 
 	if isServer {
 		if !validTransport(cfg.Server.Transport) {
@@ -232,4 +241,100 @@ func parsePort(value string) (int, error) {
 		return 0, fmt.Errorf("port %q must be an integer between 1 and 65535", value)
 	}
 	return port, nil
+}
+
+
+const (
+	maxConfigChannelSize       = 65536
+	maxConfigConnectionPool    = 128 // Must match internal/client/transport.maxDynamicPoolConnections.
+	maxConfigMuxSessions       = 64
+	maxConfigMuxConcurrency    = 64
+	maxConfigMuxFrameSize      = 65535
+	maxConfigMuxBufferBytes    = 64 * 1024 * 1024
+	maxConfigKeepaliveSeconds  = 24 * 60 * 60
+	maxConfigHeartbeatSeconds  = 60 * 60
+	maxConfigRetrySeconds      = 60 * 60
+	maxConfigDialTimeoutSecond = 5 * 60
+	maxConfigSocketBufferBytes = 64 * 1024 * 1024
+)
+
+func validateOptionalLimit(name string, value, minimum, maximum int) error {
+	// Zero means that applyDefaults will provide the documented default. Keep
+	// this helper usable by tests and callers that validate pre-default configs.
+	if value == 0 {
+		return nil
+	}
+	if value < minimum || value > maximum {
+		return fmt.Errorf("%s must be between %d and %d", name, minimum, maximum)
+	}
+	return nil
+}
+
+func validateServerResourceLimits(cfg *config.ServerConfig) error {
+	checks := []struct {
+		name string
+		value int
+		min int
+		max int
+	}{
+		{"server.channel_size", cfg.ChannelSize, 1, maxConfigChannelSize},
+		{"server.keepalive_period", cfg.Keepalive, 1, maxConfigKeepaliveSeconds},
+		{"server.heartbeat", cfg.Heartbeat, 1, maxConfigHeartbeatSeconds},
+		{"server.mux_session", cfg.MuxSession, 1, maxConfigMuxSessions},
+		{"server.mux_con", cfg.MuxCon, 1, maxConfigMuxConcurrency},
+		{"server.mux_framesize", cfg.MaxFrameSize, 512, maxConfigMuxFrameSize},
+		{"server.mux_recievebuffer", cfg.MaxReceiveBuffer, 1024, maxConfigMuxBufferBytes},
+		{"server.mux_streambuffer", cfg.MaxStreamBuffer, 1024, maxConfigMuxBufferBytes},
+		{"server.mss", cfg.MSS, 1, 65535},
+		{"server.so_rcvbuf", cfg.SO_RCVBUF, 1, maxConfigSocketBufferBytes},
+		{"server.so_sndbuf", cfg.SO_SNDBUF, 1, maxConfigSocketBufferBytes},
+	}
+	for _, check := range checks {
+		min := check.min
+		if check.name == "server.mss" || check.name == "server.so_rcvbuf" || check.name == "server.so_sndbuf" {
+			if check.value == 0 {
+				continue
+			}
+		}
+		if err := validateOptionalLimit(check.name, check.value, min, check.max); err != nil {
+			return err
+		}
+	}
+	if cfg.MuxVersion != 0 && (cfg.MuxVersion < 1 || cfg.MuxVersion > 2) {
+		return fmt.Errorf("server.mux_version must be 1 or 2")
+	}
+	return nil
+}
+
+func validateClientResourceLimits(cfg *config.ClientConfig) error {
+	checks := []struct {
+		name string
+		value int
+		min int
+		max int
+	}{
+		{"client.connection_pool", cfg.ConnectionPool, 1, maxConfigConnectionPool},
+		{"client.retry_interval", cfg.RetryInterval, 1, maxConfigRetrySeconds},
+		{"client.keepalive_period", cfg.Keepalive, 1, maxConfigKeepaliveSeconds},
+		{"client.dial_timeout", cfg.DialTimeout, 1, maxConfigDialTimeoutSecond},
+		{"client.mux_session", cfg.MuxSession, 1, maxConfigMuxSessions},
+		{"client.mux_framesize", cfg.MaxFrameSize, 512, maxConfigMuxFrameSize},
+		{"client.mux_recievebuffer", cfg.MaxReceiveBuffer, 1024, maxConfigMuxBufferBytes},
+		{"client.mux_streambuffer", cfg.MaxStreamBuffer, 1024, maxConfigMuxBufferBytes},
+		{"client.mss", cfg.MSS, 1, 65535},
+		{"client.so_rcvbuf", cfg.SO_RCVBUF, 1, maxConfigSocketBufferBytes},
+		{"client.so_sndbuf", cfg.SO_SNDBUF, 1, maxConfigSocketBufferBytes},
+	}
+	for _, check := range checks {
+		if check.value == 0 && (check.name == "client.mss" || check.name == "client.so_rcvbuf" || check.name == "client.so_sndbuf") {
+			continue
+		}
+		if err := validateOptionalLimit(check.name, check.value, check.min, check.max); err != nil {
+			return err
+		}
+	}
+	if cfg.MuxVersion != 0 && (cfg.MuxVersion < 1 || cfg.MuxVersion > 2) {
+		return fmt.Errorf("client.mux_version must be 1 or 2")
+	}
+	return nil
 }
