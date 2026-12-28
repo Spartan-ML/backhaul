@@ -84,7 +84,6 @@ func TestTCPUDPConnectionHandlerStopsOnCancellation(t *testing.T) {
 	}
 }
 
-
 func TestTCPUDPFlowExpiresWhenNoTunnelConnectionArrives(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
