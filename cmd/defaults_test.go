@@ -80,7 +80,6 @@ func TestApplyDefaultsPreservesConfiguredValues(t *testing.T) {
 	}
 }
 
-
 func TestApplyDefaultsDoesNotMaskUnsupportedMuxVersion(t *testing.T) {
 	cfg := validServerConfig()
 	cfg.Server.MuxVersion = 3
