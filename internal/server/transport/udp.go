@@ -340,90 +340,109 @@ func completeDTLSHandshake(ctx context.Context, conn net.Conn) error {
 }
 
 func (s *UdpTransport) acceptTunnelConn(listener net.Listener) {
+	limiter := newHandshakeLimiter(maxConcurrentServerHandshakes)
 	for {
 		conn, err := network.AcceptContext(s.ctx, listener)
 		if err != nil {
-			if s.ctx.Err() != nil {
+			if s.ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return
 			}
 			s.logger.Warnf("DTLS accept failed: %v", err)
 			continue
 		}
 
-		stopConnClose := context.AfterFunc(s.ctx, func() { _ = conn.Close() })
-		handshakeErr := completeDTLSHandshake(s.ctx, conn)
-		if handshakeErr != nil {
-			if s.ctx.Err() == nil {
-				s.logger.Warnf("DTLS handshake rejected from %s: %v", conn.RemoteAddr(), handshakeErr)
-			}
-			stopConnClose()
+		if !limiter.TryAcquire() {
+			s.logger.Warnf("DTLS handshake capacity reached; rejecting association from %s", conn.RemoteAddr())
 			_ = conn.Close()
 			continue
 		}
-		if s.ctx.Err() != nil {
-			stopConnClose()
-			_ = conn.Close()
-			return
-		}
+		s.launch(func() {
+			defer limiter.Release()
+			s.handleTunnelConn(conn)
+		})
+	}
+}
 
-		if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
-			s.logger.Warnf("failed to set DTLS application authentication deadline: %v", err)
+func (s *UdpTransport) handleTunnelConn(conn net.Conn) {
+	stopConnClose := context.AfterFunc(s.ctx, func() { _ = conn.Close() })
+	callbackOwned := false
+	defer func() {
+		if !callbackOwned {
 			stopConnClose()
 			_ = conn.Close()
-			continue
 		}
-		authBuf := make([]byte, 1024)
-		n, authErr := conn.Read(authBuf)
-		_ = conn.SetReadDeadline(time.Time{})
-		if authErr != nil || !security.TokenMatches(s.config.Token, string(authBuf[:n])) {
-			s.logger.Warnf("DTLS application authentication rejected from %s", conn.RemoteAddr())
-			stopConnClose()
-			_ = conn.Close()
-			continue
-		}
+	}()
 
-		key := conn.RemoteAddr().String()
-		tunnelConn := &TunnelUDPConn{
-			timeCreated: time.Now().UnixNano(),
-			payload:     make(chan []byte, maxDTLSPayloadQueue),
-			conn:        conn,
-			key:         key,
-			ping:        make(chan struct{}),
-			done:        make(chan struct{}),
-			mu:          &sync.Mutex{},
-			stopClose:   stopConnClose,
+	if err := completeDTLSHandshake(s.ctx, conn); err != nil {
+		if s.ctx.Err() == nil {
+			s.logger.Warnf("DTLS handshake rejected from %s: %v", conn.RemoteAddr(), err)
 		}
+		return
+	}
+	if s.ctx.Err() != nil {
+		return
+	}
 
-		s.activeMu.Lock()
-		if _, exists := s.activeConnections[key]; exists {
-			s.activeMu.Unlock()
-			tunnelConn.Close()
-			continue
-		}
-		if len(s.activeConnections) >= maxActiveDTLSSessions {
-			s.activeMu.Unlock()
-			s.logger.Warnf("DTLS association limit reached; rejecting %s", key)
-			tunnelConn.Close()
-			continue
-		}
-		s.activeConnections[key] = tunnelConn
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		s.logger.Warnf("failed to set DTLS application authentication deadline: %v", err)
+		return
+	}
+	authBuf := make([]byte, 1024)
+	n, authErr := conn.Read(authBuf)
+	if err := conn.SetReadDeadline(time.Time{}); err != nil {
+		s.logger.Warnf("failed to clear DTLS application authentication deadline: %v", err)
+		return
+	}
+	if authErr != nil || !security.TokenMatches(s.config.Token, string(authBuf[:n])) {
+		s.logger.Warnf("DTLS application authentication rejected from %s", conn.RemoteAddr())
+		return
+	}
+
+	key := conn.RemoteAddr().String()
+	tunnelConn := &TunnelUDPConn{
+		timeCreated: time.Now().UnixNano(),
+		payload:     make(chan []byte, maxDTLSPayloadQueue),
+		conn:        conn,
+		key:         key,
+		ping:        make(chan struct{}),
+		done:        make(chan struct{}),
+		mu:          &sync.Mutex{},
+		stopClose:   stopConnClose,
+	}
+	callbackOwned = true
+
+	s.activeMu.Lock()
+	if _, exists := s.activeConnections[key]; exists {
 		s.activeMu.Unlock()
+		tunnelConn.Close()
+		s.logger.Debugf("duplicate DTLS association from %s rejected", key)
+		return
+	}
+	if len(s.activeConnections) >= maxActiveDTLSSessions {
+		s.activeMu.Unlock()
+		s.logger.Warnf("DTLS association limit reached; rejecting %s", key)
+		tunnelConn.Close()
+		return
+	}
+	s.activeConnections[key] = tunnelConn
+	s.activeMu.Unlock()
 
-		select {
-		case s.tunnelChannel <- tunnelConn:
-			s.launch(func() { s.readTunnelConn(tunnelConn) })
-			s.launch(func() { s.keepAlive(tunnelConn) })
-			s.logger.Debugf("accepted authenticated DTLS association from %s", key)
-		case <-s.ctx.Done():
-			tunnelConn.Close()
-			return
-		default:
-			s.logger.Warnf("DTLS tunnel queue is full; rejecting %s", key)
-			tunnelConn.Close()
-			s.activeMu.Lock()
-			delete(s.activeConnections, key)
-			s.activeMu.Unlock()
-		}
+	select {
+	case s.tunnelChannel <- tunnelConn:
+		s.launch(func() { s.readTunnelConn(tunnelConn) })
+		s.launch(func() { s.keepAlive(tunnelConn) })
+		s.logger.Debugf("accepted authenticated DTLS association from %s", key)
+	case <-s.ctx.Done():
+		tunnelConn.Close()
+		s.activeMu.Lock()
+		delete(s.activeConnections, key)
+		s.activeMu.Unlock()
+	default:
+		s.logger.Warnf("DTLS tunnel queue is full; rejecting %s", key)
+		tunnelConn.Close()
+		s.activeMu.Lock()
+		delete(s.activeConnections, key)
+		s.activeMu.Unlock()
 	}
 }
 
