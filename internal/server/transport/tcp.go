@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/musix/backhaul/internal/security"
@@ -30,11 +31,12 @@ type TcpTransport struct {
 	tunnelChannel  chan net.Conn
 	localChannel   chan LocalTCPConn
 	reqNewConnChan chan struct{}
+	controlMu      sync.RWMutex
 	controlChannel net.Conn
 	restartMutex   sync.Mutex
 	wg             sync.WaitGroup
 	usageMonitor   *web.Usage
-	rtt            int64 // in ms, for UDP
+	rtt            atomic.Int64 // in ms, for UDP
 }
 
 type TcpConfig struct {
@@ -79,6 +81,18 @@ func NewTCPServer(parentCtx context.Context, config *TcpConfig, logger *logrus.L
 	return server
 }
 
+func (s *TcpTransport) setControlChannel(conn net.Conn) {
+	s.controlMu.Lock()
+	s.controlChannel = conn
+	s.controlMu.Unlock()
+}
+
+func (s *TcpTransport) getControlChannel() net.Conn {
+	s.controlMu.RLock()
+	defer s.controlMu.RUnlock()
+	return s.controlChannel
+}
+
 func (s *TcpTransport) launch(task func()) {
 	s.wg.Add(1)
 	go func() {
@@ -98,7 +112,7 @@ func (s *TcpTransport) Start() {
 		s.tunnelChannel = make(chan net.Conn, s.config.ChannelSize)
 		s.localChannel = make(chan LocalTCPConn, s.config.ChannelSize)
 		s.reqNewConnChan = make(chan struct{}, s.config.ChannelSize)
-		s.controlChannel = nil
+		s.setControlChannel(nil)
 		s.config.TunnelStatus = "Disconnected (TCP)"
 		s.usageMonitor.SetTunnelStatus("Disconnected (TCP)")
 		s.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", s.config.WebPort), cycleCtx, s.config.SnifferLog, s.config.Sniffer, s.config.TunnelStatus, s.logger)
@@ -108,7 +122,7 @@ func (s *TcpTransport) Start() {
 
 		s.launch(s.tunnelListener)
 		s.channelHandshake()
-		if cycleCtx.Err() == nil && s.controlChannel != nil {
+		if cycleCtx.Err() == nil && s.getControlChannel() != nil {
 			s.config.TunnelStatus = "Connected (TCP)"
 			s.usageMonitor.SetTunnelStatus("Connected (TCP)")
 			numCPU := runtime.NumCPU()
@@ -123,8 +137,8 @@ func (s *TcpTransport) Start() {
 		}
 
 		<-cycleCtx.Done()
-		if s.controlChannel != nil {
-			_ = s.controlChannel.Close()
+		if controlChannel := s.getControlChannel(); controlChannel != nil {
+			_ = controlChannel.Close()
 		}
 		s.wg.Wait()
 		s.closePendingConnections()
@@ -217,7 +231,7 @@ func (s *TcpTransport) channelHandshake() {
 				continue
 			}
 
-			s.controlChannel = conn
+			s.setControlChannel(conn)
 			stopConnClose()
 			s.logger.Info("control channel successfully established")
 			return
@@ -300,8 +314,8 @@ func (s *TcpTransport) channelHandler() {
 
 			} else if message == utils.SG_RTT {
 				measureRTT := time.Since(rtt)
-				s.rtt = measureRTT.Milliseconds()
-				s.logger.Infof("Round Trip Time (RTT): %d ms", s.rtt)
+				s.rtt.Store(measureRTT.Milliseconds())
+				s.logger.Infof("Round Trip Time (RTT): %d ms", s.rtt.Load())
 			}
 		}
 	}
@@ -358,11 +372,21 @@ func (s *TcpTransport) acceptTunnelConn(listener net.Listener) {
 			}
 
 			// Drop all suspicious packets from other address rather than server
-			if s.controlChannel != nil && s.controlChannel.RemoteAddr().(*net.TCPAddr).IP.String() != tcpConn.RemoteAddr().(*net.TCPAddr).IP.String() {
-				s.logger.Debugf("suspicious packet from %v. expected address: %v. discarding packet...", tcpConn.RemoteAddr().(*net.TCPAddr).IP.String(), s.controlChannel.RemoteAddr().(*net.TCPAddr).IP.String())
+			controlChannel := s.getControlChannel()
+			if controlChannel != nil {
+				expectedAddr, expectedOK := controlChannel.RemoteAddr().(*net.TCPAddr)
+				actualAddr, actualOK := tcpConn.RemoteAddr().(*net.TCPAddr)
+				if !expectedOK || !actualOK || !expectedAddr.IP.Equal(actualAddr.IP) {
+					s.logger.Debugf("suspicious packet from %s. expected control peer: %s. discarding packet...", tcpConn.RemoteAddr(), controlChannel.RemoteAddr())
+					_ = tcpConn.Close()
+					continue
+				}
+			}
+			/*
 				tcpConn.Close()
 				continue
 			}
+			*/
 
 			// trying to set tcpnodelay
 			if !s.config.Nodelay {
