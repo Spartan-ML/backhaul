@@ -2,10 +2,10 @@ package transport
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
@@ -40,16 +40,16 @@ func newInteroperabilityPKI(t *testing.T) interoperabilityPKI {
 		t.Fatal(err)
 	}
 	template := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject: pkix.Name{CommonName: "localhost"},
-		NotBefore: time.Now().Add(-time.Minute),
-		NotAfter: time.Now().Add(time.Hour),
-		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "localhost"},
+		NotBefore:             time.Now().Add(-time.Minute),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 		BasicConstraintsValid: true,
-		IsCA: true,
-		DNSNames: []string{"localhost"},
-		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+		IsCA:                  true,
+		DNSNames:              []string{"localhost"},
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, publicKey, privateKey)
 	if err != nil {
@@ -106,10 +106,10 @@ func TestServerControlPlaneInteroperabilityMatrix(t *testing.T) {
 			}
 
 			serverTLS := &tls.Config{
-				MinVersion: tls.VersionTLS13,
+				MinVersion:   tls.VersionTLS13,
 				Certificates: []tls.Certificate{pki.pair},
-				ClientCAs: pki.roots,
-				ClientAuth: tls.RequireAndVerifyClientCert,
+				ClientCAs:    pki.roots,
+				ClientAuth:   tls.RequireAndVerifyClientCert,
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			done := make(chan struct{})
@@ -157,10 +157,10 @@ func TestServerControlPlaneInteroperabilityMatrix(t *testing.T) {
 			}
 
 			clientTLS := &tls.Config{
-				MinVersion: tls.VersionTLS13,
+				MinVersion:   tls.VersionTLS13,
 				Certificates: []tls.Certificate{pki.pair},
-				RootCAs: pki.roots,
-				ServerName: "localhost",
+				RootCAs:      pki.roots,
+				ServerName:   "localhost",
 			}
 			var conn net.Conn
 			var wsConn *websocket.Conn
