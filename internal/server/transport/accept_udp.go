@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"context"
 	"encoding/binary"
 	"io"
 	"net"
@@ -14,113 +15,104 @@ import (
 
 const BufferSize = 16 * 1024
 
-func (s *TcpTransport) udpListener(localAddr string, remoteAddr string) {
+const (
+	maxTCPUDPFlows        = 256
+	maxTCPUDPPayloadQueue = 64
+)
+
+func (s *TcpTransport) udpListener(localAddr, remoteAddr string) {
 	localUDPAddr, err := net.ResolveUDPAddr("udp", localAddr)
 	if err != nil {
-		s.logger.Fatalf("failed to resolve local address: %v", err)
+		s.logger.Errorf("failed to resolve local UDP address %s: %v", localAddr, err)
+		s.Restart()
+		return
 	}
 
 	listener, err := net.ListenUDP("udp", localUDPAddr)
 	if err != nil {
-		s.logger.Fatalf("failed to listen on local UDP port: %v", err)
+		s.logger.Errorf("failed to listen on local UDP port %s: %v", localAddr, err)
+		s.Restart()
+		return
 	}
-
 	defer listener.Close()
+	stopClose := context.AfterFunc(s.ctx, func() { _ = listener.Close() })
+	defer stopClose()
 
-	s.logger.Infof("UDP listener started successfully, listening on address: %s", listener.LocalAddr().String())
+	s.logger.Infof("UDP listener started successfully, listening on address: %s", listener.LocalAddr())
 
-	// Track active connections
-	activeConnections := map[string]*LocalAcceptUDPConn{}
-
-	// Buffer for UDP reads
-	buf := make([]byte, BufferSize-2) // 2 bytes reserved for header
-
-	// make a new channel for recieve udp packets
+	activeConnections := make(map[string]*LocalAcceptUDPConn)
 	udpChan := make(chan *LocalAcceptUDPConn, s.config.ChannelSize)
-
-	//mutex
 	mu := &sync.Mutex{}
 
-	// handle channel
-	go s.handleUDPLoop(udpChan, &activeConnections, mu)
-
-	go func() {
+	s.launch(func() { s.handleUDPLoop(udpChan, &activeConnections, mu) })
+	s.launch(func() {
+		buf := make([]byte, BufferSize-2)
 		for {
+			n, addr, err := listener.ReadFromUDP(buf)
+			if err != nil {
+				if s.ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+					return
+				}
+				s.logger.Warnf("failed to read from UDP listener %s: %v", listener.LocalAddr(), err)
+				continue
+			}
+
+			key := addr.String()
+			mu.Lock()
+			existing, exists := activeConnections[key]
+			if exists && !existing.IsCongested {
+				select {
+				case existing.payload <- append([]byte(nil), buf[:n]...):
+				default:
+					s.logger.Warnf("payload queue for UDP peer %s is full; dropping packet", key)
+				}
+				mu.Unlock()
+				continue
+			}
+
+			if !exists && len(activeConnections) >= maxTCPUDPFlows {
+				mu.Unlock()
+				s.logger.Warnf("TCP-carried UDP flow limit reached; dropping packet from %s", key)
+				continue
+			}
+
+			localConn := &LocalAcceptUDPConn{
+				timeCreated: time.Now().UnixNano(),
+				payload:     make(chan []byte, maxTCPUDPPayloadQueue),
+				remoteAddr:  remoteAddr,
+				listener:    listener,
+				clientAddr:  addr,
+			}
+			activeConnections[key] = localConn
+			mu.Unlock()
+
 			select {
+			case udpChan <- localConn:
+				localConn.payload <- append([]byte(nil), buf[:n]...)
+				select {
+				case s.reqNewConnChan <- struct{}{}:
+				default:
+					s.logger.Warn("channel is full, cannot request a new TCP-carried UDP connection")
+				}
 			case <-s.ctx.Done():
+				mu.Lock()
+				if activeConnections[key] == localConn {
+					delete(activeConnections, key)
+					close(localConn.payload)
+				}
+				mu.Unlock()
 				return
 			default:
-				n, addr, err := listener.ReadFromUDP(buf)
-				if err != nil {
-					s.logger.Errorf("failed to read from UDP listener: %v", err)
-					continue
-				}
-
-				// Create a unique identifier for the connection based on IP and port
-				key := addr.String()
-
 				mu.Lock()
-				// Check if the connection is already active
-				if existingConn, exists := activeConnections[key]; exists {
-					if existingConn.IsCongested {
-						s.logger.Debugf("connection with timestamp %d congested. Removing %s from active connections due to network congestion", existingConn.timeCreated, addr.String())
-						// For congested connections, closing the payload channel immediately can cause abrupt TCP disconnection,
-						// potentially leading to data loss. Instead, allow the connection to keep transferring data for 30 more
-						// seconds (or until the payload channel becomes idle). The timer will close the TCP connection once it
-						// times out. Further testing is needed to confirm this strategy's effect on overall performance and congestion handling.
-
-					} else {
-						// If it exists, send the payload to the existing connection's payload channel
-						select {
-						case existingConn.payload <- append([]byte(nil), buf[:n]...): // Copy the packet to avoid data overwriting
-							s.logger.Tracef("buffered %d bytes for existing connection %s", n, addr.String())
-
-						default:
-							s.logger.Warnf("payload channel for connection %s is full, dropping udp packet", addr.String())
-						}
-						mu.Unlock()
-						continue
-					}
+				if activeConnections[key] == localConn {
+					delete(activeConnections, key)
+					close(localConn.payload)
 				}
-
 				mu.Unlock()
-
-				// Create a new payload channel for this connection,  Buffer up to 100,0000 packets for the connection
-				// Generally affect the upload speed
-				payloadChan := make(chan []byte, 100_000)
-
-				// build the UDP packet
-				newUDPConn := LocalAcceptUDPConn{
-					timeCreated: time.Now().UnixNano(), // Just for debugging
-					payload:     payloadChan,
-					remoteAddr:  remoteAddr,
-					listener:    listener,
-					clientAddr:  addr,
-					IsCongested: false,
-				}
-
-				mu.Lock()
-				// store the connection info
-				activeConnections[key] = &newUDPConn
-				mu.Unlock()
-
-				select {
-				case udpChan <- &newUDPConn:
-					s.logger.Debugf("accepted UDP connection from %s", addr.String())
-					payloadChan <- append([]byte(nil), buf[:n]...) // send a copy of the new payload to the channel
-
-					select {
-					case s.reqNewConnChan <- struct{}{}: // Successfully requested a new tcp connection
-					default: // The channel is full, do nothing
-						s.logger.Warn("channel is full, cannot request a new connection")
-					}
-
-				default:
-					s.logger.Warn("UDP channel is full, dropping packet.")
-				}
+				s.logger.Warnf("UDP dispatch queue is full; dropping packet from %s", key)
 			}
 		}
-	}()
+	})
 
 	<-s.ctx.Done()
 }
@@ -131,110 +123,174 @@ func (s *TcpTransport) handleUDPLoop(udpChan chan *LocalAcceptUDPConn, activeCon
 		case <-s.ctx.Done():
 			return
 		case localConn := <-udpChan:
-		loop:
+			if localConn == nil {
+				continue
+			}
 			for {
 				select {
 				case <-s.ctx.Done():
 					return
-
 				case tunnelConn := <-s.tunnelChannel:
-					// Send the target addr over the connection
 					if err := utils.SendBinaryTransportString(tunnelConn, localConn.remoteAddr, utils.SG_UDP); err != nil {
-						s.logger.Errorf("%v", err)
-						tunnelConn.Close()
-						continue loop
+						s.logger.Errorf("failed to assign TCP-carried UDP flow: %v", err)
+						_ = tunnelConn.Close()
+						continue
 					}
 
-					// Handle data exchange between connections
-					go UDPConnectionHandler(localConn, tunnelConn, s.logger, s.usageMonitor, localConn.listener.LocalAddr().(*net.UDPAddr).Port, s.config.Sniffer, s.rtt, activeConnections, mu)
-
-					s.logger.Debugf("initiate new handler for connection %s with timestamp %d", localConn.clientAddr.String(), localConn.timeCreated)
-					break loop
+					s.launch(func() {
+						UDPConnectionHandler(s.ctx, localConn, tunnelConn, s.logger, s.usageMonitor,
+							localConn.listener.LocalAddr().(*net.UDPAddr).Port, s.config.Sniffer, s.rtt, activeConnections, mu)
+					})
+					s.logger.Debugf("started TCP-carried UDP handler for %s", localConn.clientAddr)
+					goto assigned
 				}
 			}
+		assigned:
 		}
 	}
 }
 
-func UDPConnectionHandler(udp *LocalAcceptUDPConn, tcp net.Conn, logger *logrus.Logger, usage *web.Usage, remotePort int, sniffer bool, rtt int64, activeConnections *map[string]*LocalAcceptUDPConn, mu *sync.Mutex) {
-	done := make(chan struct{})
+func UDPConnectionHandler(ctx context.Context, udp *LocalAcceptUDPConn, tcp net.Conn, logger *logrus.Logger, usage *web.Usage, remotePort int, sniffer bool, rtt int64, activeConnections *map[string]*LocalAcceptUDPConn, mu *sync.Mutex) {
+	handlerCtx, cancel := context.WithCancel(ctx)
+	stopClose := context.AfterFunc(handlerCtx, func() { _ = tcp.Close() })
+	defer stopClose()
+	defer cancel()
+	defer tcp.Close()
 
-	if rtt == 0 {
-		// RTT of 0 indicates that either the backhaul is running in a local environment
-		// (with negligible latency), or RTT measurement failed.
-		// Set a default RTT of 100ms to ensure proper functioning of TCP congestion control.
+	if rtt <= 0 {
+		// A zero RTT means measurement was unavailable; use a conservative
+		// default so congestion detection remains bounded and meaningful.
 		rtt = 100
 	}
 
+	readerDone := make(chan struct{})
 	go func() {
-		udpToTCP(tcp, udp, logger, usage, remotePort, sniffer)
-		tcp.Close()
-		done <- struct{}{}
+		defer close(readerDone)
+		udpToTCP(handlerCtx, udp, tcp, logger, usage, remotePort, sniffer)
 	}()
 
-	tcpToUDP(tcp, udp, logger, usage, remotePort, sniffer, rtt)
-	tcp.Close()
-
-	<-done
+	tcpToUDP(handlerCtx, tcp, udp, logger, usage, remotePort, sniffer, rtt, activeConnections, mu)
+	cancel()
+	_ = tcp.Close()
+	<-readerDone
 
 	mu.Lock()
-	close(udp.payload)
-
-	if !udp.IsCongested {
+	if current, ok := (*activeConnections)[udp.clientAddr.String()]; ok && current == udp {
 		delete(*activeConnections, udp.clientAddr.String())
 	}
+	close(udp.payload)
 	mu.Unlock()
 }
 
-func udpToTCP(tcp net.Conn, udp *LocalAcceptUDPConn, logger *logrus.Logger, usage *web.Usage, remotePort int, sniffer bool) {
-	// Create a header (2 bytes) to hold the size of the data
+func udpToTCP(ctx context.Context, udp *LocalAcceptUDPConn, tcp net.Conn, logger *logrus.Logger, usage *web.Usage, remotePort int, sniffer bool) {
 	header := make([]byte, 2)
-
-	inactivityTimeout := 60 * time.Second // Define a 60-second inactivity timeout
+	timer := time.NewTimer(60 * time.Second)
+	defer timer.Stop()
 
 	for {
 		select {
-		case data, ok := <-udp.payload: // Wait for data on the UDP payload channel
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			logger.Debugf("TCP-carried UDP flow from %s was idle for 60 seconds", udp.clientAddr)
+			return
+		case data, ok := <-udp.payload:
 			if !ok {
 				return
 			}
-
-			packetSize := len(data) // Calculate the packet size (data length)
-
-			// the listener buffer size is 16KB, just for preventing bugs in the future!
-			if packetSize > 65535 { // Check for overflow, since 2 bytes can only store values up to 65535 ~ 64KB
-				logger.Errorf("packet too large to send, size: %d bytes", packetSize)
+			if len(data) > 65535 {
+				logger.Warnf("dropping oversized UDP packet (%d bytes) from %s", len(data), udp.clientAddr)
 				continue
 			}
 
-			binary.BigEndian.PutUint16(header, uint16(packetSize)) // Store the packet size at 2 bytes
-
-			// Prepend the header to the data
-			packet := append(header, data...)
-
-			totalWritten := 0
-			for totalWritten < len(packet) { // Use the total packet length (header + data)
-				w, err := tcp.Write(packet[totalWritten:])
+			binary.BigEndian.PutUint16(header, uint16(len(data)))
+			packet := make([]byte, len(header)+len(data))
+			copy(packet, header)
+			copy(packet[len(header):], data)
+			for written := 0; written < len(packet); {
+				n, err := tcp.Write(packet[written:])
+				if n > 0 {
+					written += n
+				}
 				if err != nil {
-					logger.Errorf("failed to write UDP payload to TCP: %v", err)
+					logger.Debugf("failed to forward UDP payload over TCP: %v", err)
 					return
 				}
-				totalWritten += w
+				if n == 0 {
+					logger.Debug("failed to forward UDP payload over TCP: zero-byte write")
+					return
+				}
 			}
-
-			logger.Tracef("received %d bytes, forwarded %d bytes from UDP to TCP", packetSize, totalWritten-2)
 
 			if sniffer {
-				usage.AddOrUpdatePort(remotePort, uint64(totalWritten))
+				usage.AddOrUpdatePort(remotePort, uint64(len(data)))
 			}
-
-		case <-time.After(inactivityTimeout): // Timeout after 30 seconds of inactivity
-			logger.Debugf("connection with timestamp %d and address %s idle for 60 seconds, closing", udp.timeCreated, udp.clientAddr.String())
-			return
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(60 * time.Second)
 		}
 	}
 }
 
+func tcpToUDP(ctx context.Context, tcp net.Conn, udp *LocalAcceptUDPConn, logger *logrus.Logger, usage *web.Usage, remotePort int, sniffer bool, rtt int64, activeConnections *map[string]*LocalAcceptUDPConn, mu *sync.Mutex) {
+	buf := make([]byte, BufferSize)
+	var timestampBuf [4]byte
+	var lenBuf [2]byte
+	const timestampWindowMS = int64(10 * 60 * 1000)
+
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if _, err := io.ReadFull(tcp, timestampBuf[:]); err != nil {
+			if ctx.Err() == nil {
+				logger.Debugf("failed to read timestamp from TCP-carried UDP flow: %v", err)
+			}
+			return
+		}
+
+		packetTimestamp := int64(binary.BigEndian.Uint32(timestampBuf[:]))
+		lastMillis := time.Now().UnixMilli() % timestampWindowMS
+		packetAge := (lastMillis - packetTimestamp + timestampWindowMS) % timestampWindowMS
+		if packetAge > 3*rtt {
+			mu.Lock()
+			udp.IsCongested = true
+			mu.Unlock()
+		}
+
+		if _, err := io.ReadFull(tcp, lenBuf[:]); err != nil {
+			if ctx.Err() == nil {
+				logger.Debugf("failed to read UDP packet length: %v", err)
+			}
+			return
+		}
+
+		packetSize := int(binary.BigEndian.Uint16(lenBuf[:]))
+		if packetSize > len(buf) {
+			logger.Warnf("UDP packet size %d exceeds maximum supported size %d", packetSize, len(buf))
+			return
+		}
+		if _, err := io.ReadFull(tcp, buf[:packetSize]); err != nil {
+			if ctx.Err() == nil {
+				logger.Debugf("failed to read UDP packet payload: %v", err)
+			}
+			return
+		}
+
+		n, err := udp.listener.WriteToUDP(buf[:packetSize], udp.clientAddr)
+		if err != nil {
+			logger.Debugf("failed to forward TCP response to UDP peer %s: %v", udp.clientAddr, err)
+			return
+		}
+		if sniffer {
+			usage.AddOrUpdatePort(remotePort, uint64(n))
+		}
+	}
+}
 func tcpToUDP(tcp net.Conn, udp *LocalAcceptUDPConn, logger *logrus.Logger, usage *web.Usage, remotePort int, sniffer bool, rtt int64) {
 	buf := make([]byte, BufferSize)
 	lenBuf := make([]byte, 2)       // Buffer to store the 2-byte packet length
