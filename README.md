@@ -94,7 +94,7 @@ go test -race ./...
 go build ./...
 ```
 
-Cross-platform release builds target Linux and macOS on amd64 and arm64.
+Cross-platform release builds target Linux and macOS on amd64 and arm64. See [OPERATIONS.md](OPERATIONS.md) for the monitoring endpoints, usage persistence behavior, and operational checks.
 
 ## Usage
 
