@@ -231,3 +231,64 @@ func TestWSMuxSessionHandlerExitsWhenPeerSessionCloses(t *testing.T) {
 		t.Fatalf("pool connections = %d, want 0", got)
 	}
 }
+
+
+func TestTCPControlHandlerStopsOnContextCancellation(t *testing.T) {
+	control, peer := net.Pipe()
+	defer peer.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	transport := &TcpTransport{
+		ctx:            ctx,
+		cancel:         cancel,
+		controlChannel: control,
+		logger:         logrus.New(),
+		controlFlow:    make(chan struct{}, 1),
+	}
+	context.AfterFunc(ctx, func() { _ = control.Close() })
+
+	transport.launch(transport.channelHandler)
+	done := make(chan struct{})
+	go func() {
+		transport.wg.Wait()
+		close(done)
+	}()
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("TCP control handler did not stop after context cancellation")
+	}
+	_ = control.Close()
+}
+
+func TestUDPControlHandlerStopsOnContextCancellation(t *testing.T) {
+	control, peer := net.Pipe()
+	defer peer.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	transport := &UdpTransport{
+		ctx:            ctx,
+		cancel:         cancel,
+		controlChannel: control,
+		logger:         logrus.New(),
+		controlFlow:    make(chan struct{}, 1),
+	}
+	context.AfterFunc(ctx, func() { _ = control.Close() })
+
+	transport.launch(transport.channelHandler)
+	done := make(chan struct{})
+	go func() {
+		transport.wg.Wait()
+		close(done)
+	}()
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("UDP control handler did not stop after context cancellation")
+	}
+	_ = control.Close()
+}
