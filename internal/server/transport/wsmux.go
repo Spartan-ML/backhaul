@@ -99,6 +99,18 @@ func NewWSMuxServer(parentCtx context.Context, config *WsMuxConfig, logger *logr
 	return server
 }
 
+func (s *WsMuxTransport) setControlChannel(conn *websocket.Conn) {
+	s.controlMu.Lock()
+	s.controlChannel = conn
+	s.controlMu.Unlock()
+}
+
+func (s *WsMuxTransport) getControlChannel() *websocket.Conn {
+	s.controlMu.RLock()
+	defer s.controlMu.RUnlock()
+	return s.controlChannel
+}
+
 func (s *WsMuxTransport) launch(task func()) {
 	s.wg.Add(1)
 	go func() {
@@ -120,7 +132,7 @@ func (s *WsMuxTransport) Start() {
 		s.reqNewConnChan = make(chan struct{}, s.config.ChannelSize)
 		s.streamCounter = 0
 		s.sessionCounter = 0
-		s.controlChannel = nil
+		s.setControlChannel(nil)
 		s.config.TunnelStatus = fmt.Sprintf("Disconnected (%s)", "WSMUX")
 		s.usageMonitor.SetTunnelStatus(fmt.Sprintf("Disconnected (%s)", "WSMUX"))
 		s.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", s.config.WebPort), cycleCtx, s.config.SnifferLog, s.config.Sniffer, s.config.TunnelStatus, s.logger)
@@ -130,8 +142,8 @@ func (s *WsMuxTransport) Start() {
 		s.launch(s.tunnelListener)
 
 		<-cycleCtx.Done()
-		if s.controlChannel != nil {
-			_ = s.controlChannel.Close()
+		if controlChannel := s.getControlChannel(); controlChannel != nil {
+			_ = controlChannel.Close()
 		}
 		s.wg.Wait()
 		s.closePendingConnections()
@@ -178,6 +190,11 @@ func (s *WsMuxTransport) Restart() {
 }
 
 func (s *WsMuxTransport) channelHandler() {
+	controlChannel := s.getControlChannel()
+	if controlChannel == nil {
+		s.Restart()
+		return
+	}
 	ticker := time.NewTicker(s.config.Heartbeat)
 	defer ticker.Stop()
 
@@ -192,7 +209,7 @@ func (s *WsMuxTransport) channelHandler() {
 				return
 
 			default:
-				_, msg, err := s.controlChannel.ReadMessage()
+				_, msg, err := controlChannel.ReadMessage()
 				// Exit if there's an error
 				if err != nil {
 					if s.cancel != nil {
@@ -217,10 +234,10 @@ func (s *WsMuxTransport) channelHandler() {
 	for {
 		select {
 		case <-s.ctx.Done():
-			_ = s.controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_Closed})
+			_ = controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_Closed})
 			return
 		case <-s.reqNewConnChan:
-			err := s.controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_Chan})
+			err := controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_Chan})
 			if err != nil {
 				s.logger.Error("failed to send request new connection signal. ", err)
 				s.Restart()
@@ -228,7 +245,7 @@ func (s *WsMuxTransport) channelHandler() {
 			}
 
 		case <-ticker.C:
-			err := s.controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_HB})
+			err := controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_HB})
 			if err != nil {
 				s.logger.Errorf("failed to send heartbeat signal. Error: %v.", err)
 				s.Restart()
@@ -295,15 +312,20 @@ func (s *WsMuxTransport) tunnelListener() {
 				return
 			}
 			if r.URL.Path == "/channel" {
-				if s.controlChannel != nil {
+				s.controlMu.Lock()
+				existingControl := s.controlChannel
+				if existingControl == nil {
+					s.controlChannel = conn
+				}
+				s.controlMu.Unlock()
+				if existingControl != nil {
 					s.logger.Warn("new control channel requested.")
-					s.controlChannel.Close()
-					conn.Close()
+					_ = existingControl.Close()
+					_ = conn.Close()
 					s.Restart()
 					return
 				}
 
-				s.controlChannel = conn
 				context.AfterFunc(s.ctx, func() { _ = conn.Close() })
 
 				s.logger.Info("control channel established successfully")
@@ -369,8 +391,8 @@ func (s *WsMuxTransport) tunnelListener() {
 		s.logger.Warnf("graceful WebSocket shutdown failed: %v; forcing close", err)
 		_ = server.Close()
 	}
-	if s.controlChannel != nil {
-		s.controlChannel.Close()
+	if controlChannel := s.getControlChannel(); controlChannel != nil {
+		_ = controlChannel.Close()
 	}
 	if err := <-serveDone; err != nil && err != http.ErrServerClosed {
 		s.logger.Errorf("WebSocket server stopped: %v", err)
