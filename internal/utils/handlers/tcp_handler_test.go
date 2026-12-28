@@ -81,7 +81,6 @@ func TestTCPConnectionHandlerPreservesHalfClose(t *testing.T) {
 	}
 }
 
-
 type addressedConn struct {
 	net.Conn
 	local  net.Addr
