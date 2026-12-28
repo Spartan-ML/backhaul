@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"encoding/binary"
 	"net"
 	"sync"
 	"testing"
@@ -54,7 +55,7 @@ func TestTCPUDPConnectionHandlerStopsOnCancellation(t *testing.T) {
 	done := make(chan struct{})
 
 	go func() {
-		UDPConnectionHandler(ctx, local, tunnel, logrus.New(), nil, 0, false, 100, &active, mu)
+		UDPConnectionHandler(ctx, local, tunnel, logrus.New(), nil, 0, false, &active, mu)
 		close(done)
 	}()
 
@@ -133,5 +134,74 @@ func TestTCPUDPFlowExpiresWhenNoTunnelConnectionArrives(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("UDP flow handler loop did not stop after cancellation")
+	}
+}
+
+
+func TestTCPToUDPIgnoresRemoteTimestampClockSkew(t *testing.T) {
+	forwarder, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer forwarder.Close()
+
+	receiver, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer receiver.Close()
+
+	stream, peer := net.Pipe()
+	defer peer.Close()
+	udp := &LocalAcceptUDPConn{
+		listener:   forwarder,
+		clientAddr: receiver.LocalAddr().(*net.UDPAddr),
+	}
+
+	writeDone := make(chan error, 1)
+	go func() {
+		packet := make([]byte, 4+2+3)
+		binary.BigEndian.PutUint32(packet[:4], ^uint32(0)) // Deliberately far outside the local clock window.
+		binary.BigEndian.PutUint16(packet[4:6], 3)
+		copy(packet[6:], []byte("udp"))
+		if _, err := peer.Write(packet); err != nil {
+			writeDone <- err
+			return
+		}
+		writeDone <- peer.Close()
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	handlerDone := make(chan struct{})
+	go func() {
+		tcpToUDP(ctx, stream, udp, logrus.New(), nil, 53, false)
+		close(handlerDone)
+	}()
+
+	_ = receiver.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 16)
+	n, _, err := receiver.ReadFromUDP(buf)
+	if err != nil {
+		t.Fatalf("read forwarded UDP datagram: %v", err)
+	}
+	if string(buf[:n]) != "udp" {
+		t.Fatalf("forwarded payload = %q, want %q", buf[:n], "udp")
+	}
+	if udp.IsCongested {
+		t.Fatal("remote timestamp skew incorrectly marked the UDP flow congested")
+	}
+	select {
+	case err := <-writeDone:
+		if err != nil {
+			t.Fatalf("write TCP-carried UDP frame: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("TCP-carried UDP frame writer did not finish")
+	}
+	select {
+	case <-handlerDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("TCP-to-UDP forwarding handler did not stop after stream close")
 	}
 }
