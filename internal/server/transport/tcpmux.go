@@ -674,6 +674,7 @@ func (s *TcpMuxTransport) handleLoop() {
 
 func (s *TcpMuxTransport) handleSession(session *smux.Session) {
 	counter := make(chan struct{}, s.config.MuxCon)
+	defer atomic.AddInt32(&s.sessionCounter, -1)
 	defer session.Close()
 	defer close(counter)
 
@@ -723,8 +724,7 @@ func (s *TcpMuxTransport) handleSession(session *smux.Session) {
 func (s *TcpMuxTransport) handleSessionError(incomingConn *LocalTCPConn, err error) {
 	s.logger.Tracef("failed to handle session: %v", err)
 
-	// decrease session value
-	atomic.AddInt32(&s.sessionCounter, -1)
+	// The handleSession deferred cleanup decrements the active session count.
 
 	// Put local connection back to local channel
 	s.localChannel <- *incomingConn
