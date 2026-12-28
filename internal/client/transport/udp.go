@@ -91,7 +91,7 @@ func (c *UdpTransport) Start() {
 		c.config.TunnelStatus = "Disconnected (UDP)"
 		c.usageMonitor.SetTunnelStatus("Disconnected (UDP)")
 
-		if c.config.WebPort > 0 {
+		if c.config.WebPort > 0 || c.config.Sniffer {
 			c.launch(c.usageMonitor.Monitor)
 		}
 		c.launch(c.channelDialer)
