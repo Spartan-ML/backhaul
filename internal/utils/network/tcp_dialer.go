@@ -88,7 +88,7 @@ func attemptTcpDialer(
 				}
 			}
 			if mss > 0 {
-				if err := setSocketOption(raw, "MSS", syscall.IPPROTO_TCP, syscall.TCP_MAXSEG, mss); err != nil {
+				if err := setTCPMaxSegment(raw, mss); err != nil {
 					return err
 				}
 			}

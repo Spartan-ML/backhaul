@@ -167,7 +167,7 @@ func TestServerControlPlaneInteroperabilityMatrix(t *testing.T) {
 			deadline := time.Now().Add(5 * time.Second)
 			for time.Now().Before(deadline) {
 				if tt.transport == config.WS || tt.transport == config.WSS || tt.transport == config.WSMUX || tt.transport == config.WSSMUX {
-					wsConn, err = clientnetwork.WebSocketDialer(ctx, address, "", "/channel", time.Second, time.Second, true, interoperabilityToken, tt.transport, 1, 0, 0, clientTLS)
+					wsConn, _, err = clientnetwork.WebSocketDialer(ctx, address, "", "/channel", time.Second, time.Second, true, interoperabilityToken, tt.transport, 1, 0, 0, clientTLS)
 					if err == nil {
 						break
 					}

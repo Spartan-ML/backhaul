@@ -37,6 +37,8 @@ type WsTransport struct {
 	controlChannel *websocket.Conn
 	restartMutex   sync.Mutex
 	wg             sync.WaitGroup
+	launchMu       sync.Mutex
+	stopping       bool
 	usageMonitor   *web.Usage
 }
 
@@ -93,7 +95,13 @@ func (s *WsTransport) getControlChannel() *websocket.Conn {
 }
 
 func (s *WsTransport) launch(task func()) {
+	s.launchMu.Lock()
+	if s.stopping {
+		s.launchMu.Unlock()
+		return
+	}
 	s.wg.Add(1)
+	s.launchMu.Unlock()
 	go func() {
 		defer s.wg.Done()
 		task()
@@ -102,6 +110,9 @@ func (s *WsTransport) launch(task func()) {
 
 func (s *WsTransport) Start() {
 	for {
+		s.launchMu.Lock()
+		s.stopping = false
+		s.launchMu.Unlock()
 		cycleCtx, cycleCancel := context.WithCancel(s.parentctx)
 		s.restartMutex.Lock()
 		s.ctx = cycleCtx
@@ -121,6 +132,9 @@ func (s *WsTransport) Start() {
 		s.launch(s.tunnelListener)
 
 		<-cycleCtx.Done()
+		s.launchMu.Lock()
+		s.stopping = true
+		s.launchMu.Unlock()
 		if controlChannel := s.getControlChannel(); controlChannel != nil {
 			_ = controlChannel.Close()
 		}
