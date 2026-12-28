@@ -25,6 +25,20 @@ Pending counters are retained in memory until the atomic write succeeds. A faile
 
 Traffic totals are cumulative across restarts. Existing valid JSON data is loaded at startup and merged with new counters. If the existing file is malformed or unreadable, Backhaul logs the failure and does not overwrite it, so an operator can recover the file instead of losing its contents.
 
+## Resource limits and transport options
+
+The server enforces bounded UDP resource usage:
+
+- TCP-carried UDP and DTLS UDP each allow up to 256 active local UDP peer flows per transport.
+- The DTLS listener accepts up to 256 authenticated DTLS associations.
+- Per-flow UDP payload queues hold up to 32 datagrams. Excess datagrams are dropped and logged when a queue is full.
+- UDP peers waiting for an available tunnel or DTLS association are expired after three seconds.
+- Port mappings may expand to no more than 4,096 local listeners across the entire configuration.
+
+These are fixed safety limits, not per-customer quotas or tunable throughput settings. Excess new flows or listener mappings are rejected rather than allocating unbounded resources.
+
+The `accept_udp` option is supported only with `transport = "tcp"`. The `proxy_protocol` option is supported with `tcp`, `tcpmux`, `wsmux`, and `wssmux`. Unsupported combinations are rejected during configuration validation instead of being silently ignored.
+
 ## Operational checks
 
 Run the test suite with the race detector and validate the static build before updating a deployed service:
