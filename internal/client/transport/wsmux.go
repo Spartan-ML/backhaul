@@ -154,7 +154,7 @@ func (c *WsMuxTransport) channelDialer() {
 			}
 			c.controlChannel = tunnelWSConn
 			// Keep the callback active for the full lifetime of the control channel.
-			context.AfterFunc(c.ctx, func() { _ = tunnelWSConn.Close() })
+			closeWhenContextDone(c.ctx, tunnelWSConn)
 			c.logger.Info("control channel established successfully")
 
 			c.config.TunnelStatus = fmt.Sprintf("Connected (%s)", c.config.Mode)
