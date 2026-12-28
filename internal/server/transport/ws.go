@@ -434,7 +434,7 @@ func (s *WsTransport) parsePortMappings() {
 			remoteAddr = strings.TrimSpace(parts[1])
 
 			// Check if local port is a range
-			if strings.Contains(localPortOrRange, "-") {
+			if strings.Contains(localPortOrRange, "-") && !strings.Contains(localPortOrRange, ":") {
 				rangeParts := strings.Split(localPortOrRange, "-")
 				if len(rangeParts) != 2 {
 					s.logger.Errorf("invalid port range format: %s", localPortOrRange)
