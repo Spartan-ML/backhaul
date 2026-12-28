@@ -72,7 +72,7 @@ func NewTCPServer(parentCtx context.Context, config *TcpConfig, logger *logrus.L
 		localChannel:   make(chan LocalTCPConn, config.ChannelSize),
 		reqNewConnChan: make(chan struct{}, config.ChannelSize),
 		controlChannel: nil, // will be set when a control connection is established
-		usageMonitor:   web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", config.WebPort), ctx, config.SnifferLog, config.Sniffer, &config.TunnelStatus, logger),
+		usageMonitor:   web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", config.WebPort), ctx, config.SnifferLog, config.Sniffer, config.TunnelStatus, logger),
 		rtt:            0,
 	}
 
@@ -100,7 +100,8 @@ func (s *TcpTransport) Start() {
 		s.reqNewConnChan = make(chan struct{}, s.config.ChannelSize)
 		s.controlChannel = nil
 		s.config.TunnelStatus = "Disconnected (TCP)"
-		s.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", s.config.WebPort), cycleCtx, s.config.SnifferLog, s.config.Sniffer, &s.config.TunnelStatus, s.logger)
+		s.usageMonitor.SetTunnelStatus("Disconnected (TCP)")
+		s.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", s.config.WebPort), cycleCtx, s.config.SnifferLog, s.config.Sniffer, s.config.TunnelStatus, s.logger)
 		if s.config.WebPort > 0 {
 			s.launch(s.usageMonitor.Monitor)
 		}
@@ -109,6 +110,7 @@ func (s *TcpTransport) Start() {
 		s.channelHandshake()
 		if cycleCtx.Err() == nil && s.controlChannel != nil {
 			s.config.TunnelStatus = "Connected (TCP)"
+			s.usageMonitor.SetTunnelStatus("Connected (TCP)")
 			numCPU := runtime.NumCPU()
 			if numCPU > 4 {
 				numCPU = 4
