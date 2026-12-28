@@ -1,11 +1,60 @@
 package transport
 
 import (
+	"context"
+	"crypto/tls"
+	"fmt"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
+
+
+const serverTLSHandshakeTimeout = 15 * time.Second
+
+type contextBoundConn struct {
+	net.Conn
+	stopClose func() bool
+	closeOnce sync.Once
+}
+
+func (c *contextBoundConn) Close() error {
+	c.closeOnce.Do(func() {
+		if c.stopClose != nil {
+			c.stopClose()
+		}
+	})
+	return c.Conn.Close()
+}
+
+// completeServerTLSHandshake eagerly authenticates a newly accepted TLS
+// tunnel before it consumes queue capacity. Its context-bound wrapper keeps
+// sockets in tunnel queues and active handlers interruptible during shutdown.
+func completeServerTLSHandshake(ctx context.Context, conn net.Conn) (net.Conn, error) {
+	tlsConn, ok := conn.(*tls.Conn)
+	if !ok {
+		_ = conn.Close()
+		return nil, fmt.Errorf("accepted tunnel connection is not a TLS connection")
+	}
+
+	bound := &contextBoundConn{Conn: conn}
+	bound.stopClose = context.AfterFunc(ctx, func() { _ = conn.Close() })
+
+	handshakeCtx, cancel := context.WithTimeout(ctx, serverTLSHandshakeTimeout)
+	err := tlsConn.HandshakeContext(handshakeCtx)
+	cancel()
+	if err != nil {
+		_ = bound.Close()
+		return nil, fmt.Errorf("complete mutual TLS handshake: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		_ = bound.Close()
+		return nil, err
+	}
+	return bound, nil
+}
 
 type TunnelChannel struct {
 	conn *websocket.Conn
