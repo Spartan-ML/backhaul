@@ -326,6 +326,19 @@ func (s *UdpTransport) tunnelListener() {
 	_ = listener.Close()
 }
 
+func completeDTLSHandshake(ctx context.Context, conn net.Conn) error {
+	handshaker, ok := conn.(interface {
+		HandshakeContext(context.Context) error
+	})
+	if !ok {
+		return fmt.Errorf("DTLS connection does not expose HandshakeContext")
+	}
+
+	handshakeCtx, cancel := context.WithTimeout(ctx, serverTLSHandshakeTimeout)
+	defer cancel()
+	return handshaker.HandshakeContext(handshakeCtx)
+}
+
 func (s *UdpTransport) acceptTunnelConn(listener net.Listener) {
 	for {
 		conn, err := network.AcceptContext(s.ctx, listener)
@@ -338,19 +351,7 @@ func (s *UdpTransport) acceptTunnelConn(listener net.Listener) {
 		}
 
 		stopConnClose := context.AfterFunc(s.ctx, func() { _ = conn.Close() })
-		handshaker, ok := conn.(interface {
-			HandshakeContext(context.Context) error
-		})
-		if !ok {
-			s.logger.Warnf("rejected DTLS connection from %s: handshake context is unavailable", conn.RemoteAddr())
-			stopConnClose()
-			_ = conn.Close()
-			continue
-		}
-
-		handshakeCtx, handshakeCancel := context.WithTimeout(s.ctx, serverTLSHandshakeTimeout)
-		handshakeErr := handshaker.HandshakeContext(handshakeCtx)
-		handshakeCancel()
+		handshakeErr := completeDTLSHandshake(s.ctx, conn)
 		if handshakeErr != nil {
 			if s.ctx.Err() == nil {
 				s.logger.Warnf("DTLS handshake rejected from %s: %v", conn.RemoteAddr(), handshakeErr)
