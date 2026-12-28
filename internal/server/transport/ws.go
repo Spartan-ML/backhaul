@@ -357,7 +357,7 @@ func (s *WsTransport) tunnelListener() {
 		serveDone <- server.Serve(listener)
 		close(serveFinished)
 	}()
-	go watchHTTPServer(s.ctx, serveFinished, s.Restart, s.logger, "WebSocket")
+	s.launch(func() { watchHTTPServer(s.ctx, serveFinished, s.Restart, s.logger, "WebSocket") })
 
 	<-s.ctx.Done()
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
