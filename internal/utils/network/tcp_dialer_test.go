@@ -21,3 +21,7 @@ func TestTCPDialerReturnsSOOptErrors(t *testing.T) {
 		t.Fatalf("dialer error = %v, want SO_SNDBUF failure", err)
 	}
 }
+
+func dialerTestIntSize() int {
+	return 32 << (^uint(0) >> 63)
+}
