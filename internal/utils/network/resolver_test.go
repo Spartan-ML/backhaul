@@ -1,6 +1,11 @@
 package network
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"net"
+	"testing"
+)
 
 func TestResolveRemoteAddr(t *testing.T) {
 	tests := []struct {
@@ -34,5 +39,33 @@ func TestResolveRemoteAddr(t *testing.T) {
 				t.Fatalf("ResolveRemoteAddr(%q) = (%d, %q), want (%d, %q)", test.input, port, addr, test.wantPort, test.wantAddr)
 			}
 		})
+	}
+}
+
+func TestResolveUDPAddrContextParsesIPLiteral(t *testing.T) {
+	addr, err := ResolveUDPAddrContext(context.Background(), "[2001:db8::10]:443")
+	if err != nil {
+		t.Fatalf("ResolveUDPAddrContext: %v", err)
+	}
+	if addr.Port != 443 || !addr.IP.Equal(net.ParseIP("2001:db8::10")) {
+		t.Fatalf("resolved UDP address = %v, want [2001:db8::10]:443", addr)
+	}
+}
+
+func TestResolveUDPAddrContextHonorsCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := ResolveUDPAddrContext(ctx, "example.invalid:443")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("ResolveUDPAddrContext error = %v, want context.Canceled", err)
+	}
+}
+
+func TestResolveUDPAddrContextRejectsInvalidAddress(t *testing.T) {
+	for _, address := range []string{"", ":443", "example.com", "example.com:0", "example.com:65536"} {
+		if _, err := ResolveUDPAddrContext(context.Background(), address); err == nil {
+			t.Errorf("ResolveUDPAddrContext(%q) unexpectedly succeeded", address)
+		}
 	}
 }
