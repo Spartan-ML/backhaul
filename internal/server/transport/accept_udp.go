@@ -93,12 +93,14 @@ func (s *TcpTransport) udpListener(localAddr, remoteAddr string) {
 				clientAddr:  addr,
 				onClose:     func() { s.activeUDPFlows.Add(-1) },
 			}
+			// Queue the first datagram before publishing the flow so shutdown
+			// cleanup cannot close the payload channel between dispatch and send.
+			localConn.payload <- append([]byte(nil), buf[:n]...)
 			activeConnections[key] = localConn
 			mu.Unlock()
 
 			select {
 			case udpChan <- localConn:
-				localConn.payload <- append([]byte(nil), buf[:n]...)
 				select {
 				case s.reqNewConnChan <- struct{}{}:
 				default:
