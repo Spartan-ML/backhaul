@@ -338,7 +338,35 @@ func (s *UdpTransport) acceptTunnelConn(listener net.Listener) {
 		}
 
 		stopConnClose := context.AfterFunc(s.ctx, func() { _ = conn.Close() })
+		handshaker, ok := conn.(interface {
+			HandshakeContext(context.Context) error
+		})
+		if !ok {
+			s.logger.Warnf("rejected DTLS connection from %s: handshake context is unavailable", conn.RemoteAddr())
+			stopConnClose()
+			_ = conn.Close()
+			continue
+		}
+
+		handshakeCtx, handshakeCancel := context.WithTimeout(s.ctx, serverTLSHandshakeTimeout)
+		handshakeErr := handshaker.HandshakeContext(handshakeCtx)
+		handshakeCancel()
+		if handshakeErr != nil {
+			if s.ctx.Err() == nil {
+				s.logger.Warnf("DTLS handshake rejected from %s: %v", conn.RemoteAddr(), handshakeErr)
+			}
+			stopConnClose()
+			_ = conn.Close()
+			continue
+		}
+		if s.ctx.Err() != nil {
+			stopConnClose()
+			_ = conn.Close()
+			return
+		}
+
 		if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			s.logger.Warnf("failed to set DTLS application authentication deadline: %v", err)
 			stopConnClose()
 			_ = conn.Close()
 			continue
