@@ -150,6 +150,7 @@ func validateListenAddress(address string) error {
 const maxPortRangeSize = 4096
 
 func validatePortMappings(mappings []string) error {
+	totalListeners := 0
 	for i, mapping := range mappings {
 		mapping = strings.TrimSpace(mapping)
 		parts := strings.Split(mapping, "=")
@@ -158,40 +159,8 @@ func validatePortMappings(mappings []string) error {
 		}
 
 		local := strings.TrimSpace(parts[0])
-		remote := local
-		if len(parts) == 2 {
-			remote = strings.TrimSpace(parts[1])
-			if remote == "" {
-				return fmt.Errorf("mapping %d %q has an empty remote target", i, mapping)
-			}
-		}
-
-		if len(parts) == 1 {
-			// Bare mappings are intentionally limited to numeric ports and
-			// numeric ranges; local bind addresses require an explicit target.
-			if strings.Contains(local, "-") {
-				rangeParts := strings.Split(local, "-")
-				if len(rangeParts) != 2 {
-					return fmt.Errorf("mapping %d %q has an invalid port range", i, mapping)
-				}
-				start, err := parsePort(rangeParts[0])
-				if err != nil {
-					return fmt.Errorf("mapping %d start port: %w", i, err)
-				}
-				end, err := parsePort(rangeParts[1])
-				if err != nil {
-					return fmt.Errorf("mapping %d end port: %w", i, err)
-				}
-				if end < start {
-					return fmt.Errorf("mapping %d has an end port smaller than its start port", i)
-				}
-				if end-start+1 > maxPortRangeSize {
-					return fmt.Errorf("mapping %d expands to more than %d listeners", i, maxPortRangeSize)
-				}
-			} else if _, err := parsePort(local); err != nil {
-				return fmt.Errorf("mapping %d local port: %w", i, err)
-			}
-		} else if strings.Contains(local, "-") && !strings.Contains(local, ":") {
+		listenerCount := 1
+		if strings.Contains(local, "-") && !strings.Contains(local, ":") {
 			rangeParts := strings.Split(local, "-")
 			if len(rangeParts) != 2 {
 				return fmt.Errorf("mapping %d %q has an invalid port range", i, mapping)
@@ -207,10 +176,8 @@ func validatePortMappings(mappings []string) error {
 			if end < start {
 				return fmt.Errorf("mapping %d has an end port smaller than its start port", i)
 			}
-			if end-start+1 > maxPortRangeSize {
-				return fmt.Errorf("mapping %d expands to more than %d listeners", i, maxPortRangeSize)
-			}
-		} else if _, err := strconv.Atoi(local); err == nil {
+			listenerCount = end - start + 1
+		} else if len(parts) == 1 || isNumericPort(local) {
 			if _, err := parsePort(local); err != nil {
 				return fmt.Errorf("mapping %d local port: %w", i, err)
 			}
@@ -220,13 +187,27 @@ func validatePortMappings(mappings []string) error {
 			}
 		}
 
+		totalListeners += listenerCount
+		if totalListeners > maxPortRangeSize {
+			return fmt.Errorf("port mappings expand to more than %d local listeners", maxPortRangeSize)
+		}
+
 		if len(parts) == 2 {
+			remote := strings.TrimSpace(parts[1])
+			if remote == "" {
+				return fmt.Errorf("mapping %d %q has an empty remote target", i, mapping)
+			}
 			if err := validateRemoteTarget(remote); err != nil {
 				return fmt.Errorf("mapping %d remote target: %w", i, err)
 			}
 		}
 	}
 	return nil
+}
+
+func isNumericPort(value string) bool {
+	_, err := strconv.Atoi(value)
+	return err == nil
 }
 
 func validateRemoteTarget(address string) error {
