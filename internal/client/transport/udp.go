@@ -499,4 +499,3 @@ func (c *UdpTransport) launchTunnelDialer() bool {
 	})
 	return true
 }
-
