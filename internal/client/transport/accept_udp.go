@@ -15,16 +15,16 @@ import (
 const BufferSize = 16 * 1024
 
 func UDPDialer(ctx context.Context, tcp net.Conn, remoteAddr string, logger *logrus.Logger, usage *web.Usage, remotePort int, sniffer bool) {
-	remoteUDPAddr, err := net.ResolveUDPAddr("udp", remoteAddr)
+	connected, err := (&net.Dialer{}).DialContext(ctx, "udp", remoteAddr)
 	if err != nil {
-		logger.Errorf("failed to resolve remote UDP address %q: %v", remoteAddr, err)
+		logger.Errorf("failed to dial remote UDP address %q: %v", remoteAddr, err)
 		_ = tcp.Close()
 		return
 	}
-
-	remoteConn, err := net.DialUDP("udp", nil, remoteUDPAddr)
-	if err != nil {
-		logger.Errorf("failed to dial remote UDP address %q: %v", remoteAddr, err)
+	remoteConn, ok := connected.(*net.UDPConn)
+	if !ok {
+		logger.Errorf("UDP dial to %q returned unexpected connection type %T", remoteAddr, connected)
+		_ = connected.Close()
 		_ = tcp.Close()
 		return
 	}
