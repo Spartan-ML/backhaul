@@ -8,6 +8,7 @@ import (
 	"html/template"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"sync"
 	"time"
@@ -29,9 +30,11 @@ type Usage struct {
 	logger       *logrus.Logger
 	sniffer      bool
 	snifferLog   string
-	mu           sync.Mutex
+	mu           sync.RWMutex
+	saveMu       sync.Mutex
+	statusMu     sync.RWMutex
 	totalTraffic uint64
-	tunnelStatus *string
+	tunnelStatus string
 }
 
 type PortUsage struct {
@@ -53,7 +56,7 @@ type SystemStats struct {
 	AllConnections  string `json:"allConnections"`
 }
 
-func NewDataStore(listenAddr string, shutdownCtx context.Context, snifferLog string, sniffer bool, tunnelStatus *string, logger *logrus.Logger) *Usage {
+func NewDataStore(listenAddr string, shutdownCtx context.Context, snifferLog string, sniffer bool, tunnelStatus string, logger *logrus.Logger) *Usage {
 	ctx, cancel := context.WithCancel(shutdownCtx)
 	u := &Usage{
 		listenAddr:   listenAddr,
@@ -75,6 +78,7 @@ func (m *Usage) Monitor() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", m.handleIndex)
 	mux.HandleFunc("/stats", m.statsHandler)
+	mux.HandleFunc("/healthz", m.healthHandler)
 	if m.sniffer {
 		mux.HandleFunc("/data", m.handleData)
 	}
@@ -138,6 +142,11 @@ func (m *Usage) Monitor() {
 var indexHTML embed.FS
 
 func (m *Usage) handleIndex(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	usageData := m.getUsageFromFile()
 	readableData := m.usageDataWithReadableUsage(usageData)
 
@@ -154,6 +163,10 @@ func (m *Usage) handleIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Usage) handleData(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	usageData := m.getUsageFromFile()
 	readableData := m.usageDataWithReadableUsage(usageData)
 
@@ -164,13 +177,18 @@ func (m *Usage) handleData(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Usage) statsHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	stats, err := m.getSystemStats(m.shutdownCtx)
 	if err != nil {
-		m.logger.Error("Error fetching system stats:", err)
+		m.logger.Errorf("error fetching system stats: %v", err)
+		http.Error(w, "unable to fetch system statistics", http.StatusServiceUnavailable)
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if err := json.NewEncoder(w).Encode(stats); err != nil {
 		m.logger.Error("Error encoding JSON:", err)
 	}
@@ -194,115 +212,197 @@ func (m *Usage) AddOrUpdatePort(port int, usage uint64) {
 }
 
 func (m *Usage) saveUsageData() {
-	// Step 1: Load existing usage data from the JSON file
-	var existingUsageData []PortUsage
-	file, err := os.Open(m.snifferLog)
-	if err == nil {
-		// If the file exists, decode the JSON data into existingUsageData
-		defer file.Close()
-		err = json.NewDecoder(file).Decode(&existingUsageData)
-		if err != nil {
-			m.logger.Errorf("error decoding JSON data: %v", err)
-			return
-		}
-	} else if !os.IsNotExist(err) {
-		// Log any error except file not existing
-		m.logger.Errorf("error opening JSON file: %v", err)
-		return
-	}
-
-	// Step 2: Get current usage data from sync.Map
-	currentUsageData := m.collectUsageDataFromSyncMap()
-
-	// Step 3: Merge the existing and current usage data into a map to avoid duplicates
-	usageMap := make(map[int]PortUsage)
-
-	// Add existing usage data to the map
-	for _, usage := range existingUsageData {
-		usageMap[usage.Port] = usage
-	}
-
-	// Append or update current usage data in the map
-	for _, usage := range currentUsageData {
-		if existing, exists := usageMap[usage.Port]; exists {
-			// Update existing port usage
-			existing.Usage += usage.Usage
-			usageMap[usage.Port] = existing
-		} else {
-			// Add new port usage
-			usageMap[usage.Port] = usage
-		}
-	}
-
-	m.totalTraffic = 0
-
-	// Step 4: Convert the map back to a slice
-	var mergedUsageData []PortUsage
-	for _, usage := range usageMap {
-		mergedUsageData = append(mergedUsageData, usage)
-		m.totalTraffic += usage.Usage
-	}
-
-	// Step 5: Convert merged data to JSON
-	data, err := json.MarshalIndent(mergedUsageData, "", "  ")
-	if err != nil {
-		m.logger.Errorf("error marshalling usage data: %v", err)
-		return
-	}
-
-	// Step 6: Write JSON data to file
-	err = os.WriteFile(m.snifferLog, data, 0644)
-	if err != nil {
-		m.logger.Errorf("error writing usage data to file: %v", err)
+	if err := m.persistUsageData(); err != nil {
+		m.logger.Errorf("error persisting usage data: %v", err)
 	}
 }
 
-func (m *Usage) getUsageFromFile() []PortUsage {
-	// Check if the file exists
-	if _, err := os.Stat(m.snifferLog); os.IsNotExist(err) {
-		// If the file does not exist, create it and write "null"
-		file, err := os.OpenFile(m.snifferLog, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0644)
-		if err != nil {
-			m.logger.Errorf("error creating file: %v", err)
-			return nil
-		}
+// persistUsageData merges pending counters with the on-disk totals and commits
+// the result atomically. Pending counters are only consumed after the new file
+// has been safely written, so a failed write cannot silently discard traffic.
+func (m *Usage) persistUsageData() error {
+	m.saveMu.Lock()
+	defer m.saveMu.Unlock()
 
-		// Write "null" to the new file
-		if _, err := file.Write([]byte("null")); err != nil {
-			m.logger.Errorf("error writing 'null' to the file: %v", err)
-			file.Close()
-			return nil
-		}
+	existing, err := readUsageFile(m.snifferLog)
+	if err != nil {
+		return fmt.Errorf("read existing usage data: %w", err)
+	}
 
-		return nil
+	pending := m.snapshotPendingUsage()
+	merged := mergeUsageData(existing, pending)
+	data, err := json.MarshalIndent(merged, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal usage data: %w", err)
+	}
+	if err := writeUsageFileAtomically(m.snifferLog, data); err != nil {
+		return fmt.Errorf("write usage data: %w", err)
+	}
+
+	var total uint64
+	for _, usage := range merged {
+		total += usage.Usage
+	}
+
+	// AddOrUpdatePort may have received more bytes while the file was being
+	// written. Subtract only the snapshot that was committed, leaving newer
+	// increments pending for the next flush.
+	m.mu.Lock()
+	for _, saved := range pending {
+		value, ok := m.dataStore.Load(saved.Port)
+		if !ok {
+			continue
+		}
+		current, ok := value.(PortUsage)
+		if !ok {
+			continue
+		}
+		if current.Usage <= saved.Usage {
+			m.dataStore.Delete(saved.Port)
+			continue
+		}
+		current.Usage -= saved.Usage
+		m.dataStore.Store(saved.Port, current)
+	}
+	m.totalTraffic = total
+	m.mu.Unlock()
+
+	return nil
+}
+
+func (m *Usage) snapshotPendingUsage() []PortUsage {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	var pending []PortUsage
+	m.dataStore.Range(func(_, value interface{}) bool {
+		if usage, ok := value.(PortUsage); ok {
+			pending = append(pending, usage)
+		}
+		return true
+	})
+	sort.Slice(pending, func(i, j int) bool {
+		return pending[i].Port < pending[j].Port
+	})
+	return pending
+}
+
+func readUsageFile(path string) ([]PortUsage, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, nil
 	}
 
 	var usageData []PortUsage
-
-	// Open the JSON file
-	file, err := os.Open(m.snifferLog)
-	if err != nil {
-		m.logger.Errorf("error opening JSON file: %v", err)
-		return nil
+	if err := json.Unmarshal(data, &usageData); err != nil {
+		return nil, fmt.Errorf("decode %s: %w", path, err)
 	}
-	defer file.Close()
-
-	// Decode the JSON file into the usageData slice
-	err = json.NewDecoder(file).Decode(&usageData)
-	if err != nil {
-		m.logger.Errorf("error decoding JSON data: %v", err)
-		return nil
-	}
-
-	// Sort usageData by Port in ascending order
 	sort.Slice(usageData, func(i, j int) bool {
 		return usageData[i].Port < usageData[j].Port
 	})
+	return usageData, nil
+}
 
+func mergeUsageData(existing, pending []PortUsage) []PortUsage {
+	usageByPort := make(map[int]uint64, len(existing)+len(pending))
+	for _, usage := range existing {
+		usageByPort[usage.Port] += usage.Usage
+	}
+	for _, usage := range pending {
+		usageByPort[usage.Port] += usage.Usage
+	}
+
+	merged := make([]PortUsage, 0, len(usageByPort))
+	for port, usage := range usageByPort {
+		merged = append(merged, PortUsage{Port: port, Usage: usage})
+	}
+	sort.Slice(merged, func(i, j int) bool {
+		return merged[i].Port < merged[j].Port
+	})
+	return merged
+}
+
+func writeUsageFileAtomically(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	base := filepath.Base(path)
+	temp, err := os.CreateTemp(dir, "."+base+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tempPath := temp.Name()
+	defer os.Remove(tempPath)
+
+	if err := temp.Chmod(0600); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if _, err := temp.Write(data); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Sync(); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tempPath, path); err != nil {
+		return err
+	}
+
+	// Best-effort directory sync makes the rename durable across a crash on
+	// filesystems that support syncing directory metadata.
+	if directory, err := os.Open(dir); err == nil {
+		_ = directory.Sync()
+		_ = directory.Close()
+	}
+	return nil
+}
+
+func (m *Usage) getUsageFromFile() []PortUsage {
+	usageData, err := readUsageFile(m.snifferLog)
+	if err != nil {
+		m.logger.Errorf("error reading usage data: %v", err)
+		return nil
+	}
 	return usageData
 }
 
-// converts the byte usage to a human-readable format
+func (m *Usage) SetTunnelStatus(status string) {
+	m.statusMu.Lock()
+	m.tunnelStatus = status
+	m.statusMu.Unlock()
+}
+
+func (m *Usage) currentTunnelStatus() string {
+	m.statusMu.RLock()
+	defer m.statusMu.RUnlock()
+	return m.tunnelStatus
+}
+
+func (m *Usage) currentTotalTraffic() uint64 {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.totalTraffic
+}
+
+func (m *Usage) healthHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("{\"status\":\"ok\"}\n"))
+}
+
 func (m *Usage) usageDataWithReadableUsage(usageData []PortUsage) []struct {
 	Port          int
 	ReadableUsage string
@@ -416,6 +516,9 @@ func (m *Usage) getSystemStats(ctx context.Context) (*SystemStats, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(netStats) == 0 {
+		return nil, fmt.Errorf("no network IO counters found")
+	}
 
 	// Get all active network connections (TCP, UDP, etc.)
 	connections, err := net.Connections("all")
@@ -428,7 +531,7 @@ func (m *Usage) getSystemStats(ctx context.Context) (*SystemStats, error) {
 	downloadSpeed := float64(finalStats.BytesRecv - initialStats.BytesRecv)
 
 	stats := &SystemStats{
-		TunnelStatus:    *m.tunnelStatus,
+		TunnelStatus:    m.currentTunnelStatus(),
 		CPUUsage:        m.formatFloat(cpuPercent[0]),
 		RAMUsage:        m.convertBytesToReadable(memStats.Used),
 		DiskUsage:       m.convertBytesToReadable(diskStats.Used),
@@ -436,7 +539,7 @@ func (m *Usage) getSystemStats(ctx context.Context) (*SystemStats, error) {
 		NetworkTraffic:  m.convertBytesToReadable(netStats[0].BytesSent + netStats[0].BytesRecv),
 		DownloadSpeed:   m.formatSpeed(downloadSpeed),
 		UploadSpeed:     m.formatSpeed(uploadSpeed),
-		BackhaulTraffic: m.convertBytesToReadable(m.totalTraffic),
+		BackhaulTraffic: m.convertBytesToReadable(m.currentTotalTraffic()),
 		Sniffer:         map[bool]string{true: "Running", false: "Not running"}[m.sniffer],
 		AllConnections:  fmt.Sprintf("%d", len(connections)),
 	}
