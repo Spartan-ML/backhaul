@@ -14,6 +14,8 @@ import (
 
 const BufferSize = 16 * 1024
 
+const maxTCPUDPPayloadSize = BufferSize - 6
+
 func UDPDialer(ctx context.Context, tcp net.Conn, remoteAddr string, logger *logrus.Logger, usage *web.Usage, remotePort int, sniffer bool) {
 	connected, err := (&net.Dialer{}).DialContext(ctx, "udp", remoteAddr)
 	if err != nil {
@@ -54,7 +56,7 @@ func UDPDialer(ctx context.Context, tcp net.Conn, remoteAddr string, logger *log
 }
 
 func tcpToUDP(tcp net.Conn, udp *net.UDPConn, logger *logrus.Logger, usage *web.Usage, remotePort int, sniffer bool) {
-	buf := make([]byte, BufferSize)
+	buf := make([]byte, maxTCPUDPPayloadSize)
 	var lenBuf [2]byte
 
 	for {
@@ -85,7 +87,7 @@ func tcpToUDP(tcp net.Conn, udp *net.UDPConn, logger *logrus.Logger, usage *web.
 }
 
 func udpToTCP(ctx context.Context, tcp net.Conn, udp *net.UDPConn, logger *logrus.Logger, usage *web.Usage, remotePort int, sniffer bool) {
-	buf := make([]byte, BufferSize-6)
+	buf := make([]byte, maxTCPUDPPayloadSize+1)
 	var lenHeader [2]byte
 	var timestampHeader [4]byte
 	packetBuffer := bytes.NewBuffer(make([]byte, 0, BufferSize))
@@ -103,6 +105,11 @@ func udpToTCP(ctx context.Context, tcp net.Conn, udp *net.UDPConn, logger *logru
 				logger.Debugf("failed to read from remote UDP socket: %v", err)
 			}
 			return
+		}
+
+		if n > maxTCPUDPPayloadSize {
+			logger.Warnf("dropping oversized remote UDP datagram (%d bytes, maximum %d)", n, maxTCPUDPPayloadSize)
+			continue
 		}
 
 		now := time.Now().UnixMilli()
