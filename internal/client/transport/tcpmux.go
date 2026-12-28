@@ -195,8 +195,9 @@ func (c *TcpMuxTransport) channelDialer() {
 
 			if security.TokenMatches(c.config.Token, message) {
 				c.controlChannel = tunnelConn
-				stopClose := context.AfterFunc(c.ctx, func() { _ = tunnelConn.Close() })
-				defer stopClose()
+				// Keep the callback active after channelDialer returns so cancellation
+				// closes the connection and unblocks the control-channel reader.
+				context.AfterFunc(c.ctx, func() { _ = tunnelConn.Close() })
 				c.logger.Info("control channel established successfully")
 
 				c.config.TunnelStatus = "Connected (TCPMux)"
@@ -266,18 +267,22 @@ func (c *TcpMuxTransport) poolMaintainer() {
 			atomic.StoreInt32(&poolConnectionsSum, 0)                                   // Reset
 
 			// Dynamically adjust the pool size based on current connections
-			if (loadConnections + a) > poolConnectionsAvg*b {
+			if (loadConnections + a) > poolConnectionsAvg*b && poolCanGrow(newPoolSize) {
 				c.logger.Debugf("increasing pool size: %d -> %d, avg pool conn: %d, avg load conn: %d", newPoolSize, newPoolSize+1, poolConnectionsAvg, loadConnections)
 				newPoolSize++
 
 				// Add a new connection to the pool
 				c.launch(c.tunnelDialer)
 			} else if float64(loadConnections+x) < float64(poolConnectionsAvg)*y && newPoolSize > c.config.ConnPoolSize {
-				c.logger.Debugf("decreasing pool size: %d -> %d, avg pool conn: %d, avg load conn: %d", newPoolSize, newPoolSize-1, poolConnectionsAvg, loadConnections)
-				newPoolSize--
-
-				// send a signal to controlFlow
-				c.controlFlow <- struct{}{}
+				// A full control-flow queue must never stall pool maintenance.
+				select {
+				case c.controlFlow <- struct{}{}:
+					newPoolSize--
+					c.logger.Debugf("decreasing pool target to %d, avg pool conn: %d, avg load conn: %d", newPoolSize, poolConnectionsAvg, loadConnections)
+				case <-c.ctx.Done():
+					return
+				default:
+				}
 			}
 		}
 	}
@@ -363,7 +368,8 @@ func (c *TcpMuxTransport) tunnelDialer() {
 		c.logger.Errorf("secure tunnel handshake failed: %v", err)
 		return
 	}
-	context.AfterFunc(c.ctx, func() { _ = tunnelConn.Close() })
+	stopClose := context.AfterFunc(c.ctx, func() { _ = tunnelConn.Close() })
+	defer stopClose()
 
 	// Increment active connections counter
 	atomic.AddInt32(&c.poolConnections, 1)
