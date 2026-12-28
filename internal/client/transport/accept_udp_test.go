@@ -46,7 +46,6 @@ func TestUDPDialerHandlesInvalidRemoteAddressWithoutExitingProcess(t *testing.T)
 	}
 }
 
-
 func TestUDPDialerHonorsAlreadyCancelledContext(t *testing.T) {
 	tunnel, peer := net.Pipe()
 	defer peer.Close()
