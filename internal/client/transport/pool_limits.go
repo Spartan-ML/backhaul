@@ -1,6 +1,9 @@
 package transport
 
-import "context"
+import (
+	"context"
+	"sync/atomic"
+)
 
 // maxDynamicPoolConnections is a hard safety ceiling for adaptive connection
 // pools. Configuration validation also ensures the initial pool fits this cap.
@@ -27,4 +30,23 @@ func signalPoolDecrease(ctx context.Context, controlFlow chan<- struct{}) bool {
 	default:
 		return false
 	}
+}
+
+
+// reservePoolSlot atomically reserves one place in the transport-wide tunnel
+// budget. It includes connections still dialing, not only established ones.
+func reservePoolSlot(inUse *int32) bool {
+	for {
+		current := atomic.LoadInt32(inUse)
+		if current >= maxDynamicPoolConnections {
+			return false
+		}
+		if atomic.CompareAndSwapInt32(inUse, current, current+1) {
+			return true
+		}
+	}
+}
+
+func releasePoolSlot(inUse *int32) {
+	atomic.AddInt32(inUse, -1)
 }
