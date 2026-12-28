@@ -8,7 +8,7 @@ import (
 )
 
 func TestTCPDialerReturnsSOOptErrors(t *testing.T) {
-	if strconvIntSize() < 64 {
+	if dialerTestIntSize() < 64 {
 		t.Skip("requires a 64-bit int to provoke the invalid SO_SNDBUF value")
 	}
 	invalidBuffer := int(int64(1) << 31)
