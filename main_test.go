@@ -157,7 +157,6 @@ func TestRunConfigManagerKeepsLastGoodInstanceForInvalidUpdate(t *testing.T) {
 	}
 }
 
-
 func TestRunConfigManagerRollsBackFailedStartup(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "backhaul.toml")
 	if err := os.WriteFile(configPath, []byte("version = 1\n"), 0600); err != nil {
@@ -171,11 +170,12 @@ func TestRunConfigManagerRollsBackFailedStartup(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		started <- string(contents)
 		if string(contents) == "version = 2\n" {
+			started <- string(contents)
 			return errors.New("simulated listener startup failure")
 		}
 		active.Add(1)
+		started <- string(contents)
 		<-ctx.Done()
 		active.Add(-1)
 		return nil
