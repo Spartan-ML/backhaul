@@ -110,7 +110,7 @@ func (c *WsMuxTransport) Start() {
 		c.config.TunnelStatus = "Disconnected (WSMUX)"
 		c.usageMonitor.SetTunnelStatus("Disconnected (WSMUX)")
 
-		if c.config.WebPort > 0 {
+		if c.config.WebPort > 0 || c.config.Sniffer {
 			c.launch(c.usageMonitor.Monitor)
 		}
 		c.launch(c.channelDialer)
