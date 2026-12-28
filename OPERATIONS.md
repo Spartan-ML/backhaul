@@ -21,6 +21,8 @@ When `sniffer = true`, per-port counters are accumulated in memory and flushed e
 
 The usage file is written using a temporary file in the destination directory, synced, and renamed into place. This prevents readers from observing a partially written JSON file. Newly written usage files use mode `0600`.
 
+A sidecar `<sniffer_log>.lock` file serializes the complete read/merge/write transaction across processes on Linux, macOS, BSD, and Windows. The lock file is also created with mode `0600`. Processes that intentionally share a usage file must point to the same path. Other operating systems retain atomic replacement but do not currently have the platform-specific inter-process lock implementation.
+
 Pending counters are retained in memory until the atomic write succeeds. A failed write is logged and retried on the next flush; it does not clear the unsaved counters. Ensure the configured `sniffer_log` directory exists and is writable by the Backhaul service account.
 
 Traffic totals are cumulative across restarts. Existing valid JSON data is loaded at startup and merged with new counters. If the existing file is malformed or unreadable, Backhaul logs the failure and does not overwrite it, so an operator can recover the file instead of losing its contents.
@@ -38,7 +40,21 @@ The server enforces bounded UDP resource usage:
 
 These are fixed safety limits, not per-customer quotas or tunable throughput settings. Excess new flows or listener mappings are rejected rather than allocating unbounded resources.
 
+Additional transport protections include:
+
+- Dynamic client connection pools cannot grow beyond 128 connections. Pool maintenance never blocks while signaling a decrease.
+- Server-side TCP, TCPMUX, and DTLS handshakes run in bounded workers (64 simultaneous tunnel handshakes). The UDP control listener permits up to eight simultaneous application handshakes.
+- WebSocket control messages are limited to one byte. Tunnel messages are limited to 2 MiB.
+- Configuration validation caps `channel_size` at 65,536, connection pools at 128, MUX session/concurrency counts at 64, MUX frames at 65,535 bytes, MUX buffers at 64 MiB, socket buffers at 64 MiB, keepalive at 24 hours, heartbeat/retry at one hour, and client dial timeout at five minutes. MUX frame size must be at least 512 bytes; MUX buffers must be at least 1 KiB.
+- Unknown TOML keys are rejected, so misspelled or obsolete options cannot silently fall back to defaults.
+
 The `accept_udp` option is supported only with `transport = "tcp"`. The `proxy_protocol` option is supported with `tcp`, `tcpmux`, `wsmux`, and `wssmux`. Unsupported combinations are rejected during configuration validation instead of being silently ignored.
+
+## Configuration reload
+
+The configuration manager reads a stable file snapshot and validates it before stopping the active instance. Validation includes TOML keys, role/transport compatibility, resource limits, and TLS/DTLS certificate loading. Invalid or incomplete edits are rejected while the last-known-good instance continues running. A candidate snapshot is passed to the new instance so it cannot change between validation and startup. If a replacement instance fails immediately during startup, Backhaul makes one attempt to restore the previous validated snapshot.
+
+Configuration reload still replaces the process's transport instance for structural settings. Runtime-adaptable settings will be applied without restarting the process as part of the planned adaptive runtime configuration layer.
 
 ## Operational checks
 
