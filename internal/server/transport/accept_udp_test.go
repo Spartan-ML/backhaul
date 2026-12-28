@@ -2,7 +2,6 @@ package transport
 
 import (
 	"context"
-	"io"
 	"net"
 	"sync"
 	"testing"
@@ -78,8 +77,8 @@ func TestTCPUDPConnectionHandlerStopsOnCancellation(t *testing.T) {
 
 	// The remote side must observe that the forwarding stream was closed.
 	_ = peer.SetReadDeadline(time.Now().Add(time.Second))
-	if _, err := peer.Read(make([]byte, 1)); err == nil || err == io.EOF {
-		// EOF is expected; the conditional below intentionally only rejects nil.
+	if _, err := peer.Read(make([]byte, 1)); err == nil {
+		t.Fatal("tunnel peer was not closed when the handler stopped")
 	} else if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 		t.Fatal("tunnel peer was not closed when the handler stopped")
 	}
