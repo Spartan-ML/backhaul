@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -82,5 +83,77 @@ func TestRunConfigManagerSerializesReloads(t *testing.T) {
 	}
 	if got := active.Load(); got != 0 {
 		t.Fatalf("%d configuration instances remained active after shutdown", got)
+	}
+}
+
+
+func TestRunConfigManagerKeepsLastGoodInstanceForInvalidUpdate(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "backhaul.toml")
+	if err := os.WriteFile(configPath, []byte("version = 1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var active atomic.Int32
+	var starts atomic.Int32
+	started := make(chan string, 4)
+	run := func(snapshotPath string, ctx context.Context) error {
+		contents, err := os.ReadFile(snapshotPath)
+		if err != nil {
+			return err
+		}
+		active.Add(1)
+		starts.Add(1)
+		started <- string(contents)
+		<-ctx.Done()
+		active.Add(-1)
+		return nil
+	}
+	validate := func(snapshotPath string) error {
+		contents, err := os.ReadFile(snapshotPath)
+		if err != nil {
+			return err
+		}
+		if string(contents) == "version = 2\n" {
+			return errors.New("deliberately invalid candidate")
+		}
+		return nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- runConfigManagerWithValidation(ctx, configPath, 10*time.Millisecond, run, validate)
+	}()
+
+	select {
+	case contents := <-started:
+		if contents != "version = 1\n" {
+			t.Fatalf("initial instance received %q", contents)
+		}
+	case <-time.After(2 * time.Second):
+		cancel()
+		t.Fatal("initial configuration instance did not start")
+	}
+
+	if err := os.WriteFile(configPath, []byte("version = 2\n"), 0600); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := starts.Load(); got != 1 {
+		t.Fatalf("invalid candidate started %d instances, want only the initial instance", got)
+	}
+	if got := active.Load(); got != 1 {
+		t.Fatalf("active instances after invalid update = %d, want 1", got)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("configuration manager returned an error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("configuration manager did not stop")
 	}
 }
