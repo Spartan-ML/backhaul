@@ -268,3 +268,64 @@ func TestValidatePortMappingsEnforcesCumulativeListenerLimit(t *testing.T) {
 		t.Fatal("combined port ranges exceeding the listener budget were accepted")
 	}
 }
+
+
+func TestValidateConfigRejectsUnsafeResourceLimits(t *testing.T) {
+	clientCases := []struct {
+		name string
+		set func(*config.ClientConfig)
+	}{
+		{"connection pool", func(cfg *config.ClientConfig) { cfg.ConnectionPool = maxConfigConnectionPool + 1 }},
+		{"dial timeout", func(cfg *config.ClientConfig) { cfg.DialTimeout = maxConfigDialTimeoutSecond + 1 }},
+		{"mux receive buffer", func(cfg *config.ClientConfig) { cfg.MaxReceiveBuffer = maxConfigMuxBufferBytes + 1 }},
+		{"socket send buffer", func(cfg *config.ClientConfig) { cfg.SO_SNDBUF = maxConfigSocketBufferBytes + 1 }},
+		{"mux frame size", func(cfg *config.ClientConfig) { cfg.MaxFrameSize = maxConfigMuxFrameSize + 1 }},
+	}
+	for _, test := range clientCases {
+		t.Run("client_"+test.name, func(t *testing.T) {
+			cfg := validClientConfig()
+			test.set(&cfg.Client)
+			if err := validateConfig(cfg); err == nil {
+				t.Fatal("unsafe client resource limit was accepted")
+			}
+		})
+	}
+
+	serverCases := []struct {
+		name string
+		set func(*config.ServerConfig)
+	}{
+		{"channel size", func(cfg *config.ServerConfig) { cfg.ChannelSize = maxConfigChannelSize + 1 }},
+		{"heartbeat", func(cfg *config.ServerConfig) { cfg.Heartbeat = maxConfigHeartbeatSeconds + 1 }},
+		{"mux concurrency", func(cfg *config.ServerConfig) { cfg.MuxCon = maxConfigMuxConcurrency + 1 }},
+		{"mux stream buffer", func(cfg *config.ServerConfig) { cfg.MaxStreamBuffer = maxConfigMuxBufferBytes + 1 }},
+		{"socket receive buffer", func(cfg *config.ServerConfig) { cfg.SO_RCVBUF = maxConfigSocketBufferBytes + 1 }},
+	}
+	for _, test := range serverCases {
+		t.Run("server_"+test.name, func(t *testing.T) {
+			cfg := validServerConfig()
+			test.set(&cfg.Server)
+			if err := validateConfig(cfg); err == nil {
+				t.Fatal("unsafe server resource limit was accepted")
+			}
+		})
+	}
+}
+
+func TestValidateConfigAcceptsResourceLimitsAtCaps(t *testing.T) {
+	client := validClientConfig()
+	client.Client.ConnectionPool = maxConfigConnectionPool
+	client.Client.DialTimeout = maxConfigDialTimeoutSecond
+	client.Client.MaxReceiveBuffer = maxConfigMuxBufferBytes
+	if err := validateConfig(client); err != nil {
+		t.Fatalf("client values at supported limits were rejected: %v", err)
+	}
+
+	server := validServerConfig()
+	server.Server.ChannelSize = maxConfigChannelSize
+	server.Server.MuxCon = maxConfigMuxConcurrency
+	server.Server.MaxStreamBuffer = maxConfigMuxBufferBytes
+	if err := validateConfig(server); err != nil {
+		t.Fatalf("server values at supported limits were rejected: %v", err)
+	}
+}
