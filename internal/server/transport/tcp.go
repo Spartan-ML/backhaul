@@ -75,7 +75,6 @@ func NewTCPServer(parentCtx context.Context, config *TcpConfig, logger *logrus.L
 		reqNewConnChan: make(chan struct{}, config.ChannelSize),
 		controlChannel: nil, // will be set when a control connection is established
 		usageMonitor:   web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", config.WebPort), ctx, config.SnifferLog, config.Sniffer, config.TunnelStatus, logger),
-		rtt:            0,
 	}
 
 	return server
