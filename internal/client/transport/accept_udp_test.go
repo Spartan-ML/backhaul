@@ -45,3 +45,18 @@ func TestUDPDialerHandlesInvalidRemoteAddressWithoutExitingProcess(t *testing.T)
 		t.Fatal("tunnel stream remained open after UDP setup failed")
 	}
 }
+
+
+func TestUDPDialerHonorsAlreadyCancelledContext(t *testing.T) {
+	tunnel, peer := net.Pipe()
+	defer peer.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	UDPDialer(ctx, tunnel, "127.0.0.1:53", logrus.New(), nil, 0, false)
+
+	_ = peer.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := peer.Read(make([]byte, 1)); err == nil {
+		t.Fatal("tunnel stream remained open after an already-cancelled context")
+	}
+}
