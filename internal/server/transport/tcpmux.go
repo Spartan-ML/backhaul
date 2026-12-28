@@ -98,6 +98,18 @@ func NewTcpMuxServer(parentCtx context.Context, config *TcpMuxConfig, logger *lo
 	return server
 }
 
+func (s *TcpMuxTransport) setControlChannel(conn net.Conn) {
+	s.controlMu.Lock()
+	s.controlChannel = conn
+	s.controlMu.Unlock()
+}
+
+func (s *TcpMuxTransport) getControlChannel() net.Conn {
+	s.controlMu.RLock()
+	defer s.controlMu.RUnlock()
+	return s.controlChannel
+}
+
 func (s *TcpMuxTransport) launch(task func()) {
 	s.wg.Add(1)
 	go func() {
@@ -120,7 +132,7 @@ func (s *TcpMuxTransport) Start() {
 		s.reqNewConnChan = make(chan struct{}, s.config.ChannelSize)
 		s.streamCounter = 0
 		s.sessionCounter = 0
-		s.controlChannel = nil
+		s.setControlChannel(nil)
 		s.config.TunnelStatus = "Disconnected (TCPMux)"
 		s.usageMonitor.SetTunnelStatus("Disconnected (TCPMux)")
 		s.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", s.config.WebPort), cycleCtx, s.config.SnifferLog, s.config.Sniffer, s.config.TunnelStatus, s.logger)
@@ -130,7 +142,7 @@ func (s *TcpMuxTransport) Start() {
 
 		s.launch(s.tunnelListener)
 		s.channelHandshake()
-		if cycleCtx.Err() == nil && s.controlChannel != nil {
+		if cycleCtx.Err() == nil && s.getControlChannel() != nil {
 			s.config.TunnelStatus = "Connected (TCPMux)"
 			s.usageMonitor.SetTunnelStatus("Connected (TCPMux)")
 			numCPU := runtime.NumCPU()
@@ -145,8 +157,8 @@ func (s *TcpMuxTransport) Start() {
 		}
 
 		<-cycleCtx.Done()
-		if s.controlChannel != nil {
-			_ = s.controlChannel.Close()
+		if controlChannel := s.getControlChannel(); controlChannel != nil {
+			_ = controlChannel.Close()
 		}
 		s.wg.Wait()
 		s.closePendingConnections()
@@ -257,7 +269,7 @@ func (s *TcpMuxTransport) channelHandshake() {
 			if err := tcpConn.SetNoDelay(true); err != nil {
 				s.logger.Warnf("failed to set TCP_NODELAY: %v", err)
 			}
-			s.controlChannel = conn
+			s.setControlChannel(conn)
 			stopConnClose()
 			s.logger.Info("control channel successfully established")
 			return
@@ -378,11 +390,16 @@ func (s *TcpMuxTransport) acceptTunnelConn(listener net.Listener) {
 				continue
 			}
 
-			// Drop all suspicious packets from other address rather than server
-			if s.controlChannel != nil && s.controlChannel.RemoteAddr().(*net.TCPAddr).IP.String() != tcpConn.RemoteAddr().(*net.TCPAddr).IP.String() {
-				s.logger.Debugf("suspicious packet from %v. expected address: %v. discarding packet...", tcpConn.RemoteAddr().(*net.TCPAddr).IP.String(), s.controlChannel.RemoteAddr().(*net.TCPAddr).IP.String())
-				tcpConn.Close()
-				continue
+			// Drop tunnel sessions from a different peer than the authenticated control channel.
+			controlChannel := s.getControlChannel()
+			if controlChannel != nil {
+				expectedAddr, expectedOK := controlChannel.RemoteAddr().(*net.TCPAddr)
+				actualAddr, actualOK := tcpConn.RemoteAddr().(*net.TCPAddr)
+				if !expectedOK || !actualOK || !expectedAddr.IP.Equal(actualAddr.IP) {
+					s.logger.Debugf("suspicious tunnel connection from %s; authenticated control peer is %s", tcpConn.RemoteAddr(), controlChannel.RemoteAddr())
+					_ = tcpConn.Close()
+					continue
+				}
 			}
 
 			// trying to set tcpnodelay
@@ -405,7 +422,7 @@ func (s *TcpMuxTransport) acceptTunnelConn(listener net.Listener) {
 			}
 
 			// try to establish a new channel
-			if s.controlChannel == nil {
+			if controlChannel == nil {
 				s.logger.Info("control channel not found, attempting to establish a new session")
 				select {
 				case s.handshakeChannel <- conn: // ok
