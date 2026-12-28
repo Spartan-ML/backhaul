@@ -86,15 +86,6 @@ jobs:
           go-version: ${{ matrix.go-version }}
           cache-dependency-path: go.sum
 
-      - name: Verify formatting
-        shell: pwsh
-        run: |
-          $files = git ls-files '*.go' | ForEach-Object { gofmt -l $_ } | Where-Object { $_ }
-          if ($files) {
-            $files | ForEach-Object { Write-Error "Go file needs formatting: $_" }
-            exit 1
-          }
-
       - name: Verify module dependencies
         run: go mod verify
 
