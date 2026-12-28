@@ -153,8 +153,8 @@ func (c *WsMuxTransport) channelDialer() {
 				continue
 			}
 			c.controlChannel = tunnelWSConn
-			stopClose := context.AfterFunc(c.ctx, func() { _ = tunnelWSConn.Close() })
-			defer stopClose()
+			// Keep the callback active for the full lifetime of the control channel.
+			context.AfterFunc(c.ctx, func() { _ = tunnelWSConn.Close() })
 			c.logger.Info("control channel established successfully")
 
 			c.config.TunnelStatus = fmt.Sprintf("Connected (%s)", c.config.Mode)
@@ -215,18 +215,22 @@ func (c *WsMuxTransport) poolMaintainer() {
 			atomic.StoreInt32(&poolConnectionsSum, 0)                                   // Reset
 
 			// Dynamically adjust the pool size based on current connections
-			if (loadConnections + a) > poolConnectionsAvg*b {
+			if (loadConnections + a) > poolConnectionsAvg*b && poolCanGrow(newPoolSize) {
 				c.logger.Debugf("increasing pool size: %d -> %d, avg pool conn: %d, avg load conn: %d", newPoolSize, newPoolSize+1, poolConnectionsAvg, loadConnections)
 				newPoolSize++
 
 				// Add a new connection to the pool
 				c.launch(c.tunnelDialer)
 			} else if float64(loadConnections+x) < float64(poolConnectionsAvg)*y && newPoolSize > c.config.ConnPoolSize {
-				c.logger.Debugf("decreasing pool size: %d -> %d, avg pool conn: %d, avg load conn: %d", newPoolSize, newPoolSize-1, poolConnectionsAvg, loadConnections)
-				newPoolSize--
-
-				// send a signal to controlFlow
-				c.controlFlow <- struct{}{}
+				// A full control-flow queue must never stall pool maintenance.
+				select {
+				case c.controlFlow <- struct{}{}:
+					newPoolSize--
+					c.logger.Debugf("decreasing pool target to %d, avg pool conn: %d, avg load conn: %d", newPoolSize, poolConnectionsAvg, loadConnections)
+				case <-c.ctx.Done():
+					return
+				default:
+				}
 			}
 		}
 	}
