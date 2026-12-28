@@ -31,6 +31,7 @@ type WsTransport struct {
 	wg              sync.WaitGroup
 	usageMonitor    *web.Usage
 	poolConnections int32
+	poolSlotsInUse  int32
 	loadConnections int32
 	controlFlow     chan struct{}
 }
@@ -66,6 +67,7 @@ func NewWSClient(parentCtx context.Context, config *WsConfig, logger *logrus.Log
 		controlChannel:  nil, // will be set when a control connection is established
 		usageMonitor:    web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", config.WebPort), ctx, config.SnifferLog, config.Sniffer, config.TunnelStatus, logger),
 		poolConnections: 0,
+		poolSlotsInUse:  0,
 		loadConnections: 0,
 		controlFlow:     make(chan struct{}, 100),
 	}
@@ -91,6 +93,7 @@ func (c *WsTransport) Start() {
 
 		c.controlChannel = nil
 		c.poolConnections = 0
+		c.poolSlotsInUse = 0
 		c.loadConnections = 0
 		c.controlFlow = make(chan struct{}, 100)
 		c.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", c.config.WebPort), cycleCtx, c.config.SnifferLog, c.config.Sniffer, c.config.TunnelStatus, c.logger)
@@ -155,7 +158,7 @@ func (c *WsTransport) channelDialer() {
 
 func (c *WsTransport) poolMaintainer() {
 	for i := 0; i < c.config.ConnPoolSize; i++ { //initial pool filling
-		c.launch(c.tunnelDialer)
+		c.launchTunnelDialer()
 	}
 
 	// factors
@@ -200,12 +203,9 @@ func (c *WsTransport) poolMaintainer() {
 			atomic.StoreInt32(&poolConnectionsSum, 0)                                   // Reset
 
 			// Dynamically adjust the pool size based on current connections
-			if (loadConnections+a) > poolConnectionsAvg*b && poolCanGrow(newPoolSize) {
-				c.logger.Debugf("increasing pool size: %d -> %d, avg pool conn: %d, avg load conn: %d", newPoolSize, newPoolSize+1, poolConnectionsAvg, loadConnections)
+			if (loadConnections+a) > poolConnectionsAvg*b && poolCanGrow(newPoolSize) && c.launchTunnelDialer() {
 				newPoolSize++
-
-				// Add a new connection to the pool
-				c.launch(c.tunnelDialer)
+				c.logger.Debugf("increasing pool size: %d -> %d, avg pool conn: %d, avg load conn: %d", newPoolSize-1, newPoolSize, poolConnectionsAvg, loadConnections)
 			} else if float64(loadConnections+x) < float64(poolConnectionsAvg)*y && newPoolSize > c.config.ConnPoolSize && signalPoolDecrease(c.ctx, c.controlFlow) {
 				newPoolSize--
 				c.logger.Debugf("decreasing pool target to %d, avg pool conn: %d, avg load conn: %d", newPoolSize, poolConnectionsAvg, loadConnections)
@@ -370,3 +370,18 @@ func (c *WsTransport) localDialer(tunnelCon *websocket.Conn, remoteAddr string, 
 
 	handlers.WSConnectionHandler(c.ctx, tunnelCon, localConnection, c.logger, c.usageMonitor, int(port), c.config.Sniffer)
 }
+
+// launchTunnelDialer reserves one slot across connection establishment and
+// the lifetime of the resulting tunnel, bounding every source of pool growth.
+func (c *WsTransport) launchTunnelDialer() bool {
+	if !reservePoolSlot(&c.poolSlotsInUse) {
+		c.logger.Debug("maximum tunnel connection budget reached; ignoring additional request")
+		return false
+	}
+	c.launch(func() {
+		defer releasePoolSlot(&c.poolSlotsInUse)
+		c.tunnelDialer()
+	})
+	return true
+}
+
