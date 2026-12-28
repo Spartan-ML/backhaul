@@ -140,6 +140,12 @@ func (m *Usage) Monitor() {
 		if err != nil && err != http.ErrServerClosed && m.shutdownCtx.Err() == nil {
 			m.logger.Errorf("monitoring server error: %v", err)
 		}
+		// Traffic accounting is independent of the optional HTTP dashboard.
+		// Keep the persistence worker alive after a bind/runtime failure until
+		// the owning transport is stopped.
+		if m.sniffer && m.shutdownCtx.Err() == nil {
+			<-m.shutdownCtx.Done()
+		}
 	case <-m.shutdownCtx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		if err := m.server.Shutdown(shutdownCtx); err != nil {
@@ -157,8 +163,7 @@ func (m *Usage) Monitor() {
 			<-serveDone
 		}
 	}
-	// Stop the persistence ticker as well when the HTTP listener exits
-	// unexpectedly; otherwise its worker would outlive Monitor indefinitely.
+	// Stop the persistence worker once the owning transport has shut down.
 	m.cancelFunc()
 	saveWG.Wait()
 	if m.sniffer {
