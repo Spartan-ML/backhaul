@@ -34,6 +34,15 @@ func validateConfig(cfg *config.Config) error {
 		if err := validateListenAddress(cfg.Server.BindAddr); err != nil {
 			return fmt.Errorf("server bind_addr: %w", err)
 		}
+		if err := validateMonitoringPort(cfg.Server.WebPort); err != nil {
+			return fmt.Errorf("server web_port: %w", err)
+		}
+		if cfg.Server.AcceptUDP && cfg.Server.Transport != config.TCP {
+			return fmt.Errorf("accept_udp is supported only by the tcp transport")
+		}
+		if cfg.Server.ProxyProtocol && cfg.Server.Transport != config.TCP && cfg.Server.Transport != config.TCPMUX && cfg.Server.Transport != config.WSMUX && cfg.Server.Transport != config.WSSMUX {
+			return fmt.Errorf("proxy_protocol is supported only by tcp, tcpmux, wsmux, and wssmux transports")
+		}
 		if err := validatePortMappings(cfg.Server.Ports); err != nil {
 			return fmt.Errorf("server ports: %w", err)
 		}
@@ -52,8 +61,19 @@ func validateConfig(cfg *config.Config) error {
 	if cfg.Client.TLSCertFile == "" || cfg.Client.TLSKeyFile == "" || cfg.Client.TLSCAFile == "" {
 		return fmt.Errorf("client requires tls_cert, tls_key, and tls_ca for mutual TLS")
 	}
-	if err := validateListenAddress(cfg.Client.RemoteAddr); err != nil {
+	if err := validateRemoteAddress(cfg.Client.RemoteAddr); err != nil {
 		return fmt.Errorf("client remote_addr: %w", err)
+	}
+	if err := validateMonitoringPort(cfg.Client.WebPort); err != nil {
+		return fmt.Errorf("client web_port: %w", err)
+	}
+	if cfg.Client.EdgeIP != "" {
+		if net.ParseIP(cfg.Client.EdgeIP) == nil {
+			return fmt.Errorf("client edge_ip must be a valid IPv4 or IPv6 address")
+		}
+		if cfg.Client.Transport != config.WS && cfg.Client.Transport != config.WSS && cfg.Client.Transport != config.WSMUX && cfg.Client.Transport != config.WSSMUX {
+			return fmt.Errorf("client edge_ip is supported only by ws, wss, wsmux, and wssmux transports")
+		}
 	}
 	return nil
 }
@@ -94,6 +114,27 @@ func validTransport(transport config.TransportType) bool {
 	}
 }
 
+func validateRemoteAddress(address string) error {
+	if err := validateListenAddress(address); err != nil {
+		return err
+	}
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(host) == "" {
+		return fmt.Errorf("remote host must not be empty")
+	}
+	return nil
+}
+
+func validateMonitoringPort(port int) error {
+	if port < 0 || port > 65535 {
+		return fmt.Errorf("must be between 0 and 65535 (0 disables the monitoring interface)")
+	}
+	return nil
+}
+
 func validateListenAddress(address string) error {
 	_, portText, err := net.SplitHostPort(address)
 	if err != nil {
@@ -105,6 +146,8 @@ func validateListenAddress(address string) error {
 	}
 	return nil
 }
+
+const maxPortRangeSize = 4096
 
 func validatePortMappings(mappings []string) error {
 	for i, mapping := range mappings {
@@ -123,7 +166,32 @@ func validatePortMappings(mappings []string) error {
 			}
 		}
 
-		if strings.Contains(local, "-") && !strings.Contains(local, ":") {
+		if len(parts) == 1 {
+			// Bare mappings are intentionally limited to numeric ports and
+			// numeric ranges; local bind addresses require an explicit target.
+			if strings.Contains(local, "-") {
+				rangeParts := strings.Split(local, "-")
+				if len(rangeParts) != 2 {
+					return fmt.Errorf("mapping %d %q has an invalid port range", i, mapping)
+				}
+				start, err := parsePort(rangeParts[0])
+				if err != nil {
+					return fmt.Errorf("mapping %d start port: %w", i, err)
+				}
+				end, err := parsePort(rangeParts[1])
+				if err != nil {
+					return fmt.Errorf("mapping %d end port: %w", i, err)
+				}
+				if end < start {
+					return fmt.Errorf("mapping %d has an end port smaller than its start port", i)
+				}
+				if end-start+1 > maxPortRangeSize {
+					return fmt.Errorf("mapping %d expands to more than %d listeners", i, maxPortRangeSize)
+				}
+			} else if _, err := parsePort(local); err != nil {
+				return fmt.Errorf("mapping %d local port: %w", i, err)
+			}
+		} else if strings.Contains(local, "-") && !strings.Contains(local, ":") {
 			rangeParts := strings.Split(local, "-")
 			if len(rangeParts) != 2 {
 				return fmt.Errorf("mapping %d %q has an invalid port range", i, mapping)
@@ -138,6 +206,9 @@ func validatePortMappings(mappings []string) error {
 			}
 			if end < start {
 				return fmt.Errorf("mapping %d has an end port smaller than its start port", i)
+			}
+			if end-start+1 > maxPortRangeSize {
+				return fmt.Errorf("mapping %d expands to more than %d listeners", i, maxPortRangeSize)
 			}
 		} else if _, err := strconv.Atoi(local); err == nil {
 			if _, err := parsePort(local); err != nil {
