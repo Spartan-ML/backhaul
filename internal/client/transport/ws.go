@@ -97,7 +97,7 @@ func (c *WsTransport) Start() {
 		c.config.TunnelStatus = "Disconnected (WS)"
 		c.usageMonitor.SetTunnelStatus("Disconnected (WS)")
 
-		if c.config.WebPort > 0 {
+		if c.config.WebPort > 0 || c.config.Sniffer {
 			c.launch(c.usageMonitor.Monitor)
 		}
 		c.launch(c.channelDialer)
