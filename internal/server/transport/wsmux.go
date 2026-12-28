@@ -635,6 +635,9 @@ func (s *WsMuxTransport) handleSession(session *smux.Session) {
 		select {
 		case <-s.ctx.Done():
 			return
+		case <-session.CloseChan():
+			s.logger.Debug("WebSocket mux session closed")
+			return
 
 		case incomingConn := <-s.localChannel:
 			if time.Now().UnixMilli()-incomingConn.timeCreated > 3000 { // 3000ms
