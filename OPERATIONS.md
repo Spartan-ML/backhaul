@@ -32,6 +32,7 @@ The server enforces bounded UDP resource usage:
 - TCP-carried UDP and DTLS UDP each allow up to 256 active local UDP peer flows per transport.
 - The DTLS listener accepts up to 256 authenticated DTLS associations.
 - Per-flow UDP payload queues hold up to 32 datagrams. Excess datagrams are dropped and logged when a queue is full.
+- DTLS UDP datagrams are limited to 16,384 bytes. TCP-carried UDP datagrams are limited to 16,378 bytes to leave room for framing headers. Larger datagrams are dropped and logged rather than silently truncated.
 - UDP peers waiting for an available tunnel or DTLS association are expired after three seconds.
 - Port mappings may expand to no more than 4,096 local listeners across the entire configuration.
 
