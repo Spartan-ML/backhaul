@@ -6,11 +6,11 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net"
 	"testing"
-	"fmt"
-	"encoding/pem"
 	"time"
 
 	"github.com/musix/backhaul/internal/utils"
