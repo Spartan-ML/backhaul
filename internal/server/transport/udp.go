@@ -21,8 +21,9 @@ import (
 
 const (
 	maxActiveDTLSSessions = 256
-	maxDTLSPayloadSize    = 16 * 1024
-	maxDTLSPayloadQueue   = 32
+	maxDTLSPayloadSize      = 16 * 1024
+	maxUDPReadBufferSize    = 65535
+	maxDTLSPayloadQueue     = 32
 	maxActiveUDPFlows     = 256
 )
 
@@ -398,7 +399,7 @@ func (s *UdpTransport) acceptTunnelConn(listener net.Listener) {
 }
 
 func (s *UdpTransport) readTunnelConn(conn *TunnelUDPConn) {
-	buf := make([]byte, maxDTLSPayloadSize+1)
+	buf := make([]byte, maxUDPReadBufferSize)
 	for {
 		n, err := conn.conn.Read(buf)
 		if err != nil {
