@@ -24,7 +24,7 @@ func TestListenWithBuffersReturnsSOOptErrors(t *testing.T) {
 }
 
 func TestListenWithBuffersReturnsMSSFailure(t *testing.T) {
-	if strconvIntSize() < 64 {
+	if listenerTestIntSize() < 64 {
 		t.Skip("requires a 64-bit int to provoke the invalid MSS value")
 	}
 	invalidMSS := int(int64(1) << 31)
