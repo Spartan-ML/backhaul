@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -327,5 +328,28 @@ func TestValidateConfigAcceptsResourceLimitsAtCaps(t *testing.T) {
 	server.Server.MaxStreamBuffer = maxConfigMuxBufferBytes
 	if err := validateConfig(server); err != nil {
 		t.Fatalf("server values at supported limits were rejected: %v", err)
+	}
+}
+
+
+func TestLoadConfigRejectsUnknownTOMLKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "backhaul.toml")
+	contents := "[client]\nremote_addr = \"127.0.0.1:3080\"\ntranspot = \"tcp\"\n"
+	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadConfig(path); err == nil || !strings.Contains(err.Error(), "transpot") {
+		t.Fatalf("loadConfig error = %v, want unknown key transpot", err)
+	}
+}
+
+func TestLoadConfigAcceptsKnownTOMLKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "backhaul.toml")
+	contents := "[client]\nremote_addr = \"127.0.0.1:3080\"\ntransport = \"tcp\"\n"
+	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadConfig(path); err != nil {
+		t.Fatalf("known configuration keys were rejected: %v", err)
 	}
 }
