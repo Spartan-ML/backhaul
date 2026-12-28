@@ -342,7 +342,7 @@ func (c *UdpTransport) channelHandler() {
 
 func (c *UdpTransport) tunnelDialer() {
 	c.logger.Debugf("initiating new DTLS tunnel connection to %s", c.config.RemoteAddr)
-	remoteAddr, err := net.ResolveUDPAddr("udp", c.config.RemoteAddr)
+	remoteAddr, err := network.ResolveUDPAddrContext(c.ctx, c.config.RemoteAddr)
 	if err != nil {
 		c.logger.Errorf("failed to resolve DTLS tunnel address: %v", err)
 		return
