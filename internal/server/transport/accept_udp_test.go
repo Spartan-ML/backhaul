@@ -83,3 +83,56 @@ func TestTCPUDPConnectionHandlerStopsOnCancellation(t *testing.T) {
 		t.Fatal("tunnel peer was not closed when the handler stopped")
 	}
 }
+
+
+func TestTCPUDPFlowExpiresWhenNoTunnelConnectionArrives(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	server := NewTCPServer(ctx, &TcpConfig{ChannelSize: 1}, logrus.New())
+	clientAddr := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 12345}
+	localConn := &LocalAcceptUDPConn{
+		timeCreated: time.Now().UnixNano(),
+		payload:     make(chan []byte, maxTCPUDPPayloadQueue),
+		remoteAddr:  "127.0.0.1:53",
+		clientAddr:  clientAddr,
+		onClose:     func() { server.activeUDPFlows.Add(-1) },
+	}
+	server.activeUDPFlows.Add(1)
+	active := map[string]*LocalAcceptUDPConn{clientAddr.String(): localConn}
+	udpChan := make(chan *LocalAcceptUDPConn, 1)
+	udpChan <- localConn
+	mu := &sync.Mutex{}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		server.handleUDPLoop(udpChan, &active, mu)
+	}()
+
+	select {
+	case _, ok := <-localConn.payload:
+		if ok {
+			t.Fatal("UDP flow payload channel remained open after tunnel wait timeout")
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("UDP flow did not expire after waiting for tunnel capacity")
+	}
+
+	mu.Lock()
+	_, stillTracked := active[clientAddr.String()]
+	mu.Unlock()
+	if stillTracked {
+		t.Fatal("expired UDP flow remained in the active map")
+	}
+	if got := server.activeUDPFlows.Load(); got != 0 {
+		t.Fatalf("active UDP flow count = %d, want 0", got)
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("UDP flow handler loop did not stop after cancellation")
+	}
+}
