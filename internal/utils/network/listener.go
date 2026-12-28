@@ -5,7 +5,6 @@ package network
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"syscall"
 	"time"
