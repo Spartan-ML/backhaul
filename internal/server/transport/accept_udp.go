@@ -16,6 +16,8 @@ import (
 
 const BufferSize = 16 * 1024
 
+const maxTCPUDPPayloadSize = BufferSize - 6
+
 const (
 	maxTCPUDPFlows        = 256
 	maxTCPUDPPayloadQueue = 32
@@ -47,7 +49,7 @@ func (s *TcpTransport) udpListener(localAddr, remoteAddr string) {
 
 	s.launch(func() { s.handleUDPLoop(udpChan, &activeConnections, mu) })
 	s.launch(func() {
-		buf := make([]byte, BufferSize-2)
+		buf := make([]byte, maxTCPUDPPayloadSize+1)
 		for {
 			n, addr, err := listener.ReadFromUDP(buf)
 			if err != nil {
@@ -55,6 +57,11 @@ func (s *TcpTransport) udpListener(localAddr, remoteAddr string) {
 					return
 				}
 				s.logger.Warnf("failed to read from UDP listener %s: %v", listener.LocalAddr(), err)
+				continue
+			}
+
+			if n > maxTCPUDPPayloadSize {
+				s.logger.Warnf("dropping oversized TCP-carried UDP datagram (%d bytes, maximum %d) from %s", n, maxTCPUDPPayloadSize, addr)
 				continue
 			}
 
@@ -253,8 +260,8 @@ func udpToTCP(ctx context.Context, udp *LocalAcceptUDPConn, tcp net.Conn, logger
 			if !ok {
 				return
 			}
-			if len(data) > 65535 {
-				logger.Warnf("dropping oversized UDP packet (%d bytes) from %s", len(data), udp.clientAddr)
+			if len(data) > maxTCPUDPPayloadSize {
+				logger.Warnf("dropping oversized UDP packet (%d bytes, maximum %d) from %s", len(data), maxTCPUDPPayloadSize, udp.clientAddr)
 				continue
 			}
 
@@ -292,7 +299,7 @@ func udpToTCP(ctx context.Context, udp *LocalAcceptUDPConn, tcp net.Conn, logger
 }
 
 func tcpToUDP(ctx context.Context, tcp net.Conn, udp *LocalAcceptUDPConn, logger *logrus.Logger, usage *web.Usage, remotePort int, sniffer bool, rtt int64, activeConnections *map[string]*LocalAcceptUDPConn, mu *sync.Mutex) {
-	buf := make([]byte, BufferSize)
+	buf := make([]byte, maxTCPUDPPayloadSize)
 	var timestampBuf [4]byte
 	var lenBuf [2]byte
 	const timestampWindowMS = int64(10 * 60 * 1000)
