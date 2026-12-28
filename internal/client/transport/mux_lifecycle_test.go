@@ -108,7 +108,6 @@ func TestTCPMuxSessionHandlerExitsWhenPeerSessionCloses(t *testing.T) {
 	}
 }
 
-
 func newTestWebSocketPair(t *testing.T) (*websocket.Conn, *websocket.Conn) {
 	t.Helper()
 
