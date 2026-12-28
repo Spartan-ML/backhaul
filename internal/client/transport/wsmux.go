@@ -405,4 +405,3 @@ func (c *WsMuxTransport) launchTunnelDialer() bool {
 	})
 	return true
 }
-
