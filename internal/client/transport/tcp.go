@@ -388,7 +388,7 @@ func (c *TcpTransport) tunnelDialer() {
 		c.localDialer(tcpConn, resolvedAddr, port)
 
 	case utils.SG_UDP:
-		UDPDialer(tcpConn, resolvedAddr, c.logger, c.usageMonitor, port, c.config.Sniffer)
+		UDPDialer(c.ctx, tcpConn, resolvedAddr, c.logger, c.usageMonitor, port, c.config.Sniffer)
 
 	default:
 		c.logger.Error("undefined transport. close the connection.")
