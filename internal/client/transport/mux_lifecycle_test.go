@@ -232,7 +232,6 @@ func TestWSMuxSessionHandlerExitsWhenPeerSessionCloses(t *testing.T) {
 	}
 }
 
-
 func TestTCPControlHandlerStopsOnContextCancellation(t *testing.T) {
 	control, peer := net.Pipe()
 	defer peer.Close()
