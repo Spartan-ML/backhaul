@@ -144,10 +144,40 @@ func (s *TcpTransport) handleUDPLoop(udpChan chan *LocalAcceptUDPConn, activeCon
 			if localConn == nil {
 				continue
 			}
-			for {
+
+			remaining := 3*time.Second - time.Since(time.Unix(0, localConn.timeCreated))
+			if remaining <= 0 {
+				mu.Lock()
+				if current, ok := (*activeConnections)[localConn.clientAddr.String()]; ok && current == localConn {
+					delete(*activeConnections, localConn.clientAddr.String())
+				}
+				localConn.Close()
+				mu.Unlock()
+				s.logger.Debugf("timed out waiting for a tunnel connection for UDP peer %s", localConn.clientAddr)
+				continue
+			}
+
+			timer := time.NewTimer(remaining)
+			assigned := false
+			for !assigned {
 				select {
 				case <-s.ctx.Done():
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
 					return
+				case <-timer.C:
+					mu.Lock()
+					if current, ok := (*activeConnections)[localConn.clientAddr.String()]; ok && current == localConn {
+						delete(*activeConnections, localConn.clientAddr.String())
+					}
+					localConn.Close()
+					mu.Unlock()
+					s.logger.Debugf("timed out waiting for tunnel capacity for UDP peer %s", localConn.clientAddr)
+					assigned = true
 				case tunnelConn := <-s.tunnelChannel:
 					if err := utils.SendBinaryTransportString(tunnelConn, localConn.remoteAddr, utils.SG_UDP); err != nil {
 						s.logger.Errorf("failed to assign TCP-carried UDP flow: %v", err)
@@ -155,15 +185,20 @@ func (s *TcpTransport) handleUDPLoop(udpChan chan *LocalAcceptUDPConn, activeCon
 						continue
 					}
 
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
 					s.launch(func() {
 						UDPConnectionHandler(s.ctx, localConn, tunnelConn, s.logger, s.usageMonitor,
 							localConn.listener.LocalAddr().(*net.UDPAddr).Port, s.config.Sniffer, s.rtt.Load(), activeConnections, mu)
 					})
 					s.logger.Debugf("started TCP-carried UDP handler for %s", localConn.clientAddr)
-					goto assigned
+					assigned = true
 				}
 			}
-		assigned:
 		}
 	}
 }
