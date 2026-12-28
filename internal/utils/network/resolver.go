@@ -8,9 +8,9 @@ import (
 	"strings"
 )
 
-// ResolveUDPAddrContext resolves a UDP host:port using the supplied context.
-// IP literals are parsed locally without performing a DNS lookup.
-func ResolveUDPAddrContext(ctx context.Context, address string) (*net.UDPAddr, error) {
+// ResolveUDPAddrCandidatesContext returns every usable address from DNS in
+// resolver order. Callers can attempt subsequent answers when one path fails.
+func ResolveUDPAddrCandidatesContext(ctx context.Context, address string) ([]*net.UDPAddr, error) {
 	address = strings.TrimSpace(address)
 	host, portText, err := net.SplitHostPort(address)
 	if err != nil {
@@ -24,12 +24,15 @@ func ResolveUDPAddrContext(ctx context.Context, address string) (*net.UDPAddr, e
 		return nil, err
 	}
 
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 	if ip := net.ParseIP(host); ip != nil {
-		return &net.UDPAddr{IP: ip, Port: port}, nil
+		return []*net.UDPAddr{{IP: ip, Port: port}}, nil
 	}
 	if zoneIndex := strings.LastIndex(host, "%"); zoneIndex > 0 {
 		if ip := net.ParseIP(host[:zoneIndex]); ip != nil {
-			return &net.UDPAddr{IP: ip, Port: port, Zone: host[zoneIndex+1:]}, nil
+			return []*net.UDPAddr{{IP: ip, Port: port, Zone: host[zoneIndex+1:]}}, nil
 		}
 	}
 
@@ -37,12 +40,39 @@ func ResolveUDPAddrContext(ctx context.Context, address string) (*net.UDPAddr, e
 	if err != nil {
 		return nil, fmt.Errorf("resolve UDP host %q: %w", host, err)
 	}
-	for _, candidate := range resolved {
-		if candidate.IP != nil {
-			return &net.UDPAddr{IP: candidate.IP, Port: port, Zone: candidate.Zone}, nil
-		}
+	candidates := udpAddrCandidatesFromIPs(resolved, port)
+	if len(candidates) == 0 {
+		return nil, fmt.Errorf("UDP host %q resolved to no IP addresses", host)
 	}
-	return nil, fmt.Errorf("UDP host %q resolved to no IP addresses", host)
+	return candidates, nil
+}
+
+// ResolveUDPAddrContext preserves the original single-address API for callers
+// that do not need explicit fallback across DNS answers.
+func ResolveUDPAddrContext(ctx context.Context, address string) (*net.UDPAddr, error) {
+	candidates, err := ResolveUDPAddrCandidatesContext(ctx, address)
+	if err != nil {
+		return nil, err
+	}
+	return candidates[0], nil
+}
+
+func udpAddrCandidatesFromIPs(resolved []net.IPAddr, port int) []*net.UDPAddr {
+	candidates := make([]*net.UDPAddr, 0, len(resolved))
+	seen := make(map[string]struct{}, len(resolved))
+	for _, candidate := range resolved {
+		if candidate.IP == nil {
+			continue
+		}
+		addr := &net.UDPAddr{IP: candidate.IP, Port: port, Zone: candidate.Zone}
+		key := addr.String()
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		candidates = append(candidates, addr)
+	}
+	return candidates
 }
 
 // ResolveRemoteAddr parses either a local port ("443") or a host:port target.
