@@ -17,6 +17,11 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
+const (
+	maxDTLSPayloadSize   = 16 * 1024
+	maxUDPReadBufferSize = 65535
+)
+
 type UdpTransport struct {
 	config          *UdpConfig
 	parentctx       context.Context
@@ -397,14 +402,15 @@ func (c *UdpTransport) handleTunnelConn(tunConn net.Conn) {
 }
 
 func (c *UdpTransport) localDialer(remoteAddr string, port int, tunConn net.Conn) {
-	remoteResolvedAddr, err := net.ResolveUDPAddr("udp", remoteAddr)
-	if err != nil {
-		c.logger.Errorf("failed to resolve local UDP address: %v", err)
-		return
-	}
-	remoteConn, err := net.DialUDP("udp", nil, remoteResolvedAddr)
+	connected, err := (&net.Dialer{}).DialContext(c.ctx, "udp", remoteAddr)
 	if err != nil {
 		c.logger.Errorf("failed to dial local UDP address: %v", err)
+		return
+	}
+	remoteConn, ok := connected.(*net.UDPConn)
+	if !ok {
+		c.logger.Errorf("UDP dial to %q returned unexpected connection type %T", remoteAddr, connected)
+		_ = connected.Close()
 		return
 	}
 	defer remoteConn.Close()
@@ -424,7 +430,7 @@ func (c *UdpTransport) localDialer(remoteAddr string, port int, tunConn net.Conn
 }
 
 func (c *UdpTransport) udpCopy(srcConn, dstConn net.Conn, port int) {
-	buf := make([]byte, 16*1024)
+	buf := make([]byte, maxUDPReadBufferSize)
 	for {
 		if err := srcConn.SetReadDeadline(time.Now().Add(60 * time.Second)); err != nil {
 			c.logger.Debugf("failed to set UDP/DTLS read deadline: %v", err)
@@ -437,6 +443,10 @@ func (c *UdpTransport) udpCopy(srcConn, dstConn net.Conn, port int) {
 			}
 			c.logger.Debugf("UDP/DTLS read failed: %v", err)
 			return
+		}
+		if n > maxDTLSPayloadSize {
+			c.logger.Warnf("dropping oversized UDP/DTLS datagram (%d bytes, maximum %d)", n, maxDTLSPayloadSize)
+			continue
 		}
 		if n == 0 {
 			continue
