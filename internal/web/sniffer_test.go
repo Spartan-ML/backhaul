@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -171,5 +172,47 @@ func TestMonitorPersistsWithoutHTTPMonitoring(t *testing.T) {
 	}
 	if len(got) != 1 || got[0] != (PortUsage{Port: 80, Usage: 1234}) {
 		t.Fatalf("final usage = %#v, want port 80 usage 1234", got)
+	}
+}
+
+
+func TestUsagePersistenceContinuesWhenMonitoringPortIsUnavailable(t *testing.T) {
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer occupied.Close()
+
+	path := filepath.Join(t.TempDir(), "usage.json")
+	ctx, cancel := context.WithCancel(context.Background())
+	usage := NewDataStore(occupied.Addr().String(), ctx, path, true, "Connected", logrus.New())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		usage.Monitor()
+	}()
+
+	// Allow ListenAndServe to fail because the address is already occupied.
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-done:
+		t.Fatal("usage persistence stopped when the monitoring HTTP bind failed")
+	default:
+	}
+
+	usage.AddOrUpdatePort(443, 9876)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("usage persistence did not stop after owner context cancellation")
+	}
+
+	got, err := readUsageFile(path)
+	if err != nil {
+		t.Fatalf("read final usage file: %v", err)
+	}
+	if len(got) != 1 || got[0] != (PortUsage{Port: 443, Usage: 9876}) {
+		t.Fatalf("persisted usage = %#v, want port 443 usage 9876", got)
 	}
 }
