@@ -197,7 +197,7 @@ func (c *TcpMuxTransport) channelDialer() {
 				c.controlChannel = tunnelConn
 				// Keep the callback active after channelDialer returns so cancellation
 				// closes the connection and unblocks the control-channel reader.
-				context.AfterFunc(c.ctx, func() { _ = tunnelConn.Close() })
+				closeWhenContextDone(c.ctx, tunnelConn)
 				c.logger.Info("control channel established successfully")
 
 				c.config.TunnelStatus = "Connected (TCPMux)"
