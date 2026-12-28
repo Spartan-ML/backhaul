@@ -612,7 +612,13 @@ func (s *WsMuxTransport) handleLoop() {
 		case session := <-s.tunnelChannel:
 			// +1 for session counter
 			atomic.AddInt32(&s.sessionCounter, 1)
-
+			s.launch(func() {
+				select {
+				case <-s.ctx.Done():
+					_ = session.Close()
+				case <-session.CloseChan():
+				}
+			})
 			s.launch(func() { s.handleSession(session) })
 		}
 	}
@@ -659,11 +665,18 @@ func (s *WsMuxTransport) handleSession(session *smux.Session) {
 			// Send the target port over the tunnel connection
 			if err := utils.SendBinaryString(stream, incomingConn.remoteAddr); err != nil {
 				s.logger.Tracef("failed to send address over stream: %v", err)
-				// Return the local connection only while the transport is active.
+				_ = stream.Close()
+				// Release this session's reserved stream slot before requeueing.
+				<-counter
 				select {
 				case s.localChannel <- incomingConn:
 				case <-s.ctx.Done():
 					_ = incomingConn.conn.Close()
+					atomic.AddInt32(&s.streamCounter, -1)
+					return
+				case <-session.CloseChan():
+					_ = incomingConn.conn.Close()
+					atomic.AddInt32(&s.streamCounter, -1)
 					return
 				}
 				continue
@@ -689,6 +702,7 @@ func (s *WsMuxTransport) handleSessionError(incomingConn *LocalTCPConn, err erro
 	case s.localChannel <- *incomingConn:
 	case <-s.ctx.Done():
 		_ = incomingConn.conn.Close()
+		atomic.AddInt32(&s.streamCounter, -1)
 		return
 	}
 
