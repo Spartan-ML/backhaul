@@ -387,7 +387,7 @@ func (s *TcpMuxTransport) acceptTunnelConn(listener net.Listener) {
 			tcpConn := network.UnderlyingTCPConn(conn)
 			if tcpConn == nil {
 				s.logger.Warnf("discarding non-TCP tunnel connection from %s", conn.RemoteAddr())
-				conn.Close()
+				_ = conn.Close()
 				continue
 			}
 
@@ -421,6 +421,15 @@ func (s *TcpMuxTransport) acceptTunnelConn(listener net.Listener) {
 			if err := tcpConn.SetKeepAlivePeriod(s.config.KeepAlive); err != nil {
 				s.logger.Warnf("failed to set TCP keep-alive period for %s: %v", tcpConn.RemoteAddr().String(), err)
 			}
+
+			secureConn, handshakeErr := completeServerTLSHandshake(s.ctx, conn)
+			if handshakeErr != nil {
+				if s.ctx.Err() == nil {
+					s.logger.Debugf("rejecting TCPMUX connection from %s: %v", tcpConn.RemoteAddr(), handshakeErr)
+				}
+				continue
+			}
+			conn = secureConn
 
 			// try to establish a new channel
 			if controlChannel == nil {
