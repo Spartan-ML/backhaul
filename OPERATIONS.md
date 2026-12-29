@@ -68,3 +68,13 @@ go build ./...
 ```
 
 The CI workflow also cross-compiles Linux and macOS binaries for AMD64 and ARM64.
+
+## Performance measurements
+
+Run the pool and usage-merge benchmarks on the same host and Go toolchain when comparing changes:
+
+```bash
+go test ./internal/client/transport ./internal/web -run '^$' -bench . -benchmem -count=5
+```
+
+Record the Go version, operating system, architecture, CPU model, and benchmark output with each comparison. Compare repeated runs from the same machine; CI does not enforce absolute benchmark thresholds because shared runner performance is noisy.
