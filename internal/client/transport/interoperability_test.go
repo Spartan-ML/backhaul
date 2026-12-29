@@ -284,9 +284,10 @@ func runTCPServiceIntegration(t *testing.T, start integrationStarter) {
 		ServerName:   "localhost",
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	var logOutput bytes.Buffer
 	logger := logrus.New()
-	logger.SetOutput(io.Discard)
-	logger.SetLevel(logrus.ErrorLevel)
+	logger.SetOutput(&logOutput)
+	logger.SetLevel(logrus.DebugLevel)
 	serverDone, clientDone := start(ctx, controlAddr, publicPort, echoListener.Addr().String(), pki, serverTLS, clientTLS, logger)
 
 	var publicConn net.Conn
@@ -319,18 +320,18 @@ func runTCPServiceIntegration(t *testing.T, start integrationStarter) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	if err != nil {
-		t.Fatalf("public tunnel listener did not become available: %v", err)
+		t.Fatalf("public tunnel listener did not become available: %v\ntransport logs:\n%s", err, logOutput.String())
 	}
 	if err := publicConn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	payload := bytes.Repeat([]byte("backhaul-end-to-end-payload-"), 2048)
 	if _, err := publicConn.Write(payload); err != nil {
-		t.Fatalf("write tunnel payload: %v", err)
+		t.Fatalf("write tunnel payload: %v\ntransport logs:\n%s", err, logOutput.String())
 	}
 	response := make([]byte, len(payload))
 	if _, err := io.ReadFull(publicConn, response); err != nil {
-		t.Fatalf("read echoed tunnel payload: %v", err)
+		t.Fatalf("read echoed tunnel payload: %v\ntransport logs:\n%s", err, logOutput.String())
 	}
 	if !bytes.Equal(response, payload) {
 		t.Fatal("end-to-end tunnel payload did not match")
