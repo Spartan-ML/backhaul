@@ -295,7 +295,7 @@ func (s *TcpMuxTransport) channelHandshake() {
 }
 
 func (s *TcpMuxTransport) channelHandler() {
-	heartbeatInterval := s.config.Heartbeat
+	heartbeatInterval := effectiveHeartbeatInterval(s.config.Heartbeat)
 	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
 	var runtimeUpdates <-chan runtimecfg.Snapshot
