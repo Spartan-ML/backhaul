@@ -523,6 +523,14 @@ func (s *UdpTransport) handleTunnelConn(conn net.Conn) {
 }
 
 func (s *UdpTransport) readTunnelConn(conn *TunnelUDPConn) {
+	defer func() {
+		conn.Close()
+		s.activeMu.Lock()
+		if current, ok := s.activeConnections[conn.key]; ok && current == conn {
+			delete(s.activeConnections, conn.key)
+		}
+		s.activeMu.Unlock()
+	}()
 	buf := make([]byte, maxUDPReadBufferSize)
 	for {
 		n, err := conn.conn.Read(buf)
@@ -530,10 +538,6 @@ func (s *UdpTransport) readTunnelConn(conn *TunnelUDPConn) {
 			if s.ctx.Err() == nil {
 				s.logger.Debugf("DTLS association %s closed: %v", conn.key, err)
 			}
-			conn.Close()
-			s.activeMu.Lock()
-			delete(s.activeConnections, conn.key)
-			s.activeMu.Unlock()
 			return
 		}
 		if n > maxDTLSPayloadSize {
