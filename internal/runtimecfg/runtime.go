@@ -140,6 +140,13 @@ func (m *Manager) UpdatePolicy(policy Policy) (Snapshot, error) {
 // Subscribe returns a one-element, latest-value channel. Slow consumers skip
 // stale snapshots rather than blocking transport or controller goroutines.
 func (m *Manager) Subscribe(ctx context.Context) <-chan Snapshot {
+	if ctx == nil {
+		updates := make(chan Snapshot, 1)
+		updates <- m.Snapshot()
+		close(updates)
+		return updates
+	}
+
 	updates := make(chan Snapshot, 1)
 	m.mu.Lock()
 	m.nextID++
