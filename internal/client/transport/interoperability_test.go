@@ -406,7 +406,7 @@ func TestWebSocketTransportForwardsPayloadEndToEnd(t *testing.T) {
 				server := servertransport.NewWSServer(ctx, &servertransport.WsConfig{
 					BindAddr: controlAddr, TLSConfig: serverTLS, TLSCertFile: pki.certFile,
 					TLSKeyFile: pki.keyFile, Token: interoperabilityToken,
-					Ports: []string{fmt.Sprintf("%s=%s", publicPort, remoteAddr)},
+					Ports:       []string{fmt.Sprintf("%s=%s", publicPort, remoteAddr)},
 					ChannelSize: 8, KeepAlive: time.Second, Heartbeat: time.Second, Mode: mode,
 				}, logger)
 				client := NewWSClient(ctx, &WsConfig{
