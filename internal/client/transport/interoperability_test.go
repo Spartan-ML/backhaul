@@ -190,7 +190,16 @@ func TestServerControlPlaneInteroperabilityMatrix(t *testing.T) {
 			if tt.transport == config.TCPMUX {
 				// A peer with a valid certificate but an invalid application token
 				// must be rejected without poisoning the next control handshake.
-				rogue, dialErr := tls.Dial("tcp", address, clientTLS)
+				var rogue *tls.Conn
+				var dialErr error
+				deadline := time.Now().Add(5 * time.Second)
+				for time.Now().Before(deadline) {
+					rogue, dialErr = tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", address, clientTLS)
+					if dialErr == nil {
+						break
+					}
+					time.Sleep(25 * time.Millisecond)
+				}
 				if dialErr != nil {
 					cancel()
 					t.Fatalf("dial TCPMUX unauthenticated peer: %v", dialErr)
