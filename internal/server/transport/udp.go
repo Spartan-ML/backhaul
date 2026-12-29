@@ -795,11 +795,15 @@ func (s *UdpTransport) localListener(localAddr, remoteAddr string) {
 			select {
 			case udpChan <- &newUDPConn:
 				s.logger.Debugf("accepted UDP connection from %s", addr.String())
-				select {
-				case payloadChan <- append([]byte(nil), buf[:n]...):
-				default:
-					s.logger.Warnf("new UDP peer queue full for %s; dropping initial packet", addr)
+				mu.Lock()
+				if current, exists := activeConnections[key]; exists && current == &newUDPConn {
+					select {
+					case payloadChan <- append([]byte(nil), buf[:n]...):
+					default:
+						s.logger.Warnf("new UDP peer queue full for %s; dropping initial packet", addr)
+					}
 				}
+				mu.Unlock()
 
 				// Request a new TCP connection
 				select {
