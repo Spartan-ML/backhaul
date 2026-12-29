@@ -495,10 +495,15 @@ func (c *UdpTransport) localDialer(remoteAddr string, port int, tunConn net.Conn
 	})
 	defer stopClose()
 	done := make(chan struct{})
-	c.launch(func() {
+	if !c.launch(func() {
 		defer close(done)
 		c.udpCopy(remoteConn, tunConn, port)
-	})
+	}) {
+		close(done)
+		_ = remoteConn.Close()
+		_ = tunConn.Close()
+		return
+	}
 	c.udpCopy(tunConn, remoteConn, port)
 	_ = tunConn.Close()
 	<-done
