@@ -630,6 +630,7 @@ func (s *WsTransport) handleLoop() {
 
 				select {
 				case <-s.ctx.Done():
+					_ = localConn.conn.Close()
 					return
 				case tunnelConnection := <-s.tunnelChannel:
 					close(tunnelConnection.ping)
