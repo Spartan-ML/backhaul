@@ -1,9 +1,9 @@
 package transport
 
 import (
+	"runtime"
 	"sync"
 	"sync/atomic"
-	"runtime"
 	"testing"
 )
 
