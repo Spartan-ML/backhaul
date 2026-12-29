@@ -828,19 +828,24 @@ func TestUDPTransportForwardsDatagramsEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if err := conn.SetDeadline(time.Now().Add(12 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
 	payload := bytes.Repeat([]byte("backhaul-dtls-udp-payload-"), 128)
-	if _, err := conn.Write(payload); err != nil {
-		t.Fatalf("write UDP tunnel payload: %v", err)
-	}
 	response := make([]byte, len(payload)+1)
-	n, err := conn.Read(response)
-	if err != nil {
-		t.Fatalf("read echoed UDP tunnel payload: %v", err)
-	}
-	if !bytes.Equal(response[:n], payload) {
-		t.Fatal("end-to-end UDP tunnel payload did not match")
-	}
-}
+	deadline := time.Now().Add(12 * time.Second)
+	for {
+		if err := conn.SetDeadline(time.Now().Add(500 * time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		if _, writeErr := conn.Write(payload); writeErr == nil {
+			n, readErr := conn.Read(response)
+			if readErr == nil {
+				if !bytes.Equal(response[:n], payload) {
+					t.Fatal("end-to-end UDP tunnel payload did not match")
+				}
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("UDP tunnel did not become ready and echo a datagram before timeout")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}}
