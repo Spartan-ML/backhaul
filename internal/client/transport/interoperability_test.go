@@ -398,3 +398,55 @@ func TestTCPMuxTransportForwardsPayloadEndToEnd(t *testing.T) {
 		return serverDone, clientDone
 	})
 }
+
+func TestWebSocketTransportForwardsPayloadEndToEnd(t *testing.T) {
+	for _, mode := range []config.TransportType{config.WS, config.WSS} {
+		t.Run(string(mode), func(t *testing.T) {
+			runTCPServiceIntegration(t, func(ctx context.Context, controlAddr, publicPort, remoteAddr string, pki interoperabilityPKI, serverTLS, clientTLS *tls.Config, logger *logrus.Logger) (<-chan struct{}, <-chan struct{}) {
+				server := servertransport.NewWSServer(ctx, &servertransport.WsConfig{
+					BindAddr: controlAddr, TLSConfig: serverTLS, TLSCertFile: pki.certFile,
+					TLSKeyFile: pki.keyFile, Token: interoperabilityToken,
+					Ports: []string{fmt.Sprintf("%s=%s", publicPort, remoteAddr)},
+					ChannelSize: 8, KeepAlive: time.Second, Heartbeat: time.Second, Mode: mode,
+				}, logger)
+				client := NewWSClient(ctx, &WsConfig{
+					RemoteAddr: controlAddr, TLSConfig: clientTLS, Token: interoperabilityToken,
+					KeepAlive: time.Second, RetryInterval: 50 * time.Millisecond,
+					DialTimeOut: time.Second, ConnPoolSize: 2, Mode: mode,
+				}, logger)
+				serverDone, clientDone := make(chan struct{}), make(chan struct{})
+				go func() { defer close(serverDone); server.Start() }()
+				go func() { defer close(clientDone); client.Start() }()
+				return serverDone, clientDone
+			})
+		})
+	}
+}
+
+func TestWebSocketMuxTransportForwardsPayloadEndToEnd(t *testing.T) {
+	for _, mode := range []config.TransportType{config.WSMUX, config.WSSMUX} {
+		t.Run(string(mode), func(t *testing.T) {
+			runTCPServiceIntegration(t, func(ctx context.Context, controlAddr, publicPort, remoteAddr string, pki interoperabilityPKI, serverTLS, clientTLS *tls.Config, logger *logrus.Logger) (<-chan struct{}, <-chan struct{}) {
+				server := servertransport.NewWSMuxServer(ctx, &servertransport.WsMuxConfig{
+					BindAddr: controlAddr, TLSConfig: serverTLS, TLSCertFile: pki.certFile,
+					TLSKeyFile: pki.keyFile, Token: interoperabilityToken,
+					Ports: []string{fmt.Sprintf("%s=%s", publicPort, remoteAddr)},
+					ChannelSize: 8, KeepAlive: time.Second, Heartbeat: time.Second,
+					MuxCon: 1, MuxVersion: 1, MaxFrameSize: 32768,
+					MaxReceiveBuffer: 4 << 20, MaxStreamBuffer: 4 << 20, Mode: mode,
+				}, logger)
+				client := NewWSMuxClient(ctx, &WsMuxConfig{
+					RemoteAddr: controlAddr, TLSConfig: clientTLS, Token: interoperabilityToken,
+					KeepAlive: time.Second, RetryInterval: 50 * time.Millisecond,
+					DialTimeOut: time.Second, ConnPoolSize: 2,
+					MuxVersion: 1, MaxFrameSize: 32768,
+					MaxReceiveBuffer: 4 << 20, MaxStreamBuffer: 4 << 20, Mode: mode,
+				}, logger)
+				serverDone, clientDone := make(chan struct{}), make(chan struct{})
+				go func() { defer close(serverDone); server.Start() }()
+				go func() { defer close(clientDone); client.Start() }()
+				return serverDone, clientDone
+			})
+		})
+	}
+}
