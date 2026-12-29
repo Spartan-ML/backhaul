@@ -42,6 +42,8 @@ type UdpTransport struct {
 	controlMu         sync.RWMutex
 	controlChannel    net.Conn
 	restartMutex      sync.Mutex
+	launchMu          sync.Mutex
+	stopping          bool
 	wg                sync.WaitGroup
 	usageMonitor      *web.Usage
 	rtt               int64 // for Fun!
@@ -97,16 +99,26 @@ func (s *UdpTransport) getControlChannel() net.Conn {
 	return s.controlChannel
 }
 
-func (s *UdpTransport) launch(task func()) {
+func (s *UdpTransport) launch(task func()) bool {
+	s.launchMu.Lock()
+	if s.stopping {
+		s.launchMu.Unlock()
+		return false
+	}
 	s.wg.Add(1)
+	s.launchMu.Unlock()
 	go func() {
 		defer s.wg.Done()
 		task()
 	}()
+	return true
 }
 
 func (s *UdpTransport) Start() {
 	for {
+		s.launchMu.Lock()
+		s.stopping = false
+		s.launchMu.Unlock()
 		cycleCtx, cycleCancel := context.WithCancel(s.parentctx)
 		s.restartMutex.Lock()
 		s.ctx = cycleCtx
@@ -128,6 +140,9 @@ func (s *UdpTransport) Start() {
 		s.launch(s.channelHandshake)
 
 		<-cycleCtx.Done()
+		s.launchMu.Lock()
+		s.stopping = true
+		s.launchMu.Unlock()
 		if controlChannel := s.getControlChannel(); controlChannel != nil {
 			_ = controlChannel.Close()
 		}
@@ -187,10 +202,14 @@ func (s *UdpTransport) channelHandshake() {
 			_ = conn.Close()
 			continue
 		}
-		s.launch(func() {
+		if !s.launch(func() {
 			defer limiter.Release()
 			s.handleControlConnection(conn, listener)
-		})
+		}) {
+			limiter.Release()
+			_ = conn.Close()
+			return
+		}
 	}
 
 	if s.ctx.Err() != nil || s.getControlChannel() == nil {
@@ -403,10 +422,14 @@ func (s *UdpTransport) acceptTunnelConn(listener net.Listener) {
 			_ = conn.Close()
 			continue
 		}
-		s.launch(func() {
+		if !s.launch(func() {
 			defer limiter.Release()
 			s.handleTunnelConn(conn)
-		})
+		}) {
+			limiter.Release()
+			_ = conn.Close()
+			return
+		}
 	}
 }
 
