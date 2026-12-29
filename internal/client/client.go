@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/musix/backhaul/internal/security"
 	"github.com/musix/backhaul/internal/runtimecfg"
+	"github.com/musix/backhaul/internal/security"
 	"github.com/musix/backhaul/internal/utils"
 	"github.com/pion/dtls/v3"
 
