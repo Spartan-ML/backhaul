@@ -37,8 +37,6 @@ type WsTransport struct {
 	controlChannel *websocket.Conn
 	restartMutex   sync.Mutex
 	wg             sync.WaitGroup
-	launchMu       sync.Mutex
-	stopping       bool
 	usageMonitor   *web.Usage
 }
 
@@ -94,26 +92,16 @@ func (s *WsTransport) getControlChannel() *websocket.Conn {
 	return s.controlChannel
 }
 
-func (s *WsTransport) launch(task func()) bool {
-	s.launchMu.Lock()
-	if s.stopping {
-		s.launchMu.Unlock()
-		return false
-	}
+func (s *WsTransport) launch(task func()) {
 	s.wg.Add(1)
-	s.launchMu.Unlock()
 	go func() {
 		defer s.wg.Done()
 		task()
 	}()
-	return true
 }
 
 func (s *WsTransport) Start() {
 	for {
-		s.launchMu.Lock()
-		s.stopping = false
-		s.launchMu.Unlock()
 		cycleCtx, cycleCancel := context.WithCancel(s.parentctx)
 		s.restartMutex.Lock()
 		s.ctx = cycleCtx
@@ -133,9 +121,6 @@ func (s *WsTransport) Start() {
 		s.launch(s.tunnelListener)
 
 		<-cycleCtx.Done()
-		s.launchMu.Lock()
-		s.stopping = true
-		s.launchMu.Unlock()
 		if controlChannel := s.getControlChannel(); controlChannel != nil {
 			_ = controlChannel.Close()
 		}
@@ -349,9 +334,7 @@ func (s *WsTransport) tunnelListener() {
 				}
 				select {
 				case s.tunnelChannel <- wsConn:
-					if !s.launch(func() { s.keepAlive(&wsConn) }) {
-						_ = conn.Close()
-					}
+					s.launch(func() { s.keepAlive(&wsConn) })
 					s.logger.Debugf("websocket connection accepted from %s", conn.RemoteAddr().String())
 				default:
 					s.logger.Warnf("websocket tunnel channel is full, closing connection from %s", conn.RemoteAddr().String())
