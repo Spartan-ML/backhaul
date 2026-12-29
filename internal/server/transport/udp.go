@@ -963,7 +963,10 @@ func (s *UdpTransport) udpTunnelCopy(from *TunnelUDPConn, to *LocalUDPConn) {
 			return
 		case <-from.done:
 			return
-		case data := <-from.payload:
+		case data, ok := <-from.payload:
+			if !ok {
+				return
+			}
 			if len(data) == 0 {
 				continue
 			}
