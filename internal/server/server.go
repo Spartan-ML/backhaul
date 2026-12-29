@@ -18,14 +18,14 @@ import (
 )
 
 type Server struct {
-	config      *config.ServerConfig
-	ctx         context.Context
-	cancel      context.CancelFunc
-	logger      *logrus.Logger
-	tlsConfig   *tls.Config
-	dtlsOptions    []dtls.ServerOption
+	config          *config.ServerConfig
+	ctx             context.Context
+	cancel          context.CancelFunc
+	logger          *logrus.Logger
+	tlsConfig       *tls.Config
+	dtlsOptions     []dtls.ServerOption
 	runtimeSettings *runtimecfg.Manager
-	wg             sync.WaitGroup
+	wg              sync.WaitGroup
 }
 
 func NewServer(cfg *config.ServerConfig, parentCtx context.Context) (*Server, error) {
