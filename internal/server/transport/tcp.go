@@ -35,6 +35,8 @@ type TcpTransport struct {
 	controlMu      sync.RWMutex
 	controlChannel net.Conn
 	restartMutex   sync.Mutex
+	launchMu       sync.Mutex
+	stopping       bool
 	wg             sync.WaitGroup
 	usageMonitor   *web.Usage
 	activeUDPFlows atomic.Int32
@@ -95,16 +97,26 @@ func (s *TcpTransport) getControlChannel() net.Conn {
 	return s.controlChannel
 }
 
-func (s *TcpTransport) launch(task func()) {
+func (s *TcpTransport) launch(task func()) bool {
+	s.launchMu.Lock()
+	if s.stopping {
+		s.launchMu.Unlock()
+		return false
+	}
 	s.wg.Add(1)
+	s.launchMu.Unlock()
 	go func() {
 		defer s.wg.Done()
 		task()
 	}()
+	return true
 }
 
 func (s *TcpTransport) Start() {
 	for {
+		s.launchMu.Lock()
+		s.stopping = false
+		s.launchMu.Unlock()
 		cycleCtx, cycleCancel := context.WithCancel(s.parentctx)
 		s.restartMutex.Lock()
 		s.ctx = cycleCtx
@@ -139,6 +151,9 @@ func (s *TcpTransport) Start() {
 		}
 
 		<-cycleCtx.Done()
+		s.launchMu.Lock()
+		s.stopping = true
+		s.launchMu.Unlock()
 		if controlChannel := s.getControlChannel(); controlChannel != nil {
 			_ = controlChannel.Close()
 		}
@@ -382,10 +397,14 @@ func (s *TcpTransport) acceptTunnelConn(listener net.Listener) {
 			_ = conn.Close()
 			continue
 		}
-		s.launch(func() {
+		if !s.launch(func() {
 			defer limiter.Release()
 			s.handleTunnelConn(conn)
-		})
+		}) {
+			limiter.Release()
+			_ = conn.Close()
+			return
+		}
 	}
 }
 
