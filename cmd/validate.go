@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/musix/backhaul/config"
 	"github.com/musix/backhaul/internal/security"
@@ -195,8 +196,8 @@ func validateListenAddress(address string) error {
 	if err != nil {
 		return fmt.Errorf("must be host:port (including brackets around IPv6 literals): %w", err)
 	}
-	if host == "*" || strings.TrimSpace(host) != host {
-		return fmt.Errorf("host must be empty for a wildcard listener or a valid address without surrounding whitespace")
+	if host == "*" || strings.TrimSpace(host) != host || strings.IndexFunc(host, unicode.IsSpace) >= 0 {
+		return fmt.Errorf("host must be empty for a wildcard listener or a valid address without whitespace")
 	}
 	port, err := strconv.Atoi(portText)
 	if err != nil || port < 1 || port > 65535 {
