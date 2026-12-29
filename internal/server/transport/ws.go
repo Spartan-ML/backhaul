@@ -662,13 +662,16 @@ func (s *WsTransport) handleLoop() {
 }
 
 func (s *WsTransport) keepAlive(conn *TunnelChannel) {
+	keepAliveCtx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+
 	heartbeatInterval := effectiveHeartbeatInterval(s.config.Heartbeat)
 	ticker := time.NewTicker(heartbeatInterval) // Send periodic pings to the client.
 	defer ticker.Stop()
 
 	var runtimeUpdates <-chan runtimecfg.Snapshot
 	if s.config.RuntimeSettings != nil {
-		runtimeUpdates = s.config.RuntimeSettings.Subscribe(s.ctx)
+		runtimeUpdates = s.config.RuntimeSettings.Subscribe(keepAliveCtx)
 	}
 
 	for {
@@ -682,7 +685,7 @@ func (s *WsTransport) keepAlive(conn *TunnelChannel) {
 				ticker.Reset(heartbeatInterval)
 				s.logger.Infof("runtime WebSocket ping interval applied: %s", heartbeatInterval)
 			}
-		case <-s.ctx.Done():
+		case <-keepAliveCtx.Done():
 			conn.conn.Close()
 			return
 		case <-conn.ping:
