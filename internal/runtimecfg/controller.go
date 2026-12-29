@@ -1,6 +1,7 @@
 package runtimecfg
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -125,7 +126,10 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 	if !changed {
 		return current, false, nil
 	}
-	updated, err := c.manager.UpdateValues(next)
+	updated, err := c.manager.UpdateValuesAtRevision(current.Revision, next)
+	if errors.Is(err, ErrRevisionConflict) {
+		return c.manager.Snapshot(), false, nil
+	}
 	if err != nil {
 		return current, false, err
 	}
