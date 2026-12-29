@@ -2,6 +2,7 @@ package runtimecfg
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -135,5 +136,27 @@ func TestManagerRejectsInvalidPolicy(t *testing.T) {
 	policy.Profile = "unbounded"
 	if _, err := NewManager(policy, testValues()); err == nil {
 		t.Fatal("unsupported adaptive profile was accepted")
+	}
+}
+
+func TestManagerRejectsStaleRevisionUpdates(t *testing.T) {
+	manager, err := NewManager(testPolicy(), testValues())
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := manager.Snapshot()
+	first := testValues()
+	first.PoolTarget = 6
+	if _, err := manager.UpdateValuesAtRevision(initial.Revision, first); err != nil {
+		t.Fatal(err)
+	}
+
+	stale := testValues()
+	stale.KeepAlive = 60 * time.Second
+	if _, err := manager.UpdateValuesAtRevision(initial.Revision, stale); !errors.Is(err, ErrRevisionConflict) {
+		t.Fatalf("stale update error = %v, want ErrRevisionConflict", err)
+	}
+	if got := manager.Snapshot().Values; got != first {
+		t.Fatalf("stale update overwrote current values: %#v", got)
 	}
 }
