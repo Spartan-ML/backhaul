@@ -1,0 +1,133 @@
+package runtimecfg
+
+import (
+	"context"
+	"testing"
+	"time"
+)
+
+func testPolicy() Policy {
+	return Policy{
+		Enabled: true, Profile: ProfileBalanced,
+		MinPoolTarget: 1, MaxPoolTarget: 16,
+		MinRetryInterval: 100 * time.Millisecond, MaxRetryInterval: 30 * time.Second,
+		MinKeepAlive: time.Second, MaxKeepAlive: 10 * time.Minute,
+		MinHeartbeat: time.Second, MaxHeartbeat: 2 * time.Minute,
+		Cooldown: 15 * time.Second,
+	}
+}
+
+func testValues() Values {
+	return Values{
+		PoolTarget: 4, RetryInterval: time.Second,
+		KeepAlive: 30 * time.Second, Heartbeat: 20 * time.Second,
+		SocketReceiveBuffer: 1 << 20, SocketSendBuffer: 1 << 20, MSS: 1400,
+	}
+}
+
+func TestManagerValidatesAndVersionsUpdates(t *testing.T) {
+	manager, err := NewManager(testPolicy(), testValues())
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := manager.Snapshot()
+	if initial.Revision != 1 {
+		t.Fatalf("initial revision = %d, want 1", initial.Revision)
+	}
+
+	next := testValues()
+	next.PoolTarget = 8
+	next.RetryInterval = 2 * time.Second
+	updated, err := manager.UpdateValues(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Revision != 2 || updated.Values != next {
+		t.Fatalf("updated snapshot = %#v", updated)
+	}
+
+	unchanged, err := manager.UpdateValues(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unchanged.Revision != updated.Revision {
+		t.Fatalf("identical update advanced revision: %d -> %d", updated.Revision, unchanged.Revision)
+	}
+}
+
+func TestManagerRejectsValuesOutsidePolicy(t *testing.T) {
+	manager, err := NewManager(testPolicy(), testValues())
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := testValues()
+	next.PoolTarget = 17
+	if _, err := manager.UpdateValues(next); err == nil {
+		t.Fatal("pool target outside policy bounds was accepted")
+	}
+
+	next = testValues()
+	next.Heartbeat = 3 * time.Minute
+	if _, err := manager.UpdateValues(next); err == nil {
+		t.Fatal("heartbeat outside policy bounds was accepted")
+	}
+	if got := manager.Snapshot().Values; got != testValues() {
+		t.Fatalf("rejected update changed active values: %#v", got)
+	}
+}
+
+func TestManagerRejectsPolicyThatExcludesCurrentValues(t *testing.T) {
+	manager, err := NewManager(testPolicy(), testValues())
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := testPolicy()
+	policy.MaxPoolTarget = 2
+	if _, err := manager.UpdatePolicy(policy); err == nil {
+		t.Fatal("policy excluding current pool target was accepted")
+	}
+	if got := manager.Snapshot().Policy; got != testPolicy() {
+		t.Fatalf("rejected policy changed active policy: %#v", got)
+	}
+}
+
+func TestManagerSubscribersReceiveLatestSnapshot(t *testing.T) {
+	manager, err := NewManager(testPolicy(), testValues())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	updates := manager.Subscribe(ctx)
+
+	next := testValues()
+	next.PoolTarget = 6
+	if _, err := manager.UpdateValues(next); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-updates:
+		if got.Revision != 2 || got.Values.PoolTarget != 6 {
+			t.Fatalf("subscriber received stale snapshot: %#v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("subscriber did not receive update")
+	}
+
+	cancel()
+	time.Sleep(10 * time.Millisecond)
+	manager.mu.RLock()
+	subscriberCount := len(manager.subscribers)
+	manager.mu.RUnlock()
+	if subscriberCount != 0 {
+		t.Fatalf("subscriber remained registered after cancellation: %d", subscriberCount)
+	}
+}
+
+func TestManagerRejectsInvalidPolicy(t *testing.T) {
+	policy := testPolicy()
+	policy.Profile = "unbounded"
+	if _, err := NewManager(policy, testValues()); err == nil {
+		t.Fatal("unsupported adaptive profile was accepted")
+	}
+}
