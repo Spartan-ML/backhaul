@@ -866,7 +866,12 @@ func (s *UdpTransport) handleLoop(udpChan chan *LocalUDPConn, activeConnections 
 						default:
 						}
 					}
-					s.launch(func() { s.udpCopy(localConn, tunnelConn, activeConnections, mu) })
+					if !s.launch(func() { s.udpCopy(localConn, tunnelConn, activeConnections, mu) }) {
+						tunnelConn.Close()
+						s.expireLocalUDPFlow(localConn, activeConnections, mu)
+						assigned = true
+						continue
+					}
 					s.logger.Debugf("assigned DTLS association %s to local UDP peer %s", tunnelConn.key, localConn.addr)
 					assigned = true
 				}
