@@ -25,8 +25,10 @@ type Controller struct {
 	lowLoadSamples   int
 	unstableSamples  int
 	stableSamples    int
-	previousAttempts uint64
-	previousFailures uint64
+	previousAttempts  uint64
+	previousFailures  uint64
+	lastPolicy        Policy
+	policyInitialized bool
 }
 
 func NewController(manager *Manager) *Controller {
@@ -49,7 +51,19 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 	defer c.mu.Unlock()
 
 	current := c.manager.Snapshot()
+	if !c.policyInitialized || c.lastPolicy != current.Policy {
+		if c.policyInitialized {
+			c.resetSamples()
+			c.previousAttempts = sample.DialAttempts
+			c.previousFailures = sample.DialFailures
+		}
+		c.lastPolicy = current.Policy
+		c.policyInitialized = true
+	}
 	if !current.Policy.Enabled {
+		c.resetSamples()
+		c.previousAttempts = sample.DialAttempts
+		c.previousFailures = sample.DialFailures
 		return current, false, nil
 	}
 
@@ -139,6 +153,13 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 	c.unstableSamples = 0
 	c.stableSamples = 0
 	return updated, true, nil
+}
+
+func (c *Controller) resetSamples() {
+	c.highLoadSamples = 0
+	c.lowLoadSamples = 0
+	c.unstableSamples = 0
+	c.stableSamples = 0
 }
 
 func (c *Controller) failureRate(sample Telemetry) float64 {
