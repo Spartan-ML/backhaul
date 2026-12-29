@@ -328,8 +328,10 @@ func (c *WsTransport) tunnelDialer() {
 	stopClose := context.AfterFunc(c.ctx, func() { _ = tunnelConn.Close() })
 	defer stopClose()
 
-	// Increment active connections counter
+	// Track the established tunnel for its entire lifetime, including
+	// cancellation and every early-return path.
 	atomic.AddInt32(&c.poolConnections, 1)
+	defer atomic.AddInt32(&c.poolConnections, -1)
 
 	for {
 		select {
@@ -341,9 +343,6 @@ func (c *WsTransport) tunnelDialer() {
 				c.logger.Debugf("unable to get port from websocket connection %s: %v", tunnelConn.RemoteAddr().String(), err)
 				tunnelConn.Close()
 
-				// Decrement active connections on failure
-				atomic.AddInt32(&c.poolConnections, -1)
-
 				return
 			}
 
@@ -351,9 +350,6 @@ func (c *WsTransport) tunnelDialer() {
 				c.logger.Trace("ping received from the server")
 				continue
 			}
-
-			// Decrement active connections
-			atomic.AddInt32(&c.poolConnections, -1)
 
 			remoteAddr := string(remoteAddrBytes)
 
