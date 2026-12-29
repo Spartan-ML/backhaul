@@ -682,9 +682,12 @@ func (s *TcpTransport) handleLoop() {
 					}
 
 					// Handle data exchange between connections
-					s.launch(func() {
+					if !s.launch(func() {
 						handlers.TCPConnectionHandler(s.ctx, s.config.ProxyProtocol, localConn.conn, tunnelConn, s.logger, s.usageMonitor, localConn.conn.LocalAddr().(*net.TCPAddr).Port, s.config.Sniffer)
-					})
+					}) {
+						_ = localConn.conn.Close()
+						_ = tunnelConn.Close()
+					}
 					break loop
 
 				}
