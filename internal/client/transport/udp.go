@@ -32,6 +32,8 @@ type UdpTransport struct {
 	controlChannel  net.Conn
 	usageMonitor    *web.Usage
 	restartMutex    sync.Mutex
+	launchMu        sync.Mutex
+	stopping        bool
 	wg              sync.WaitGroup
 	poolConnections int32
 	poolSlotsInUse  int32
@@ -77,16 +79,26 @@ func NewUDPClient(parentCtx context.Context, config *UdpConfig, logger *logrus.L
 	return client
 }
 
-func (c *UdpTransport) launch(task func()) {
+func (c *UdpTransport) launch(task func()) bool {
+	c.launchMu.Lock()
+	if c.stopping {
+		c.launchMu.Unlock()
+		return false
+	}
 	c.wg.Add(1)
+	c.launchMu.Unlock()
 	go func() {
 		defer c.wg.Done()
 		task()
 	}()
+	return true
 }
 
 func (c *UdpTransport) Start() {
 	for {
+		c.launchMu.Lock()
+		c.stopping = false
+		c.launchMu.Unlock()
 		cycleCtx, cycleCancel := context.WithCancel(c.parentctx)
 		c.restartMutex.Lock()
 		c.ctx = cycleCtx
@@ -108,6 +120,9 @@ func (c *UdpTransport) Start() {
 		c.launch(c.channelDialer)
 
 		<-cycleCtx.Done()
+		c.launchMu.Lock()
+		c.stopping = true
+		c.launchMu.Unlock()
 		c.wg.Wait()
 		if c.parentctx.Err() != nil {
 			return
