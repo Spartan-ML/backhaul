@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/musix/backhaul/internal/security"
+	"github.com/musix/backhaul/internal/runtimecfg"
 	"github.com/musix/backhaul/internal/utils"
 	"github.com/musix/backhaul/internal/utils/network"
 	"github.com/musix/backhaul/internal/web"
@@ -50,6 +51,7 @@ type UdpConfig struct {
 	WebPort        int
 	Sniffer        bool
 	AggressivePool bool
+	RuntimeSettings *runtimecfg.Manager
 }
 
 func NewUDPClient(parentCtx context.Context, config *UdpConfig, logger *logrus.Logger) *UdpTransport {
