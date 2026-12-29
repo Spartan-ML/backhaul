@@ -263,6 +263,13 @@ func (c *TcpTransport) poolMaintainer() {
 				c.logger.Infof("runtime pool target applied: %d -> %d", previous, newPoolSize)
 			}
 		case <-tickerPool.C:
+			if newPoolSize != basePoolSize {
+				previous := newPoolSize
+				newPoolSize = resizePool(c.ctx, newPoolSize, basePoolSize, c.controlFlow, c.launchTunnelDialer)
+				if previous != newPoolSize {
+					c.logger.Infof("runtime pool target retry applied: %d -> %d", previous, newPoolSize)
+				}
+			}
 			atomic.AddInt32(&poolConnectionsSum, atomic.LoadInt32(&c.poolConnections))
 		case <-tickerLoad.C:
 			loadConnections := (int(atomic.LoadInt32(&c.loadConnections)) + 9) / 10
