@@ -31,7 +31,7 @@ const ( // Default values
 	defaultRuntimeMaxKeep   = 86400
 	defaultRuntimeMinHeart  = 1
 	defaultRuntimeMaxHeart  = 3600
-	defaultRuntimeCooldown = 15
+	defaultRuntimeCooldown  = 15
 )
 
 func applyDefaults(cfg *config.Config) {
