@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/musix/backhaul/config"
-	"github.com/musix/backhaul/internal/security"
 	"github.com/musix/backhaul/internal/runtimecfg"
+	"github.com/musix/backhaul/internal/security"
 	"github.com/musix/backhaul/internal/server/transport"
 	"github.com/musix/backhaul/internal/utils"
 	"github.com/pion/dtls/v3"
