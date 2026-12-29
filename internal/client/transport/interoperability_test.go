@@ -232,7 +232,19 @@ func reserveTCPAddress(t *testing.T) string {
 	return address
 }
 
-func TestTCPTransportForwardsPayloadEndToEnd(t *testing.T) {
+type integrationStarter func(
+	context.Context,
+	string,
+	string,
+	string,
+	interoperabilityPKI,
+	*tls.Config,
+	*tls.Config,
+	*logrus.Logger,
+) (<-chan struct{}, <-chan struct{})
+
+func runTCPServiceIntegration(t *testing.T, start integrationStarter) {
+	t.Helper()
 	pki := newInteroperabilityPKI(t)
 	echoListener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -252,7 +264,6 @@ func TestTCPTransportForwardsPayloadEndToEnd(t *testing.T) {
 			}()
 		}
 	}()
-	defer echoListener.Close()
 
 	controlAddr := reserveTCPAddress(t)
 	publicAddr := reserveTCPAddress(t)
@@ -260,7 +271,6 @@ func TestTCPTransportForwardsPayloadEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-
 	serverTLS := &tls.Config{
 		MinVersion:   tls.VersionTLS13,
 		Certificates: []tls.Certificate{pki.pair},
@@ -273,36 +283,33 @@ func TestTCPTransportForwardsPayloadEndToEnd(t *testing.T) {
 		RootCAs:      pki.roots,
 		ServerName:   "localhost",
 	}
-
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	logger := logrus.New()
 	logger.SetOutput(io.Discard)
 	logger.SetLevel(logrus.ErrorLevel)
-
-	server := servertransport.NewTCPServer(ctx, &servertransport.TcpConfig{
-		BindAddr: controlAddr, TLSConfig: serverTLS, Token: interoperabilityToken,
-		Ports:       []string{fmt.Sprintf("%s=%s", publicPort, echoListener.Addr().String())},
-		ChannelSize: 8, KeepAlive: time.Second, Heartbeat: time.Second, Nodelay: true,
-	}, logger)
-	client := NewTCPClient(ctx, &TcpConfig{
-		RemoteAddr: controlAddr, TLSConfig: clientTLS, Token: interoperabilityToken,
-		KeepAlive: time.Second, RetryInterval: 50 * time.Millisecond,
-		DialTimeOut: time.Second, ConnPoolSize: 2, Nodelay: true,
-	}, logger)
-
-	serverDone := make(chan struct{})
-	clientDone := make(chan struct{})
-	go func() {
-		defer close(serverDone)
-		server.Start()
-	}()
-	go func() {
-		defer close(clientDone)
-		client.Start()
-	}()
+	serverDone, clientDone := start(ctx, controlAddr, publicPort, echoListener.Addr().String(), pki, serverTLS, clientTLS, logger)
 
 	var publicConn net.Conn
+	defer func() {
+		if publicConn != nil {
+			_ = publicConn.Close()
+		}
+		cancel()
+		for name, done := range map[string]<-chan struct{}{"client": clientDone, "server": serverDone} {
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Errorf("%s transport did not stop after cancellation", name)
+			}
+		}
+		_ = echoListener.Close()
+		select {
+		case <-echoDone:
+		case <-time.After(time.Second):
+			t.Error("echo listener did not stop")
+		}
+	}()
+
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		publicConn, err = net.DialTimeout("tcp", publicAddr, 200*time.Millisecond)
@@ -312,15 +319,12 @@ func TestTCPTransportForwardsPayloadEndToEnd(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	if err != nil {
-		cancel()
 		t.Fatalf("public tunnel listener did not become available: %v", err)
 	}
-	defer publicConn.Close()
-
-	payload := bytes.Repeat([]byte("backhaul-end-to-end-payload-"), 2048)
 	if err := publicConn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
+	payload := bytes.Repeat([]byte("backhaul-end-to-end-payload-"), 2048)
 	if _, err := publicConn.Write(payload); err != nil {
 		t.Fatalf("write tunnel payload: %v", err)
 	}
@@ -331,20 +335,46 @@ func TestTCPTransportForwardsPayloadEndToEnd(t *testing.T) {
 	if !bytes.Equal(response, payload) {
 		t.Fatal("end-to-end tunnel payload did not match")
 	}
+}
 
-	_ = publicConn.Close()
-	cancel()
-	for name, done := range map[string]<-chan struct{}{"client": clientDone, "server": serverDone} {
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("%s transport did not stop after cancellation", name)
-		}
-	}
-	_ = echoListener.Close()
-	select {
-	case <-echoDone:
-	case <-time.After(time.Second):
-		t.Fatal("echo listener did not stop")
-	}
+func TestTCPTransportForwardsPayloadEndToEnd(t *testing.T) {
+	runTCPServiceIntegration(t, func(ctx context.Context, controlAddr, publicPort, remoteAddr string, _ interoperabilityPKI, serverTLS, clientTLS *tls.Config, logger *logrus.Logger) (<-chan struct{}, <-chan struct{}) {
+		server := servertransport.NewTCPServer(ctx, &servertransport.TcpConfig{
+			BindAddr: controlAddr, TLSConfig: serverTLS, Token: interoperabilityToken,
+			Ports:       []string{fmt.Sprintf("%s=%s", publicPort, remoteAddr)},
+			ChannelSize: 8, KeepAlive: time.Second, Heartbeat: time.Second, Nodelay: true,
+		}, logger)
+		client := NewTCPClient(ctx, &TcpConfig{
+			RemoteAddr: controlAddr, TLSConfig: clientTLS, Token: interoperabilityToken,
+			KeepAlive: time.Second, RetryInterval: 50 * time.Millisecond,
+			DialTimeOut: time.Second, ConnPoolSize: 2, Nodelay: true,
+		}, logger)
+		serverDone, clientDone := make(chan struct{}), make(chan struct{})
+		go func() { defer close(serverDone); server.Start() }()
+		go func() { defer close(clientDone); client.Start() }()
+		return serverDone, clientDone
+	})
+}
+
+func TestTCPMuxTransportForwardsPayloadEndToEnd(t *testing.T) {
+	runTCPServiceIntegration(t, func(ctx context.Context, controlAddr, publicPort, remoteAddr string, _ interoperabilityPKI, serverTLS, clientTLS *tls.Config, logger *logrus.Logger) (<-chan struct{}, <-chan struct{}) {
+		server := servertransport.NewTcpMuxServer(ctx, &servertransport.TcpMuxConfig{
+			BindAddr: controlAddr, TLSConfig: serverTLS, Token: interoperabilityToken,
+			Ports: []string{fmt.Sprintf("%s=%s", publicPort, remoteAddr)},
+			ChannelSize: 8, KeepAlive: time.Second, Heartbeat: time.Second,
+			MuxCon: 1, MuxVersion: 1, MaxFrameSize: 32768,
+			MaxReceiveBuffer: 4 << 20, MaxStreamBuffer: 4 << 20,
+		}, logger)
+		client := NewMuxClient(ctx, &TcpMuxConfig{
+			RemoteAddr: controlAddr, TLSConfig: clientTLS, Token: interoperabilityToken,
+			KeepAlive: time.Second, RetryInterval: 50 * time.Millisecond,
+			DialTimeOut: time.Second, ConnPoolSize: 2, Nodelay: true,
+			MuxVersion: 1, MaxFrameSize: 32768,
+			MaxReceiveBuffer: 4 << 20, MaxStreamBuffer: 4 << 20,
+		}, logger)
+		serverDone, clientDone := make(chan struct{}), make(chan struct{})
+		go func() { defer close(serverDone); server.Start() }()
+		go func() { defer close(clientDone); client.Start() }()
+		return serverDone, clientDone
+	})
 }
