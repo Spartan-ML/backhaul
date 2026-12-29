@@ -212,10 +212,8 @@ func (s *WsTransport) channelHandler() {
 				_, msg, err := controlChannel.ReadMessage()
 				// Exit if there's an error
 				if err != nil {
-					if s.cancel != nil {
-						s.logger.Error("failed to read from channel connection. ", err)
+							s.logger.Error("failed to read from channel connection. ", err)
 						s.Restart()
-					}
 					return
 				}
 				if len(msg) == 0 {
