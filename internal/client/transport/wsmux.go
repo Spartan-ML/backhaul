@@ -375,8 +375,10 @@ func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn) {
 	session, err := smux.Server(tunnelConn.NetConn(), c.smuxConfig)
 	if err != nil {
 		c.logger.Errorf("failed to create mux session: %v", err)
+		_ = tunnelConn.Close()
 		return
 	}
+	defer session.Close()
 
 	for {
 		select {
