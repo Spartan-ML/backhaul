@@ -316,10 +316,8 @@ func (c *TcpTransport) channelHandler() {
 			default:
 				msg, err := utils.ReceiveBinaryByte(c.controlChannel)
 				if err != nil {
-					if c.cancel != nil {
 						c.logger.Error("failed to read from control channel. ", err)
 						c.Restart()
-					}
 					return
 				}
 				select {
