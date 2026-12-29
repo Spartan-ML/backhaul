@@ -38,38 +38,38 @@ func applyDefaults(cfg *config.Config) {
 	if cfg.Runtime.Profile == "" {
 		cfg.Runtime.Profile = defaultRuntimeProfile
 	}
-	if cfg.Runtime.MinPoolTarget <= 0 {
+	if cfg.Runtime.MinPoolTarget == 0 {
 		cfg.Runtime.MinPoolTarget = defaultRuntimeMinPool
 	}
-	if cfg.Runtime.MaxPoolTarget <= 0 {
+	if cfg.Runtime.MaxPoolTarget == 0 {
 		cfg.Runtime.MaxPoolTarget = defaultRuntimeMaxPool
 	}
-	if cfg.Runtime.MinRetryInterval <= 0 {
+	if cfg.Runtime.MinRetryInterval == 0 {
 		cfg.Runtime.MinRetryInterval = defaultRuntimeMinRetry
 	}
-	if cfg.Runtime.MaxRetryInterval <= 0 {
+	if cfg.Runtime.MaxRetryInterval == 0 {
 		cfg.Runtime.MaxRetryInterval = defaultRuntimeMaxRetry
 	}
-	if cfg.Runtime.MinKeepAlive <= 0 {
+	if cfg.Runtime.MinKeepAlive == 0 {
 		cfg.Runtime.MinKeepAlive = defaultRuntimeMinKeep
 	}
-	if cfg.Runtime.MaxKeepAlive <= 0 {
+	if cfg.Runtime.MaxKeepAlive == 0 {
 		cfg.Runtime.MaxKeepAlive = defaultRuntimeMaxKeep
 	}
-	if cfg.Runtime.MinHeartbeat <= 0 {
+	if cfg.Runtime.MinHeartbeat == 0 {
 		cfg.Runtime.MinHeartbeat = defaultRuntimeMinHeart
 	}
-	if cfg.Runtime.MaxHeartbeat <= 0 {
+	if cfg.Runtime.MaxHeartbeat == 0 {
 		cfg.Runtime.MaxHeartbeat = defaultRuntimeMaxHeart
 	}
-	if cfg.Runtime.Cooldown <= 0 {
+	if cfg.Runtime.Cooldown == 0 {
 		cfg.Runtime.Cooldown = defaultRuntimeCooldown
 	}
 
 	// Nodelay default is false if not valid value found
 
 	// Channel size
-	if cfg.Server.ChannelSize <= 0 {
+	if cfg.Server.ChannelSize == 0 {
 		cfg.Server.ChannelSize = defaultChannelSize
 	}
 
@@ -83,59 +83,59 @@ func applyDefaults(cfg *config.Config) {
 	}
 
 	// Retry interval
-	if cfg.Client.RetryInterval <= 0 {
+	if cfg.Client.RetryInterval == 0 {
 		cfg.Client.RetryInterval = defaultRetryInterval
 	}
 
 	// Connection pool
-	if cfg.Client.ConnectionPool <= 0 {
+	if cfg.Client.ConnectionPool == 0 {
 		cfg.Client.ConnectionPool = defaultConnectionPool
 	}
 
 	// Mux Session
-	if cfg.Server.MuxSession <= 0 {
+	if cfg.Server.MuxSession == 0 {
 		cfg.Server.MuxSession = defaultMuxSession
 	}
-	if cfg.Client.MuxSession <= 0 {
+	if cfg.Client.MuxSession == 0 {
 		cfg.Client.MuxSession = defaultMuxSession
 	}
 
 	// PPROF default is false if not valid value found
 
 	// keep alive
-	if cfg.Server.Keepalive <= 0 {
+	if cfg.Server.Keepalive == 0 {
 		cfg.Server.Keepalive = defaultKeepAlive
 	}
-	if cfg.Client.Keepalive <= 0 {
+	if cfg.Client.Keepalive == 0 {
 		cfg.Client.Keepalive = defaultKeepAlive
 	}
 
 	// Mux version
-	if cfg.Server.MuxVersion <= 0 {
+	if cfg.Server.MuxVersion == 0 {
 		cfg.Server.MuxVersion = defaultMuxVersion
 	}
-	if cfg.Client.MuxVersion <= 0 {
+	if cfg.Client.MuxVersion == 0 {
 		cfg.Client.MuxVersion = defaultMuxVersion
 	}
 	// MaxFrameSize
-	if cfg.Server.MaxFrameSize <= 0 {
+	if cfg.Server.MaxFrameSize == 0 {
 		cfg.Server.MaxFrameSize = defaultMaxFrameSize
 	}
-	if cfg.Client.MaxFrameSize <= 0 {
+	if cfg.Client.MaxFrameSize == 0 {
 		cfg.Client.MaxFrameSize = defaultMaxFrameSize
 	}
 	// MaxReceiveBuffer
-	if cfg.Server.MaxReceiveBuffer <= 0 {
+	if cfg.Server.MaxReceiveBuffer == 0 {
 		cfg.Server.MaxReceiveBuffer = defaultMaxReceiveBuffer
 	}
-	if cfg.Client.MaxReceiveBuffer <= 0 {
+	if cfg.Client.MaxReceiveBuffer == 0 {
 		cfg.Client.MaxReceiveBuffer = defaultMaxReceiveBuffer
 	}
 	// MaxStreamBuffer
-	if cfg.Server.MaxStreamBuffer <= 0 {
+	if cfg.Server.MaxStreamBuffer == 0 {
 		cfg.Server.MaxStreamBuffer = defaultMaxStreamBuffer
 	}
-	if cfg.Client.MaxStreamBuffer <= 0 {
+	if cfg.Client.MaxStreamBuffer == 0 {
 		cfg.Client.MaxStreamBuffer = defaultMaxStreamBuffer
 	}
 	// WebPort returns 0 if not exists
@@ -148,17 +148,17 @@ func applyDefaults(cfg *config.Config) {
 		cfg.Client.SnifferLog = defaultSnifferLog
 	}
 	// Heartbeat
-	if cfg.Server.Heartbeat < 1 { // Minimum accepted interval is 1 second
+	if cfg.Server.Heartbeat == 0 { // Minimum accepted interval is 1 second
 		cfg.Server.Heartbeat = deafultHeartbeat
 	}
 
 	// Timeout
-	if cfg.Client.DialTimeout < 1 { // Minimum accepted value is 1 second
+	if cfg.Client.DialTimeout == 0 { // Minimum accepted value is 1 second
 		cfg.Client.DialTimeout = defaultDialTimeout
 	}
 
 	// Mux concurrancy
-	if cfg.Server.MuxCon < 1 {
+	if cfg.Server.MuxCon == 0 {
 		cfg.Server.MuxCon = defaultMuxCon
 	}
 }
