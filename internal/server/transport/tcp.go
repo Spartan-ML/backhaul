@@ -189,6 +189,13 @@ func (s *TcpTransport) Restart() {
 func (s *TcpTransport) channelHandshake() {
 	for {
 		select {
+		case snapshot := <-runtimeUpdates:
+			if snapshot.Values.Heartbeat > 0 && snapshot.Values.Heartbeat != heartbeatInterval {
+				heartbeatInterval = snapshot.Values.Heartbeat
+				ticker.Reset(heartbeatInterval)
+				s.logger.Infof("runtime heartbeat interval applied: %s", heartbeatInterval)
+			}
+
 		case <-s.ctx.Done():
 			return
 		case conn := <-s.tunnelChannel:
@@ -242,8 +249,13 @@ func (s *TcpTransport) channelHandshake() {
 }
 
 func (s *TcpTransport) channelHandler() {
-	ticker := time.NewTicker(s.config.Heartbeat)
+	heartbeatInterval := s.config.Heartbeat
+	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
+	var runtimeUpdates <-chan runtimecfg.Snapshot
+	if s.config.RuntimeSettings != nil {
+		runtimeUpdates = s.config.RuntimeSettings.Subscribe(s.ctx)
+	}
 
 	// Channel to receive the message or error
 	messageChan := make(chan byte, 1)
