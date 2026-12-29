@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -27,6 +28,23 @@ import (
 )
 
 const interoperabilityToken = "backhaul-integration-token-0123456789"
+
+type synchronizedBuffer struct {
+	mu sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (b *synchronizedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.Write(p)
+}
+
+func (b *synchronizedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.String()
+}
 
 type interoperabilityPKI struct {
 	certFile string
@@ -284,7 +302,7 @@ func runTCPServiceIntegration(t *testing.T, start integrationStarter) {
 		ServerName:   "localhost",
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	var logOutput bytes.Buffer
+	var logOutput synchronizedBuffer
 	logger := logrus.New()
 	logger.SetOutput(&logOutput)
 	logger.SetLevel(logrus.DebugLevel)
