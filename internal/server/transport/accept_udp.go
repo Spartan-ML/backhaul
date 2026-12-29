@@ -200,10 +200,20 @@ func (s *TcpTransport) handleUDPLoop(udpChan chan *LocalAcceptUDPConn, activeCon
 						default:
 						}
 					}
-					s.launch(func() {
+					if !s.launch(func() {
 						UDPConnectionHandler(s.ctx, localConn, tunnelConn, s.logger, s.usageMonitor,
 							localConn.listener.LocalAddr().(*net.UDPAddr).Port, s.config.Sniffer, activeConnections, mu)
-					})
+					}) {
+						_ = tunnelConn.Close()
+						mu.Lock()
+						if current, ok := (*activeConnections)[localConn.clientAddr.String()]; ok && current == localConn {
+							delete(*activeConnections, localConn.clientAddr.String())
+					}
+						localConn.Close()
+						mu.Unlock()
+						assigned = true
+						continue
+					}
 					s.logger.Debugf("started TCP-carried UDP handler for %s", localConn.clientAddr)
 					assigned = true
 				}
