@@ -222,7 +222,6 @@ func (s *TcpMuxTransport) channelHandshake() {
 		case <-s.ctx.Done():
 			return
 		case conn := <-s.handshakeChannel:
-			s.logger.Debugf("received candidate TCPMUX control connection from %s", conn.RemoteAddr())
 			stopConnClose := context.AfterFunc(s.ctx, func() { _ = conn.Close() })
 			if err := conn.SetReadDeadline(time.Now().Add(15 * time.Second)); err != nil {
 				s.logger.Errorf("failed to set control-channel read deadline: %v", err)
@@ -233,14 +232,13 @@ func (s *TcpMuxTransport) channelHandshake() {
 
 			message, transport, err := utils.ReceiveBinaryTransportString(conn)
 			if err != nil {
-				s.logger.Warnf("TCPMUX control handshake read failed from %s: %v", conn.RemoteAddr(), err)
 				s.logger.Warnf("failed to receive control-channel handshake: %v", err)
 				stopConnClose()
 				_ = conn.Close()
 				continue
 			}
 			if transport != utils.SG_Chan {
-				s.logger.Warnf("discarding non-control TCPMUX connection from %s: transport=%d", conn.RemoteAddr(), transport)
+				s.logger.Warnf("discarding non-control connection from %s", conn.RemoteAddr())
 				stopConnClose()
 				_ = conn.Close()
 				continue
@@ -252,12 +250,20 @@ func (s *TcpMuxTransport) channelHandshake() {
 				continue
 			}
 			if !security.TokenMatches(s.config.Token, message) {
-				s.logger.Warnf("invalid TCPMUX authentication token received from %s (length=%d)", conn.RemoteAddr(), len(message))
+				s.logger.Warn("invalid authentication token received")
 				stopConnClose()
 				_ = conn.Close()
 				continue
 			}
-			tcpConn := network.UnderlyingTCPConn(conn)
+			// The authenticated connection is wrapped in contextBoundConn; unwrap
+			// it before looking for the underlying TCP socket.
+			wrappedConn, ok := conn.(*contextBoundConn)
+			if !ok {
+				stopConnClose()
+				_ = conn.Close()
+				continue
+			}
+			tcpConn := network.UnderlyingTCPConn(wrappedConn.Conn)
 			if tcpConn == nil {
 				stopConnClose()
 				_ = conn.Close()
@@ -432,16 +438,14 @@ func (s *TcpMuxTransport) handleTunnelConn(conn net.Conn) {
 		s.logger.Warnf("failed to set TCP keep-alive period for %s: %v", tcpConn.RemoteAddr(), err)
 	}
 
-	s.logger.Debugf("accepted TCPMUX TLS connection from %s; beginning mutual TLS handshake", tcpConn.RemoteAddr())
 	secureConn, handshakeErr := completeServerTLSHandshake(s.ctx, conn)
 	if handshakeErr != nil {
 		if s.ctx.Err() == nil {
-			s.logger.Warnf("rejecting TCPMUX connection from %s after TLS handshake failure: %v", tcpConn.RemoteAddr(), handshakeErr)
+			s.logger.Debugf("rejecting TCPMUX connection from %s: %v", tcpConn.RemoteAddr(), handshakeErr)
 		}
 		return
 	}
 	conn = secureConn
-	s.logger.Debugf("mutual TLS handshake completed for TCPMUX connection from %s", tcpConn.RemoteAddr())
 
 	if controlChannel == nil {
 		s.logger.Debugf("routing authenticated TCPMUX connection from %s to control handshake", conn.RemoteAddr())
