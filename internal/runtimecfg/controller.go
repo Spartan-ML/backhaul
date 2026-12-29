@@ -146,10 +146,8 @@ func (c *Controller) failureRate(sample Telemetry) float64 {
 	failures := sample.DialFailures
 	attemptDelta := attempts
 	failureDelta := failures
-	if attempts >= c.previousAttempts {
+	if attempts >= c.previousAttempts && failures >= c.previousFailures {
 		attemptDelta = attempts - c.previousAttempts
-	}
-	if failures >= c.previousFailures {
 		failureDelta = failures - c.previousFailures
 	}
 	c.previousAttempts = attempts
