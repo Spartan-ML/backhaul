@@ -40,6 +40,7 @@ type UdpTransport struct {
 }
 type UdpConfig struct {
 	RemoteAddr     string
+	KeepAlive      time.Duration
 	TLSConfig      *tls.Config
 	DTLSOptions    []dtls.ClientOption
 	Token          string
