@@ -187,6 +187,23 @@ func TestServerControlPlaneInteroperabilityMatrix(t *testing.T) {
 				RootCAs:      pki.roots,
 				ServerName:   "localhost",
 			}
+			if tt.transport == config.TCPMUX {
+				// A peer with a valid certificate but an invalid application token
+				// must be rejected without poisoning the next control handshake.
+				rogue, dialErr := tls.Dial("tcp", address, clientTLS)
+				if dialErr != nil {
+					cancel()
+					t.Fatalf("dial TCPMUX unauthenticated peer: %v", dialErr)
+				}
+				if sendErr := utils.SendBinaryTransportString(rogue, "incorrect-integration-token-012345", utils.SG_Chan); sendErr != nil {
+					_ = rogue.Close()
+					cancel()
+					t.Fatalf("send invalid TCPMUX token: %v", sendErr)
+				}
+				_ = rogue.SetReadDeadline(time.Now().Add(time.Second))
+				_, _, _ = utils.ReceiveBinaryTransportString(rogue)
+				_ = rogue.Close()
+			}
 			var conn net.Conn
 			var wsConn *websocket.Conn
 			deadline := time.Now().Add(5 * time.Second)
