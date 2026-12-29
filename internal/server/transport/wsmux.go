@@ -396,18 +396,21 @@ func (s *WsMuxTransport) tunnelListener() {
 					conn.Close()
 					return
 				}
-				s.launch(func() {
+				if !s.launch(func() {
 					select {
 					case <-s.ctx.Done():
 						_ = session.Close()
 					case <-session.CloseChan():
 					}
-				})
+				}) {
+					_ = session.Close()
+					return
+				}
 				select {
 				case s.tunnelChannel <- session: // ok
 				default:
 					s.logger.Warnf("tunnel listener channel is full, discarding TCP connection from %s", conn.LocalAddr().String())
-					conn.Close()
+					_ = session.Close()
 				}
 			}
 		}),
