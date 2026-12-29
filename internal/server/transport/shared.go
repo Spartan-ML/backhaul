@@ -22,6 +22,53 @@ func effectiveHeartbeatInterval(interval time.Duration) time.Duration {
 	return interval
 }
 
+// handshakeLimitedListener bounds connections accepted by an HTTP server
+// until their TLS handshake and request headers have completed. ConnState
+// releases each reservation on StateActive or StateClosed.
+type handshakeLimitedListener struct {
+	net.Listener
+	ctx     context.Context
+	limiter *handshakeLimiter
+	mu      sync.Mutex
+	pending map[net.Conn]struct{}
+}
+
+func newHandshakeLimitedListener(ctx context.Context, listener net.Listener, limit int) *handshakeLimitedListener {
+	return &handshakeLimitedListener{
+		Listener: listener,
+		ctx:      ctx,
+		limiter:  newHandshakeLimiter(limit),
+		pending:  make(map[net.Conn]struct{}),
+	}
+}
+
+func (l *handshakeLimitedListener) Accept() (net.Conn, error) {
+	select {
+	case l.limiter.slots <- struct{}{}:
+	case <-l.ctx.Done():
+		return nil, net.ErrClosed
+	}
+
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		l.limiter.Release()
+		return nil, err
+	}
+	l.mu.Lock()
+	l.pending[conn] = struct{}{}
+	l.mu.Unlock()
+	return conn, nil
+}
+
+func (l *handshakeLimitedListener) Release(conn net.Conn) {
+	l.mu.Lock()
+	if _, exists := l.pending[conn]; exists {
+		delete(l.pending, conn)
+		l.limiter.Release()
+	}
+	l.mu.Unlock()
+}
+
 type contextBoundConn struct {
 	net.Conn
 	stopClose func() bool
