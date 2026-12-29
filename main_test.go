@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -242,8 +243,10 @@ func TestWriteConfigSnapshotUsesPrivateTempStorage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := info.Mode().Perm(); got != 0600 {
-		t.Fatalf("snapshot permissions = %#o, want 0600", got)
+	if runtime.GOOS != "windows" {
+		if got := info.Mode().Perm(); got != 0600 {
+			t.Fatalf("snapshot permissions = %#o, want 0600", got)
+		}
 	}
 	got, err := os.ReadFile(snapshotPath)
 	if err != nil {
