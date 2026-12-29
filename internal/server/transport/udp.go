@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/musix/backhaul/internal/security"
 	"github.com/musix/backhaul/internal/runtimecfg"
+	"github.com/musix/backhaul/internal/security"
 	"github.com/musix/backhaul/internal/utils"
 	"github.com/musix/backhaul/internal/utils/network"
 	"github.com/musix/backhaul/internal/web"
@@ -48,17 +48,17 @@ type UdpTransport struct {
 }
 
 type UdpConfig struct {
-	BindAddr     string
-	TLSConfig    *tls.Config
-	DTLSOptions  []dtls.ServerOption
-	Token        string
-	SnifferLog   string
-	TunnelStatus string
-	Ports        []string
-	Sniffer      bool
-	Heartbeat    time.Duration // in seconds, for udp conn and control channel
-	ChannelSize  int
-	WebPort      int
+	BindAddr        string
+	TLSConfig       *tls.Config
+	DTLSOptions     []dtls.ServerOption
+	Token           string
+	SnifferLog      string
+	TunnelStatus    string
+	Ports           []string
+	Sniffer         bool
+	Heartbeat       time.Duration // in seconds, for udp conn and control channel
+	ChannelSize     int
+	WebPort         int
 	RuntimeSettings *runtimecfg.Manager
 }
 
