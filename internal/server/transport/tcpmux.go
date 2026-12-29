@@ -221,13 +221,6 @@ func (s *TcpMuxTransport) Restart() {
 func (s *TcpMuxTransport) channelHandshake() {
 	for {
 		select {
-		case snapshot := <-runtimeUpdates:
-			if snapshot.Values.Heartbeat > 0 && snapshot.Values.Heartbeat != heartbeatInterval {
-				heartbeatInterval = snapshot.Values.Heartbeat
-				ticker.Reset(heartbeatInterval)
-				s.logger.Infof("runtime heartbeat interval applied: %s", heartbeatInterval)
-			}
-
 		case <-s.ctx.Done():
 			return
 		case conn := <-s.handshakeChannel:
@@ -333,6 +326,13 @@ func (s *TcpMuxTransport) channelHandler() {
 
 	for {
 		select {
+		case snapshot, ok := <-runtimeUpdates:
+			if ok && snapshot.Values.Heartbeat > 0 && snapshot.Values.Heartbeat != heartbeatInterval {
+				heartbeatInterval = snapshot.Values.Heartbeat
+				ticker.Reset(heartbeatInterval)
+				s.logger.Infof("runtime heartbeat interval applied: %s", heartbeatInterval)
+			}
+
 		case <-s.ctx.Done():
 			_ = utils.SendBinaryByte(s.controlChannel, utils.SG_Closed)
 			return
