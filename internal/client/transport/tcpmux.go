@@ -456,7 +456,10 @@ func (c *TcpMuxTransport) handleSession(tunnelConn net.Conn) {
 				continue
 			}
 
-			c.launch(func() { c.localDialer(stream, remoteAddr) })
+			if !c.launch(func() { c.localDialer(stream, remoteAddr) }) {
+				_ = stream.Close()
+				return
+			}
 		}
 	}
 }
