@@ -29,6 +29,9 @@ type Server struct {
 }
 
 func NewServer(cfg *config.ServerConfig, parentCtx context.Context) (*Server, error) {
+	if cfg == nil {
+		return nil, fmt.Errorf("server configuration must not be nil")
+	}
 	if parentCtx == nil {
 		return nil, fmt.Errorf("server parent context must not be nil")
 	}
