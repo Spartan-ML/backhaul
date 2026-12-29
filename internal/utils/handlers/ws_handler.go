@@ -26,6 +26,10 @@ func WSConnectionHandler(ctx context.Context, wsConn *websocket.Conn, tcpConn ne
 	go func() {
 		defer close(done)
 		transferWebSocketToTCP(wsConn, tcpConn, logger, usage, remotePort, sniffer)
+		// A WebSocket read ending must also unblock the TCP-to-WebSocket
+		// direction; otherwise an idle TCP read can retain this handler forever.
+		_ = wsConn.Close()
+		_ = tcpConn.Close()
 	}()
 
 	transferTCPToWebSocket(tcpConn, wsConn, logger, usage, remotePort, sniffer)
