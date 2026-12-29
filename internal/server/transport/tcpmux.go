@@ -371,9 +371,8 @@ func (s *TcpMuxTransport) tunnelListener() {
 		return
 	}
 
-	// TLS is terminated by the listener; the connection handler then
-	// validates and binds the established TLS connection to the server context.
-	listener = tls.NewListener(listener, s.config.TLSConfig)
+	// Keep the listener raw so handleTunnelConn can perform a bounded,
+	// context-aware TLS handshake for control and data connections.
 	defer listener.Close()
 
 	s.logger.Infof("server started successfully, listening on address: %s", listener.Addr().String())
