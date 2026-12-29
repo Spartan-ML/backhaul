@@ -37,6 +37,8 @@ type WsTransport struct {
 	controlChannel *websocket.Conn
 	restartMutex   sync.Mutex
 	wg             sync.WaitGroup
+	launchMu       sync.Mutex
+	stopping       bool
 	usageMonitor   *web.Usage
 }
 
@@ -92,16 +94,26 @@ func (s *WsTransport) getControlChannel() *websocket.Conn {
 	return s.controlChannel
 }
 
-func (s *WsTransport) launch(task func()) {
+func (s *WsTransport) launch(task func()) bool {
+	s.launchMu.Lock()
+	if s.stopping {
+		s.launchMu.Unlock()
+		return false
+	}
 	s.wg.Add(1)
+	s.launchMu.Unlock()
 	go func() {
 		defer s.wg.Done()
 		task()
 	}()
+	return true
 }
 
 func (s *WsTransport) Start() {
 	for {
+		s.launchMu.Lock()
+		s.stopping = false
+		s.launchMu.Unlock()
 		cycleCtx, cycleCancel := context.WithCancel(s.parentctx)
 		s.restartMutex.Lock()
 		s.ctx = cycleCtx
@@ -121,6 +133,9 @@ func (s *WsTransport) Start() {
 		s.launch(s.tunnelListener)
 
 		<-cycleCtx.Done()
+		s.launchMu.Lock()
+		s.stopping = true
+		s.launchMu.Unlock()
 		if controlChannel := s.getControlChannel(); controlChannel != nil {
 			_ = controlChannel.Close()
 		}
@@ -181,7 +196,7 @@ func (s *WsTransport) channelHandler() {
 	messageChan := make(chan byte, 10)
 
 	// Separate goroutine to continuously listen for messages
-	s.launch(func() {
+	if !s.launch(func() {
 		for {
 			select {
 			case <-s.ctx.Done():
@@ -314,13 +329,22 @@ func (s *WsTransport) tunnelListener() {
 					numCPU = 4 // Max allowed handler is 4
 				}
 
-				s.launch(s.channelHandler)
-				s.launch(s.parsePortMappings)
+				if !s.launch(s.channelHandler) {
+					_ = conn.Close()
+					return
+				}
+				if !s.launch(s.parsePortMappings) {
+					s.Restart()
+					return
+				}
 
 				s.logger.Infof("starting %d handle loops on each CPU thread", numCPU)
 
 				for i := 0; i < numCPU; i++ {
-					s.launch(s.handleLoop)
+					if !s.launch(s.handleLoop) {
+						s.Restart()
+						return
+					}
 				}
 
 				s.config.TunnelStatus = fmt.Sprintf("Connected (%s)", s.config.Mode)
@@ -334,7 +358,9 @@ func (s *WsTransport) tunnelListener() {
 				}
 				select {
 				case s.tunnelChannel <- wsConn:
-					s.launch(func() { s.keepAlive(&wsConn) })
+					if !s.launch(func() { s.keepAlive(&wsConn) }) {
+						_ = conn.Close()
+					}
 					s.logger.Debugf("websocket connection accepted from %s", conn.RemoteAddr().String())
 				default:
 					s.logger.Warnf("websocket tunnel channel is full, closing connection from %s", conn.RemoteAddr().String())
@@ -601,9 +627,12 @@ func (s *WsTransport) handleLoop() {
 						continue loop
 					}
 					// Handle data exchange between connections
-					s.launch(func() {
+					if !s.launch(func() {
 						handlers.WSConnectionHandler(s.ctx, tunnelConnection.conn, localConn.conn, s.logger, s.usageMonitor, localConn.conn.LocalAddr().(*net.TCPAddr).Port, s.config.Sniffer)
-					})
+					}) {
+						_ = tunnelConnection.conn.Close()
+						_ = localConn.conn.Close()
+					}
 					break loop
 				}
 			}

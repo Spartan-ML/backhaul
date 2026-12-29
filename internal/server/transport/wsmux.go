@@ -41,6 +41,8 @@ type WsMuxTransport struct {
 	usageMonitor   *web.Usage
 	restartMutex   sync.Mutex
 	wg             sync.WaitGroup
+	launchMu       sync.Mutex
+	stopping       bool
 	streamCounter  int32
 	sessionCounter int32
 }
@@ -112,16 +114,26 @@ func (s *WsMuxTransport) getControlChannel() *websocket.Conn {
 	return s.controlChannel
 }
 
-func (s *WsMuxTransport) launch(task func()) {
+func (s *WsMuxTransport) launch(task func()) bool {
+	s.launchMu.Lock()
+	if s.stopping {
+		s.launchMu.Unlock()
+		return false
+	}
 	s.wg.Add(1)
+	s.launchMu.Unlock()
 	go func() {
 		defer s.wg.Done()
 		task()
 	}()
+	return true
 }
 
 func (s *WsMuxTransport) Start() {
 	for {
+		s.launchMu.Lock()
+		s.stopping = false
+		s.launchMu.Unlock()
 		cycleCtx, cycleCancel := context.WithCancel(s.parentctx)
 		s.restartMutex.Lock()
 		s.ctx = cycleCtx
@@ -143,6 +155,9 @@ func (s *WsMuxTransport) Start() {
 		s.launch(s.tunnelListener)
 
 		<-cycleCtx.Done()
+		s.launchMu.Lock()
+		s.stopping = true
+		s.launchMu.Unlock()
 		if controlChannel := s.getControlChannel(); controlChannel != nil {
 			_ = controlChannel.Close()
 		}
@@ -203,7 +218,7 @@ func (s *WsMuxTransport) channelHandler() {
 	messageChan := make(chan byte, 10)
 
 	// Separate goroutine to continuously listen for messages
-	s.launch(func() {
+	if !s.launch(func() {
 		for {
 			select {
 			case <-s.ctx.Done():
@@ -337,13 +352,22 @@ func (s *WsMuxTransport) tunnelListener() {
 					numCPU = 4 // Max allowed handler is 4
 				}
 
-				s.launch(s.channelHandler)
-				s.launch(s.parsePortMappings)
+				if !s.launch(s.channelHandler) {
+					_ = conn.Close()
+					return
+				}
+				if !s.launch(s.parsePortMappings) {
+					s.Restart()
+					return
+				}
 
 				s.logger.Infof("starting %d handle loops on each CPU thread", numCPU)
 
 				for i := 0; i < numCPU; i++ {
-					s.launch(s.handleLoop)
+					if !s.launch(s.handleLoop) {
+						s.Restart()
+						return
+					}
 				}
 
 				s.config.TunnelStatus = fmt.Sprintf("Connected (%s)", s.config.Mode)
@@ -613,14 +637,21 @@ func (s *WsMuxTransport) handleLoop() {
 		case session := <-s.tunnelChannel:
 			// +1 for session counter
 			atomic.AddInt32(&s.sessionCounter, 1)
-			s.launch(func() {
+			if !s.launch(func() {
 				select {
 				case <-s.ctx.Done():
 					_ = session.Close()
 				case <-session.CloseChan():
 				}
-			})
-			s.launch(func() { s.handleSession(session) })
+			}) {
+				atomic.AddInt32(&s.sessionCounter, -1)
+				_ = session.Close()
+				continue
+			}
+			if !s.launch(func() { s.handleSession(session) }) {
+				atomic.AddInt32(&s.sessionCounter, -1)
+				_ = session.Close()
+			}
 		}
 	}
 }
@@ -684,11 +715,16 @@ func (s *WsMuxTransport) handleSession(session *smux.Session) {
 			}
 
 			// Handle data exchange between connections
-			s.launch(func() {
+			if !s.launch(func() {
 				handlers.TCPConnectionHandler(s.ctx, s.config.ProxyProtocol, incomingConn.conn, stream, s.logger, s.usageMonitor, incomingConn.conn.LocalAddr().(*net.TCPAddr).Port, s.config.Sniffer)
 				atomic.AddInt32(&s.streamCounter, -1)
 				<-counter
-			})
+			}) {
+				_ = incomingConn.conn.Close()
+				_ = stream.Close()
+				atomic.AddInt32(&s.streamCounter, -1)
+				<-counter
+			}
 		}
 	}
 }
