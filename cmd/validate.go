@@ -257,7 +257,7 @@ func validatePortMappings(mappings []string) error {
 			if ip := net.ParseIP(host); ip != nil {
 				host = ip.String()
 			} else {
-				host = strings.ToLower(host)
+				host = strings.TrimSuffix(strings.ToLower(host), ".")
 			}
 			localListeners = append(localListeners, net.JoinHostPort(host, strconv.Itoa(port)))
 		}
@@ -315,8 +315,8 @@ func validateRemoteTarget(address string) error {
 	if err != nil {
 		return fmt.Errorf("must be a port or host:port (IPv6 addresses must be bracketed): %w", err)
 	}
-	if host == "" {
-		return fmt.Errorf("host must not be empty")
+	if host == "" || host == "*" {
+		return fmt.Errorf("host must be a specific destination address")
 	}
 	_, err = parsePort(portText)
 	return err
