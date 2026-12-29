@@ -206,6 +206,7 @@ const maxPortRangeSize = 4096
 
 func validatePortMappings(mappings []string) error {
 	totalListeners := 0
+	seenLocalListeners := make(map[string]int)
 	for i, mapping := range mappings {
 		mapping = strings.TrimSpace(mapping)
 		parts := strings.Split(mapping, "=")
@@ -215,6 +216,7 @@ func validatePortMappings(mappings []string) error {
 
 		local := strings.TrimSpace(parts[0])
 		listenerCount := 1
+		var localListeners []string
 		if strings.Contains(local, "-") && !strings.Contains(local, ":") {
 			rangeParts := strings.Split(local, "-")
 			if len(rangeParts) != 2 {
@@ -232,14 +234,34 @@ func validatePortMappings(mappings []string) error {
 				return fmt.Errorf("mapping %d has an end port smaller than its start port", i)
 			}
 			listenerCount = end - start + 1
+			for port := start; port <= end; port++ {
+				localListeners = append(localListeners, net.JoinHostPort("", strconv.Itoa(port)))
+			}
 		} else if len(parts) == 1 || isNumericPort(local) {
-			if _, err := parsePort(local); err != nil {
+			port, err := parsePort(local)
+			if err != nil {
 				return fmt.Errorf("mapping %d local port: %w", i, err)
 			}
+			localListeners = append(localListeners, net.JoinHostPort("", strconv.Itoa(port)))
 		} else {
 			if err := validateListenAddress(local); err != nil {
 				return fmt.Errorf("mapping %d local address: %w", i, err)
 			}
+			host, portText, _ := net.SplitHostPort(local)
+			port, _ := parsePort(portText)
+			if ip := net.ParseIP(host); ip != nil {
+				host = ip.String()
+			} else {
+				host = strings.ToLower(host)
+			}
+			localListeners = append(localListeners, net.JoinHostPort(host, strconv.Itoa(port)))
+		}
+
+		for _, listener := range localListeners {
+			if previous, exists := seenLocalListeners[listener]; exists {
+				return fmt.Errorf("mapping %d duplicates local listener %s already declared by mapping %d", i, listener, previous)
+			}
+			seenLocalListeners[listener] = i
 		}
 
 		totalListeners += listenerCount
