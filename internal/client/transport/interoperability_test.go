@@ -358,6 +358,51 @@ func runTCPServiceIntegration(t *testing.T, start integrationStarter) {
 	if !bytes.Equal(response, payload) {
 		t.Fatal("end-to-end tunnel payload did not match")
 	}
+	_ = publicConn.Close()
+	publicConn = nil
+
+	// Exercise concurrent stream creation and teardown over the same tunnel.
+	const concurrentStreams = 4
+	streamErrors := make(chan error, concurrentStreams)
+	var streamWG sync.WaitGroup
+	for i := 0; i < concurrentStreams; i++ {
+		streamWG.Add(1)
+		go func(streamID int) {
+			defer streamWG.Done()
+			conn, dialErr := net.DialTimeout("tcp", publicAddr, time.Second)
+			if dialErr != nil {
+				streamErrors <- fmt.Errorf("dial concurrent stream %d: %w", streamID, dialErr)
+				return
+			}
+			defer conn.Close()
+			if deadlineErr := conn.SetDeadline(time.Now().Add(10 * time.Second)); deadlineErr != nil {
+				streamErrors <- fmt.Errorf("set concurrent stream %d deadline: %w", streamID, deadlineErr)
+				return
+			}
+			streamPayload := bytes.Repeat([]byte(fmt.Sprintf("parallel-stream-%d-", streamID)), 1024)
+			if _, writeErr := conn.Write(streamPayload); writeErr != nil {
+				streamErrors <- fmt.Errorf("write concurrent stream %d: %w", streamID, writeErr)
+				return
+			}
+			streamResponse := make([]byte, len(streamPayload))
+			if _, readErr := io.ReadFull(conn, streamResponse); readErr != nil {
+				streamErrors <- fmt.Errorf("read concurrent stream %d: %w", streamID, readErr)
+				return
+			}
+			if !bytes.Equal(streamResponse, streamPayload) {
+				streamErrors <- fmt.Errorf("concurrent stream %d payload mismatch", streamID)
+				return
+			}
+			streamErrors <- nil
+		}(i)
+	}
+	streamWG.Wait()
+	close(streamErrors)
+	for streamErr := range streamErrors {
+		if streamErr != nil {
+			t.Fatal(streamErr)
+		}
+	}
 }
 
 func TestTCPTransportForwardsPayloadEndToEnd(t *testing.T) {
