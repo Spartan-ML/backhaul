@@ -1,0 +1,201 @@
+package runtimecfg
+
+import (
+	"fmt"
+	"sync"
+	"time"
+)
+
+type Telemetry struct {
+	RTT                time.Duration
+	RTTVariation        time.Duration
+	ThroughputBPS      uint64
+	ActiveConnections  int
+	PoolTarget         int
+	DialAttempts       uint64
+	DialFailures       uint64
+}
+
+type Controller struct {
+	manager *Manager
+
+	mu               sync.Mutex
+	lastChange       time.Time
+	highLoadSamples  int
+	lowLoadSamples   int
+	unstableSamples  int
+	stableSamples    int
+	previousAttempts uint64
+	previousFailures uint64
+}
+
+func NewController(manager *Manager) *Controller {
+	return &Controller{manager: manager}
+}
+
+func (c *Controller) Observe(sample Telemetry) (Snapshot, bool, error) {
+	return c.ObserveAt(sample, time.Now())
+}
+
+func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool, error) {
+	if c == nil || c.manager == nil {
+		return Snapshot{}, false, fmt.Errorf("adaptive controller requires a runtime settings manager")
+	}
+	if sample.ActiveConnections < 0 || sample.PoolTarget < 0 || sample.DialFailures > sample.DialAttempts {
+		return Snapshot{}, false, fmt.Errorf("invalid transport telemetry")
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	current := c.manager.Snapshot()
+	if !current.Policy.Enabled {
+		return current, false, nil
+	}
+
+	failureRate := c.failureRate(sample)
+	target := current.Values.PoolTarget
+	if sample.PoolTarget > 0 {
+		target = sample.PoolTarget
+	}
+	if target < current.Policy.MinPoolTarget {
+		target = current.Policy.MinPoolTarget
+	}
+	if target > current.Policy.MaxPoolTarget {
+		target = current.Policy.MaxPoolTarget
+	}
+
+	unstable := failureRate >= 0.25 || sample.RTT >= 500*time.Millisecond || sample.RTTVariation >= 200*time.Millisecond
+	if unstable {
+		c.unstableSamples++
+		c.stableSamples = 0
+		c.highLoadSamples = 0
+		c.lowLoadSamples = 0
+	} else {
+		c.unstableSamples = 0
+		c.stableSamples++
+	}
+
+	next := current.Values
+	changed := false
+
+	if unstable && c.unstableSamples >= 2 && c.cooldownElapsed(current.Policy, now) {
+		next.RetryInterval = increaseDuration(next.RetryInterval, current.Policy.MaxRetryInterval)
+		if failureRate >= 0.5 && target > current.Policy.MinPoolTarget {
+			target--
+		}
+		next.PoolTarget = target
+		changed = next != current.Values
+	} else if !unstable {
+		utilization := float64(sample.ActiveConnections) / float64(target)
+		highThreshold := 0.80
+		if current.Policy.Profile == ProfileLatency {
+			highThreshold = 0.90
+		} else if current.Policy.Profile == ProfileThroughput {
+			highThreshold = 0.70
+		}
+		if utilization >= highThreshold {
+			c.highLoadSamples++
+			c.lowLoadSamples = 0
+		} else if utilization <= 0.25 {
+			c.lowLoadSamples++
+			c.highLoadSamples = 0
+		} else {
+			c.highLoadSamples = 0
+			c.lowLoadSamples = 0
+		}
+
+		if c.highLoadSamples >= 3 && c.cooldownElapsed(current.Policy, now) {
+			step := 1
+			if current.Policy.Profile == ProfileThroughput {
+				step = 2
+			}
+			next.PoolTarget = minInt(current.Policy.MaxPoolTarget, target+step)
+			changed = next != current.Values
+		} else if c.lowLoadSamples >= 5 && c.cooldownElapsed(current.Policy, now) {
+			next.PoolTarget = maxInt(current.Policy.MinPoolTarget, target-1)
+			changed = next != current.Values
+		}
+
+		if c.stableSamples >= 5 && c.cooldownElapsed(current.Policy, now) {
+			next.RetryInterval = decreaseDuration(next.RetryInterval, current.Policy.MinRetryInterval)
+			changed = changed || next != current.Values
+		}
+	}
+
+	if !changed {
+		return current, false, nil
+	}
+	updated, err := c.manager.UpdateValues(next)
+	if err != nil {
+		return current, false, err
+	}
+	c.lastChange = now
+	c.highLoadSamples = 0
+	c.lowLoadSamples = 0
+	c.unstableSamples = 0
+	c.stableSamples = 0
+	return updated, true, nil
+}
+
+func (c *Controller) failureRate(sample Telemetry) float64 {
+	attempts := sample.DialAttempts
+	failures := sample.DialFailures
+	attemptDelta := attempts
+	failureDelta := failures
+	if attempts >= c.previousAttempts {
+		attemptDelta = attempts - c.previousAttempts
+	}
+	if failures >= c.previousFailures {
+		failureDelta = failures - c.previousFailures
+	}
+	c.previousAttempts = attempts
+	c.previousFailures = failures
+	if attemptDelta == 0 {
+		return 0
+	}
+	if failureDelta > attemptDelta {
+		failureDelta = attemptDelta
+	}
+	return float64(failureDelta) / float64(attemptDelta)
+}
+
+func (c *Controller) cooldownElapsed(policy Policy, now time.Time) bool {
+	return c.lastChange.IsZero() || policy.Cooldown == 0 || now.Sub(c.lastChange) >= policy.Cooldown
+}
+
+func increaseDuration(value, maximum time.Duration) time.Duration {
+	next := value + value/4
+	if next <= value {
+		next = value + time.Millisecond
+	}
+	if next > maximum {
+		return maximum
+	}
+	return next
+}
+
+func decreaseDuration(value, minimum time.Duration) time.Duration {
+	next := value - value/10
+	if next >= value {
+		next = value - time.Millisecond
+	}
+	if next < minimum {
+		return minimum
+	}
+	return next
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
