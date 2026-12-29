@@ -207,7 +207,10 @@ func (c *WsMuxTransport) poolMaintainer() {
 		select {
 		case <-c.ctx.Done():
 			return
-		case snapshot := <-runtimeUpdates:
+		case snapshot, ok := <-runtimeUpdates:
+			if !ok {
+				return
+			}
 			basePoolSize = snapshot.Values.PoolTarget
 			previous := newPoolSize
 			newPoolSize = resizePool(c.ctx, newPoolSize, basePoolSize, c.controlFlow, c.launchTunnelDialer)
