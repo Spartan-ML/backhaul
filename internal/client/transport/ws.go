@@ -254,10 +254,8 @@ func (c *WsTransport) channelHandler() {
 			default:
 				_, msg, err := c.controlChannel.ReadMessage()
 				if err != nil {
-					if c.cancel != nil {
 						c.logger.Error("failed to read from channel connection. ", err)
 						c.Restart()
-					}
 					return
 				}
 
