@@ -293,9 +293,12 @@ func (c *TcpTransport) poolMaintainer() {
 				continue
 			}
 
-			if (loadConnections+a) > poolConnectionsAvg*b && poolCanGrow(newPoolSize) && c.launchTunnelDialer() {
-				newPoolSize++
-				c.logger.Debugf("increasing pool size: %d -> %d, avg pool conn: %d, avg load conn: %d", newPoolSize-1, newPoolSize, poolConnectionsAvg, loadConnections)
+			if (loadConnections+a) > poolConnectionsAvg*b && poolCanGrow(newPoolSize) {
+				clearPoolDecreaseSignals(c.controlFlow)
+				if c.launchTunnelDialer() {
+					newPoolSize++
+					c.logger.Debugf("increasing pool size: %d -> %d, avg pool conn: %d, avg load conn: %d", newPoolSize-1, newPoolSize, poolConnectionsAvg, loadConnections)
+				}
 			} else if float64(loadConnections+x) < float64(poolConnectionsAvg)*y && newPoolSize > basePoolSize && signalPoolDecrease(c.ctx, c.controlFlow) {
 				newPoolSize--
 				c.logger.Debugf("decreasing pool target to %d, avg pool conn: %d, avg load conn: %d", newPoolSize, poolConnectionsAvg, loadConnections)
