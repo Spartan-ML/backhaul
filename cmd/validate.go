@@ -181,6 +181,9 @@ func validateRemoteAddress(address string) error {
 	if strings.TrimSpace(host) == "" {
 		return fmt.Errorf("remote host must not be empty")
 	}
+	if isUnspecifiedIPHost(host) {
+		return fmt.Errorf("remote host must not be an unspecified IP address")
+	}
 	return nil
 }
 
@@ -318,6 +321,14 @@ func isWildcardBindHost(host string) bool {
 	return ip != nil && ip.IsUnspecified()
 }
 
+func isUnspecifiedIPHost(host string) bool {
+	if zone := strings.LastIndex(host, "%"); zone >= 0 {
+		host = host[:zone]
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsUnspecified()
+}
+
 func validateRemoteTarget(address string) error {
 	if _, err := strconv.Atoi(address); err == nil {
 		_, err = parsePort(address)
@@ -327,8 +338,8 @@ func validateRemoteTarget(address string) error {
 	if err != nil {
 		return fmt.Errorf("must be a port or host:port (IPv6 addresses must be bracketed): %w", err)
 	}
-	if host == "" || host == "*" || strings.TrimSpace(host) != host || strings.IndexFunc(host, unicode.IsSpace) >= 0 {
-		return fmt.Errorf("host must be a specific destination address without whitespace")
+	if host == "" || host == "*" || strings.TrimSpace(host) != host || strings.IndexFunc(host, unicode.IsSpace) >= 0 || isUnspecifiedIPHost(host) {
+		return fmt.Errorf("host must be a specific destination address without whitespace or an unspecified IP")
 	}
 	_, err = parsePort(portText)
 	return err
