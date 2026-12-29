@@ -674,12 +674,12 @@ func (s *TcpMuxTransport) acceptLocalConn(listener net.Listener, remoteAddr stri
 				}
 			}
 
+			// Reserve the stream count before publishing the connection so a
+			// session cannot consume and decrement it before this increment.
+			atomic.AddInt32(&s.streamCounter, 1)
 			select {
 			case s.localChannel <- LocalTCPConn{conn: conn, remoteAddr: remoteAddr, timeCreated: time.Now().UnixMilli()}:
 				s.logger.Debugf("accepted incoming TCP connection from %s", tcpConn.RemoteAddr().String())
-
-				// +1 for stream counter
-				atomic.AddInt32(&s.streamCounter, 1)
 
 				if atomic.LoadInt32(&s.streamCounter) >= atomic.LoadInt32(&s.sessionCounter)*int32(s.config.MuxCon) {
 					s.logger.Tracef("stream counter: %v, session counter: %v", atomic.LoadInt32(&s.streamCounter), atomic.LoadInt32(&s.sessionCounter))
@@ -692,6 +692,7 @@ func (s *TcpMuxTransport) acceptLocalConn(listener net.Listener, remoteAddr stri
 				}
 
 			default: // channel is full, discard the connection
+				atomic.AddInt32(&s.streamCounter, -1)
 				s.logger.Warnf("local listener channel is full, discarding TCP connection from %s", tcpConn.LocalAddr().String())
 				conn.Close()
 			}
