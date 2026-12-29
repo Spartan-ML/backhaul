@@ -327,8 +327,8 @@ func validateRemoteTarget(address string) error {
 	if err != nil {
 		return fmt.Errorf("must be a port or host:port (IPv6 addresses must be bracketed): %w", err)
 	}
-	if host == "" || host == "*" {
-		return fmt.Errorf("host must be a specific destination address")
+	if host == "" || host == "*" || strings.TrimSpace(host) != host || strings.IndexFunc(host, unicode.IsSpace) >= 0 {
+		return fmt.Errorf("host must be a specific destination address without whitespace")
 	}
 	_, err = parsePort(portText)
 	return err
