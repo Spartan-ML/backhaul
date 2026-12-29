@@ -3,6 +3,8 @@ package transport
 import (
 	"context"
 	"sync/atomic"
+
+	"github.com/musix/backhaul/internal/runtimecfg"
 )
 
 // maxDynamicPoolConnections is a hard safety ceiling for adaptive connection
