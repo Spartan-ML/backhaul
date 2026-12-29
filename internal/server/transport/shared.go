@@ -13,6 +13,15 @@ import (
 
 const serverTLSHandshakeTimeout = 15 * time.Second
 
+const defaultServerHeartbeatInterval = 30 * time.Second
+
+func effectiveHeartbeatInterval(interval time.Duration) time.Duration {
+	if interval <= 0 {
+		return defaultServerHeartbeatInterval
+	}
+	return interval
+}
+
 type contextBoundConn struct {
 	net.Conn
 	stopClose func() bool
