@@ -288,7 +288,10 @@ func (s *TcpTransport) channelHandler() {
 	for {
 		select {
 		case snapshot, ok := <-runtimeUpdates:
-			if ok && snapshot.Values.Heartbeat > 0 && snapshot.Values.Heartbeat != heartbeatInterval {
+			if !ok {
+				return
+			}
+			if snapshot.Values.Heartbeat > 0 && snapshot.Values.Heartbeat != heartbeatInterval {
 				heartbeatInterval = snapshot.Values.Heartbeat
 				ticker.Reset(heartbeatInterval)
 				s.logger.Infof("runtime heartbeat interval applied: %s", heartbeatInterval)
