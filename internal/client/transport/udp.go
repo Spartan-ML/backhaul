@@ -553,9 +553,12 @@ func (c *UdpTransport) launchTunnelDialer() bool {
 		c.logger.Debug("maximum tunnel connection budget reached; ignoring additional request")
 		return false
 	}
-	c.launch(func() {
+	if !c.launch(func() {
 		defer releasePoolSlot(&c.poolSlotsInUse)
 		c.tunnelDialer()
-	})
+	}) {
+		releasePoolSlot(&c.poolSlotsInUse)
+		return false
+	}
 	return true
 }
