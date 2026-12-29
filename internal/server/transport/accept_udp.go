@@ -230,14 +230,15 @@ func UDPConnectionHandler(ctx context.Context, udp *LocalAcceptUDPConn, tcp net.
 	defer tcp.Close()
 
 	readerDone := make(chan struct{})
+	activity := make(chan struct{}, 1)
 	go func() {
 		defer close(readerDone)
-		udpToTCP(handlerCtx, udp, tcp, logger, usage, remotePort, sniffer)
+		udpToTCP(handlerCtx, udp, tcp, logger, usage, remotePort, sniffer, activity)
 		cancel()
 		_ = tcp.Close()
 	}()
 
-	tcpToUDP(handlerCtx, tcp, udp, logger, usage, remotePort, sniffer)
+	tcpToUDP(handlerCtx, tcp, udp, logger, usage, remotePort, sniffer, activity)
 	cancel()
 	_ = tcp.Close()
 	<-readerDone
@@ -250,7 +251,7 @@ func UDPConnectionHandler(ctx context.Context, udp *LocalAcceptUDPConn, tcp net.
 	mu.Unlock()
 }
 
-func udpToTCP(ctx context.Context, udp *LocalAcceptUDPConn, tcp net.Conn, logger *logrus.Logger, usage *web.Usage, remotePort int, sniffer bool) {
+func udpToTCP(ctx context.Context, udp *LocalAcceptUDPConn, tcp net.Conn, logger *logrus.Logger, usage *web.Usage, remotePort int, sniffer bool, activity <-chan struct{}) {
 	header := make([]byte, 2)
 	timer := time.NewTimer(60 * time.Second)
 	defer timer.Stop()
@@ -259,6 +260,14 @@ func udpToTCP(ctx context.Context, udp *LocalAcceptUDPConn, tcp net.Conn, logger
 		select {
 		case <-ctx.Done():
 			return
+		case <-activity:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(60 * time.Second)
 		case <-timer.C:
 			logger.Debugf("TCP-carried UDP flow from %s was idle for 60 seconds", udp.clientAddr)
 			return
@@ -304,7 +313,7 @@ func udpToTCP(ctx context.Context, udp *LocalAcceptUDPConn, tcp net.Conn, logger
 	}
 }
 
-func tcpToUDP(ctx context.Context, tcp net.Conn, udp *LocalAcceptUDPConn, logger *logrus.Logger, usage *web.Usage, remotePort int, sniffer bool) {
+func tcpToUDP(ctx context.Context, tcp net.Conn, udp *LocalAcceptUDPConn, logger *logrus.Logger, usage *web.Usage, remotePort int, sniffer bool, activity chan<- struct{}) {
 	buf := make([]byte, maxTCPUDPPayloadSize)
 	var legacyTimestamp [4]byte
 	var lenBuf [2]byte
@@ -348,6 +357,10 @@ func tcpToUDP(ctx context.Context, tcp net.Conn, udp *LocalAcceptUDPConn, logger
 		}
 		if sniffer {
 			usage.AddOrUpdatePort(remotePort, uint64(n))
+		}
+		select {
+		case activity <- struct{}{}:
+		default:
 		}
 	}
 }
