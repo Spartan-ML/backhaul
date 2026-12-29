@@ -156,14 +156,20 @@ func (c *UdpTransport) channelDialer() {
 			err = utils.SendBinaryTransportString(tunnelTCPConn, c.config.Token, utils.SG_Chan)
 			if err != nil {
 				c.logger.Errorf("failed to send security token: %v", err)
-				tunnelTCPConn.Close()
+				_ = tunnelTCPConn.Close()
+				if !network.SleepContext(c.ctx, values.RetryInterval) {
+					return
+				}
 				continue
 			}
 
 			// Set a read deadline for the token response
 			if err := tunnelTCPConn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
 				c.logger.Errorf("failed to set read deadline: %v", err)
-				tunnelTCPConn.Close()
+				_ = tunnelTCPConn.Close()
+				if !network.SleepContext(c.ctx, values.RetryInterval) {
+					return
+				}
 				continue
 			}
 
@@ -182,7 +188,14 @@ func (c *UdpTransport) channelDialer() {
 				continue
 			}
 			// Resetting the deadline (removes any existing deadline)
-			tunnelTCPConn.SetReadDeadline(time.Time{})
+			if err := tunnelTCPConn.SetReadDeadline(time.Time{}); err != nil {
+				c.logger.Errorf("failed to clear control channel read deadline: %v", err)
+				_ = tunnelTCPConn.Close()
+				if !network.SleepContext(c.ctx, values.RetryInterval) {
+					return
+				}
+				continue
+			}
 
 			if security.TokenMatches(c.config.Token, message) {
 				c.controlChannel = tunnelTCPConn
