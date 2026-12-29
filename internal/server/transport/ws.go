@@ -15,6 +15,7 @@ import (
 
 	"github.com/musix/backhaul/config"
 	"github.com/musix/backhaul/internal/security"
+	"github.com/musix/backhaul/internal/runtimecfg"
 	"github.com/musix/backhaul/internal/utils"
 	"github.com/musix/backhaul/internal/utils/handlers"
 	"github.com/musix/backhaul/internal/utils/network"
@@ -48,6 +49,7 @@ type WsConfig struct {
 	SnifferLog   string
 	TLSCertFile  string // Path to the TLS certificate file
 	TLSKeyFile   string // Path to the TLS key file
+	RuntimeSettings *runtimecfg.Manager
 	TunnelStatus string
 	Token        string
 	Ports        []string
