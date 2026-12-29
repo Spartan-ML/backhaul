@@ -83,6 +83,29 @@ func resizePool(ctx context.Context, current, desired int, controlFlow chan stru
 	return current
 }
 
+// replenishPool restores the configured number of reserved tunnel workers after
+// dial failures or unexpected tunnel exits. Attempts are bounded per maintenance
+// tick so an endpoint that is continuously unavailable cannot create a tight loop.
+func replenishPool(target int, inUse *int32, launch func() bool) int {
+	if target < 0 {
+		target = 0
+	}
+	if target > maxDynamicPoolConnections {
+		target = maxDynamicPoolConnections
+	}
+	launched := 0
+	for attempts := 0; attempts < target; attempts++ {
+		if atomic.LoadInt32(inUse) >= int32(target) {
+			break
+		}
+		if !launch() {
+			break
+		}
+		launched++
+	}
+	return launched
+}
+
 func currentRuntimeValues(manager *runtimecfg.Manager, fallback runtimecfg.Values) runtimecfg.Values {
 	if manager == nil {
 		return fallback
