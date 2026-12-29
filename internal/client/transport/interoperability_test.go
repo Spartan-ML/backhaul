@@ -360,7 +360,7 @@ func TestTCPMuxTransportForwardsPayloadEndToEnd(t *testing.T) {
 	runTCPServiceIntegration(t, func(ctx context.Context, controlAddr, publicPort, remoteAddr string, _ interoperabilityPKI, serverTLS, clientTLS *tls.Config, logger *logrus.Logger) (<-chan struct{}, <-chan struct{}) {
 		server := servertransport.NewTcpMuxServer(ctx, &servertransport.TcpMuxConfig{
 			BindAddr: controlAddr, TLSConfig: serverTLS, Token: interoperabilityToken,
-			Ports: []string{fmt.Sprintf("%s=%s", publicPort, remoteAddr)},
+			Ports:       []string{fmt.Sprintf("%s=%s", publicPort, remoteAddr)},
 			ChannelSize: 8, KeepAlive: time.Second, Heartbeat: time.Second,
 			MuxCon: 1, MuxVersion: 1, MaxFrameSize: 32768,
 			MaxReceiveBuffer: 4 << 20, MaxStreamBuffer: 4 << 20,
