@@ -1,0 +1,204 @@
+package runtimecfg
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+)
+
+type Profile string
+
+const (
+	ProfileLatency    Profile = "latency"
+	ProfileBalanced   Profile = "balanced"
+	ProfileThroughput Profile = "throughput"
+)
+
+const (
+	MaxPoolTarget       = 128
+	MaxSocketBufferSize = 64 << 20
+	MaxMSS              = 65535
+)
+
+type Policy struct {
+	Enabled           bool
+	Profile           Profile
+	MinPoolTarget     int
+	MaxPoolTarget     int
+	MinRetryInterval  time.Duration
+	MaxRetryInterval  time.Duration
+	MinKeepAlive      time.Duration
+	MaxKeepAlive      time.Duration
+	MinHeartbeat      time.Duration
+	MaxHeartbeat      time.Duration
+	Cooldown          time.Duration
+}
+
+type Values struct {
+	PoolTarget         int
+	RetryInterval      time.Duration
+	KeepAlive          time.Duration
+	Heartbeat          time.Duration
+	SocketReceiveBuffer int
+	SocketSendBuffer    int
+	MSS                 int
+}
+
+type Snapshot struct {
+	Revision uint64
+	Policy   Policy
+	Values   Values
+}
+
+type Manager struct {
+	mu          sync.RWMutex
+	current     Snapshot
+	nextID      uint64
+	subscribers map[uint64]chan Snapshot
+}
+
+func NewManager(policy Policy, values Values) (*Manager, error) {
+	if policy.Profile == "" {
+		policy.Profile = ProfileBalanced
+	}
+	if err := validatePolicy(policy); err != nil {
+		return nil, err
+	}
+	if err := validateValues(policy, values); err != nil {
+		return nil, err
+	}
+	return &Manager{
+		current: Snapshot{Revision: 1, Policy: policy, Values: values},
+		subscribers: make(map[uint64]chan Snapshot),
+	}, nil
+}
+
+func (m *Manager) Snapshot() Snapshot {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.current
+}
+
+func (m *Manager) UpdateValues(values Values) (Snapshot, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := validateValues(m.current.Policy, values); err != nil {
+		return Snapshot{}, err
+	}
+	if values == m.current.Values {
+		return m.current, nil
+	}
+	m.current.Revision++
+	m.current.Values = values
+	m.publishLocked()
+	return m.current, nil
+}
+
+func (m *Manager) UpdatePolicy(policy Policy) (Snapshot, error) {
+	if policy.Profile == "" {
+		policy.Profile = ProfileBalanced
+	}
+	if err := validatePolicy(policy); err != nil {
+		return Snapshot{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := validateValues(policy, m.current.Values); err != nil {
+		return Snapshot{}, fmt.Errorf("new policy excludes current runtime values: %w", err)
+	}
+	if policy == m.current.Policy {
+		return m.current, nil
+	}
+	m.current.Revision++
+	m.current.Policy = policy
+	m.publishLocked()
+	return m.current, nil
+}
+
+// Subscribe returns a one-element, latest-value channel. Slow consumers skip
+// stale snapshots rather than blocking transport or controller goroutines.
+func (m *Manager) Subscribe(ctx context.Context) <-chan Snapshot {
+	updates := make(chan Snapshot, 1)
+	m.mu.Lock()
+	m.nextID++
+	id := m.nextID
+	m.subscribers[id] = updates
+	updates <- m.current
+	m.mu.Unlock()
+
+	go func() {
+		<-ctx.Done()
+		m.mu.Lock()
+		delete(m.subscribers, id)
+		m.mu.Unlock()
+	}()
+	return updates
+}
+
+func (m *Manager) publishLocked() {
+	for _, subscriber := range m.subscribers {
+		select {
+		case subscriber <- m.current:
+		default:
+			select {
+			case <-subscriber:
+			default:
+			}
+			subscriber <- m.current
+		}
+	}
+}
+
+func validatePolicy(policy Policy) error {
+	switch policy.Profile {
+	case ProfileLatency, ProfileBalanced, ProfileThroughput:
+	default:
+		return fmt.Errorf("unsupported adaptive profile %q", policy.Profile)
+	}
+	if policy.MinPoolTarget < 1 || policy.MaxPoolTarget < policy.MinPoolTarget || policy.MaxPoolTarget > MaxPoolTarget {
+		return fmt.Errorf("pool bounds must satisfy 1 <= min <= max <= %d", MaxPoolTarget)
+	}
+	if !validDurationBounds(policy.MinRetryInterval, policy.MaxRetryInterval, time.Hour) {
+		return fmt.Errorf("retry interval bounds must be positive, ordered, and no greater than one hour")
+	}
+	if !validDurationBounds(policy.MinKeepAlive, policy.MaxKeepAlive, 24*time.Hour) {
+		return fmt.Errorf("keepalive bounds must be positive, ordered, and no greater than 24 hours")
+	}
+	if !validDurationBounds(policy.MinHeartbeat, policy.MaxHeartbeat, time.Hour) {
+		return fmt.Errorf("heartbeat bounds must be positive, ordered, and no greater than one hour")
+	}
+	if policy.Cooldown < 0 || policy.Cooldown > 24*time.Hour {
+		return fmt.Errorf("adaptive cooldown must be between zero and 24 hours")
+	}
+	return nil
+}
+
+func validateValues(policy Policy, values Values) error {
+	if values.PoolTarget < policy.MinPoolTarget || values.PoolTarget > policy.MaxPoolTarget {
+		return fmt.Errorf("pool target %d is outside policy bounds [%d,%d]", values.PoolTarget, policy.MinPoolTarget, policy.MaxPoolTarget)
+	}
+	if values.RetryInterval < policy.MinRetryInterval || values.RetryInterval > policy.MaxRetryInterval {
+		return fmt.Errorf("retry interval %s is outside policy bounds [%s,%s]", values.RetryInterval, policy.MinRetryInterval, policy.MaxRetryInterval)
+	}
+	if values.KeepAlive < policy.MinKeepAlive || values.KeepAlive > policy.MaxKeepAlive {
+		return fmt.Errorf("keepalive %s is outside policy bounds [%s,%s]", values.KeepAlive, policy.MinKeepAlive, policy.MaxKeepAlive)
+	}
+	if values.Heartbeat < policy.MinHeartbeat || values.Heartbeat > policy.MaxHeartbeat {
+		return fmt.Errorf("heartbeat %s is outside policy bounds [%s,%s]", values.Heartbeat, policy.MinHeartbeat, policy.MaxHeartbeat)
+	}
+	if values.SocketReceiveBuffer < 0 || values.SocketReceiveBuffer > MaxSocketBufferSize {
+		return fmt.Errorf("socket receive buffer must be between zero and %d bytes", MaxSocketBufferSize)
+	}
+	if values.SocketSendBuffer < 0 || values.SocketSendBuffer > MaxSocketBufferSize {
+		return fmt.Errorf("socket send buffer must be between zero and %d bytes", MaxSocketBufferSize)
+	}
+	if values.MSS < 0 || values.MSS > MaxMSS {
+		return fmt.Errorf("MSS must be between zero and %d", MaxMSS)
+	}
+	return nil
+}
+
+func validDurationBounds(minimum, maximum, limit time.Duration) bool {
+	return minimum > 0 && maximum >= minimum && maximum <= limit
+}
