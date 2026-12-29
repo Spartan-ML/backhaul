@@ -24,8 +24,8 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/musix/backhaul/config"
-	servertransport "github.com/musix/backhaul/internal/server/transport"
 	"github.com/musix/backhaul/internal/security"
+	servertransport "github.com/musix/backhaul/internal/server/transport"
 	"github.com/musix/backhaul/internal/utils"
 	clientnetwork "github.com/musix/backhaul/internal/utils/network"
 	"github.com/sirupsen/logrus"
@@ -781,8 +781,8 @@ func TestUDPTransportForwardsDatagramsEndToEnd(t *testing.T) {
 	logger.SetLevel(logrus.ErrorLevel)
 	server := servertransport.NewUDPServer(ctx, &servertransport.UdpConfig{
 		BindAddr: controlAddr, TLSConfig: serverTLS, DTLSOptions: serverDTLSOptions,
-		Token: interoperabilityToken,
-		Ports: []string{fmt.Sprintf("%s=%s", publicAddr, echoListener.LocalAddr().String())},
+		Token:     interoperabilityToken,
+		Ports:     []string{fmt.Sprintf("%s=%s", publicAddr, echoListener.LocalAddr().String())},
 		Heartbeat: time.Second, ChannelSize: 8,
 	}, logger)
 	client := NewUDPClient(ctx, &UdpConfig{
