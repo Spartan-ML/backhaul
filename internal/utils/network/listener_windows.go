@@ -31,9 +31,9 @@ func ListenWithBuffers(network, address string, rcvBufSize, sndBufSize, _ int, k
 			return setSocketOption(raw, "TCP_NODELAY", syscall.IPPROTO_TCP, syscall.TCP_NODELAY, tcpNoDelay)
 		},
 		KeepAliveConfig: net.KeepAliveConfig{
-			Enable:  true,
+			Enable:   true,
 			Interval: keepAlivePeriod,
-			Count:   9,
+			Count:    9,
 		},
 	}
 
