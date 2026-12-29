@@ -10,9 +10,8 @@ type Telemetry struct {
 	RTT                time.Duration
 	RTTVariation        time.Duration
 	ThroughputBPS      uint64
-	ActiveConnections  int
-	PoolTarget         int
-	DialAttempts       uint64
+	ActiveConnections int
+	DialAttempts      uint64
 	DialFailures       uint64
 }
 
@@ -41,7 +40,7 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 	if c == nil || c.manager == nil {
 		return Snapshot{}, false, fmt.Errorf("adaptive controller requires a runtime settings manager")
 	}
-	if sample.ActiveConnections < 0 || sample.PoolTarget < 0 || sample.DialFailures > sample.DialAttempts {
+	if sample.ActiveConnections < 0 || sample.DialFailures > sample.DialAttempts {
 		return Snapshot{}, false, fmt.Errorf("invalid transport telemetry")
 	}
 
@@ -55,9 +54,6 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 
 	failureRate := c.failureRate(sample)
 	target := current.Values.PoolTarget
-	if sample.PoolTarget > 0 {
-		target = sample.PoolTarget
-	}
 	if target < current.Policy.MinPoolTarget {
 		target = current.Policy.MinPoolTarget
 	}
@@ -93,6 +89,9 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 			highThreshold = 0.90
 		} else if current.Policy.Profile == ProfileThroughput {
 			highThreshold = 0.70
+			if sample.ThroughputBPS >= 10<<20 {
+				highThreshold = 0.60
+			}
 		}
 		if utilization >= highThreshold {
 			c.highLoadSamples++
