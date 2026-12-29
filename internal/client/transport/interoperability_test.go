@@ -848,4 +848,5 @@ func TestUDPTransportForwardsDatagramsEndToEnd(t *testing.T) {
 			t.Fatal("UDP tunnel did not become ready and echo a datagram before timeout")
 		}
 		time.Sleep(50 * time.Millisecond)
-	}}
+	}
+}
