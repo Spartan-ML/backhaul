@@ -397,7 +397,10 @@ func (c *WsMuxTransport) handleSession(tunnelConn *websocket.Conn) {
 				continue
 			}
 
-			c.launch(func() { c.localDialer(stream, remoteAddr) })
+			if !c.launch(func() { c.localDialer(stream, remoteAddr) }) {
+				_ = stream.Close()
+				return
+			}
 		}
 	}
 }
