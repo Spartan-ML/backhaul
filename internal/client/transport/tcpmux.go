@@ -434,8 +434,10 @@ func (c *TcpMuxTransport) handleSession(tunnelConn net.Conn) {
 	session, err := smux.Server(tunnelConn, c.smuxConfig)
 	if err != nil {
 		c.logger.Errorf("failed to create mux session: %v", err)
+		_ = tunnelConn.Close()
 		return
 	}
+	defer session.Close()
 
 	for {
 		select {
@@ -445,7 +447,6 @@ func (c *TcpMuxTransport) handleSession(tunnelConn net.Conn) {
 			stream, err := session.AcceptStream()
 			if err != nil {
 				c.logger.Trace("session is closed: ", err)
-				session.Close()
 				return
 			}
 
