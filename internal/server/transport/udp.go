@@ -544,9 +544,9 @@ func (s *UdpTransport) readTunnelConn(conn *TunnelUDPConn) {
 			s.logger.Warnf("dropping oversized DTLS datagram (%d bytes, maximum %d)", n, maxDTLSPayloadSize)
 			continue
 		}
-		if n == 0 {
-			continue
-		}
+		// A zero-length UDP datagram is valid and must be forwarded just like
+		// any other datagram. append preserves an empty payload as a nil slice,
+		// which remains a valid value on the payload channel.
 		packet := append([]byte(nil), buf[:n]...)
 		select {
 		case <-conn.done:
