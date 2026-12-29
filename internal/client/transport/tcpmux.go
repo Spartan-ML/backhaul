@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/musix/backhaul/internal/security"
+	"github.com/musix/backhaul/internal/runtimecfg"
 	"github.com/musix/backhaul/internal/utils"
 	"github.com/musix/backhaul/internal/utils/handlers"
 	"github.com/musix/backhaul/internal/utils/network"
@@ -58,6 +59,7 @@ type TcpMuxConfig struct {
 	MSS              int
 	SO_RCVBUF        int
 	SO_SNDBUF        int
+	RuntimeSettings *runtimecfg.Manager
 }
 
 func NewMuxClient(parentCtx context.Context, config *TcpMuxConfig, logger *logrus.Logger) *TcpMuxTransport {
