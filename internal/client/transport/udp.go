@@ -494,31 +494,41 @@ func (c *UdpTransport) localDialer(remoteAddr string, port int, tunConn net.Conn
 		_ = tunConn.Close()
 	})
 	defer stopClose()
+	startedAt := time.Now()
+	var lastActivity atomic.Int64
+	lastActivity.Store(0)
 	done := make(chan struct{})
 	if !c.launch(func() {
 		defer close(done)
-		c.udpCopy(remoteConn, tunConn, port)
+		c.udpCopy(remoteConn, tunConn, port, startedAt, &lastActivity)
+		_ = tunConn.Close()
+		_ = remoteConn.Close()
 	}) {
 		close(done)
 		_ = remoteConn.Close()
 		_ = tunConn.Close()
 		return
 	}
-	c.udpCopy(tunConn, remoteConn, port)
+	c.udpCopy(tunConn, remoteConn, port, startedAt, &lastActivity)
 	_ = tunConn.Close()
+	_ = remoteConn.Close()
 	<-done
 }
 
-func (c *UdpTransport) udpCopy(srcConn, dstConn net.Conn, port int) {
+func (c *UdpTransport) udpCopy(srcConn, dstConn net.Conn, port int, startedAt time.Time, lastActivity *atomic.Int64) {
 	buf := make([]byte, maxUDPReadBufferSize)
 	for {
-		if err := srcConn.SetReadDeadline(time.Now().Add(60 * time.Second)); err != nil {
+		lastActive := time.Duration(lastActivity.Load())
+		if err := srcConn.SetReadDeadline(startedAt.Add(lastActive + 60*time.Second)); err != nil {
 			c.logger.Debugf("failed to set UDP/DTLS read deadline: %v", err)
 			return
 		}
 		n, err := srcConn.Read(buf)
 		if err != nil {
 			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+				if time.Since(startedAt)-time.Duration(lastActivity.Load()) < 60*time.Second {
+					continue
+				}
 				return
 			}
 			c.logger.Debugf("UDP/DTLS read failed: %v", err)
@@ -543,6 +553,7 @@ func (c *UdpTransport) udpCopy(srcConn, dstConn net.Conn, port int) {
 		if c.config.Sniffer {
 			c.usageMonitor.AddOrUpdatePort(port, uint64(written))
 		}
+		lastActivity.Store(time.Since(startedAt).Nanoseconds())
 	}
 }
 
