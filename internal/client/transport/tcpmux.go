@@ -385,7 +385,6 @@ func (c *TcpMuxTransport) channelHandler() {
 func (c *TcpMuxTransport) tunnelDialer() {
 	c.logger.Debugf("initiating new tunnel connection to address %s", c.config.RemoteAddr)
 
-	values := currentRuntimeValues(c.config.RuntimeSettings, runtimecfg.Values{KeepAlive: values.KeepAlive})
 	values := currentRuntimeValues(c.config.RuntimeSettings, runtimecfg.Values{KeepAlive: c.config.KeepAlive, SocketReceiveBuffer: c.config.SO_RCVBUF, SocketSendBuffer: c.config.SO_SNDBUF, MSS: c.config.MSS})
 	// Dial to the tunnel server
 	rawConn, err := network.TcpDialer(c.ctx, c.config.RemoteAddr, "", c.config.DialTimeOut, values.KeepAlive, c.config.Nodelay, 3, values.SocketReceiveBuffer, values.SocketSendBuffer, values.MSS)
@@ -452,6 +451,7 @@ func (c *TcpMuxTransport) localDialer(stream *smux.Stream, remoteAddr string) {
 		return
 	}
 
+	values := currentRuntimeValues(c.config.RuntimeSettings, runtimecfg.Values{KeepAlive: c.config.KeepAlive, SocketReceiveBuffer: c.config.SO_RCVBUF, SocketSendBuffer: c.config.SO_SNDBUF, MSS: c.config.MSS})
 	var sendBuf, recvBuf int
 
 	if strings.Contains(resolvedAddr, "127.0.0.1") {
@@ -464,7 +464,6 @@ func (c *TcpMuxTransport) localDialer(stream *smux.Stream, remoteAddr string) {
 		recvBuf = values.SocketReceiveBuffer
 	}
 
-	values := currentRuntimeValues(c.config.RuntimeSettings, runtimecfg.Values{KeepAlive: c.config.KeepAlive, SocketReceiveBuffer: c.config.SO_RCVBUF, SocketSendBuffer: c.config.SO_SNDBUF, MSS: c.config.MSS})
 	localConnection, err := network.TcpDialer(c.ctx, resolvedAddr, "", c.config.DialTimeOut, values.KeepAlive, true, 1, recvBuf, sendBuf, values.MSS)
 	if err != nil {
 		c.logger.Errorf("local dialer: %v", err)
