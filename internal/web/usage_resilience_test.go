@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -38,6 +39,35 @@ func TestPersistUsageRetainsPendingCountersWhenExistingFileIsCorrupt(t *testing.
 	}
 	if string(data) != "{corrupt" {
 		t.Fatalf("corrupt source file was unexpectedly replaced: %q", data)
+	}
+}
+
+func TestPersistUsageRetainsPendingCountersWhenDirectoryIsNotWritable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX directory permission semantics are required")
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "usage.json")
+	usage := newTestUsage(path)
+	usage.AddOrUpdatePort(443, 4096)
+
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Skipf("cannot restrict temporary directory permissions: %v", err)
+	}
+	defer func() {
+		_ = os.Chmod(dir, 0700)
+	}()
+	if err := os.WriteFile(filepath.Join(dir, "permission-probe"), []byte("probe"), 0600); err == nil {
+		t.Skip("filesystem does not enforce directory write permissions for this test process")
+	}
+
+	if err := usage.persistUsageData(); err == nil {
+		t.Fatal("usage persistence succeeded in a non-writable directory")
+	}
+	pending := usage.snapshotPendingUsage()
+	if len(pending) != 1 || pending[0] != (PortUsage{Port: 443, Usage: 4096}) {
+		t.Fatalf("pending counters lost after filesystem write failure: %#v", pending)
 	}
 }
 
