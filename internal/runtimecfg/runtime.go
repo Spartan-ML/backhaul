@@ -149,6 +149,9 @@ func (m *Manager) Subscribe(ctx context.Context) <-chan Snapshot {
 
 	updates := make(chan Snapshot, 1)
 	m.mu.Lock()
+	if m.subscribers == nil {
+		m.subscribers = make(map[uint64]chan Snapshot)
+	}
 	m.nextID++
 	id := m.nextID
 	m.subscribers[id] = updates
