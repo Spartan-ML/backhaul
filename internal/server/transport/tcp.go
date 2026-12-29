@@ -382,7 +382,7 @@ func (s *TcpTransport) handleTunnelConn(conn net.Conn) {
 		return
 	}
 
-	secureConn, handshakeErr := completeServerTLSHandshake(s.ctx, conn)
+	secureConn, handshakeErr := completeServerTLSHandshake(s.ctx, conn, s.config.TLSConfig)
 	if handshakeErr != nil {
 		if s.ctx.Err() == nil {
 			s.logger.Debugf("rejecting tunnel connection from %s: %v", conn.RemoteAddr(), handshakeErr)
