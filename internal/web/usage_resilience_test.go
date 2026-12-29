@@ -69,6 +69,20 @@ func TestPersistUsageRetainsPendingCountersWhenDirectoryIsNotWritable(t *testing
 	if len(pending) != 1 || pending[0] != (PortUsage{Port: 443, Usage: 4096}) {
 		t.Fatalf("pending counters lost after filesystem write failure: %#v", pending)
 	}
+
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatalf("restore directory permissions: %v", err)
+	}
+	if err := usage.persistUsageData(); err != nil {
+		t.Fatalf("retry usage persistence after permissions recover: %v", err)
+	}
+	persisted, err := readUsageFile(path)
+	if err != nil {
+		t.Fatalf("read recovered usage file: %v", err)
+	}
+	if len(persisted) != 1 || persisted[0] != (PortUsage{Port: 443, Usage: 4096}) {
+		t.Fatalf("recovered usage data = %#v, want the pending counters", persisted)
+	}
 }
 
 func TestReadUsageFileMissingAndEmpty(t *testing.T) {
