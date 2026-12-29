@@ -538,9 +538,6 @@ func (c *UdpTransport) udpCopy(srcConn, dstConn net.Conn, port int, startedAt ti
 			c.logger.Warnf("dropping oversized UDP/DTLS datagram (%d bytes, maximum %d)", n, maxDTLSPayloadSize)
 			continue
 		}
-		if n == 0 {
-			continue
-		}
 		written, err := dstConn.Write(buf[:n])
 		if err != nil {
 			c.logger.Debugf("UDP/DTLS write failed: %v", err)
