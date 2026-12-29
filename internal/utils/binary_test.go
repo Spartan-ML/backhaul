@@ -3,8 +3,8 @@ package utils
 import (
 	"net"
 	"strings"
-	"time"
 	"testing"
+	"time"
 )
 
 type limitedWriteConn struct {
