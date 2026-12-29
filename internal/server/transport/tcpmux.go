@@ -710,14 +710,21 @@ func (s *TcpMuxTransport) handleLoop() {
 		case session := <-s.tunnelChannel:
 			// +1 for session counter
 			atomic.AddInt32(&s.sessionCounter, 1)
-			s.launch(func() {
+			if !s.launch(func() {
 				select {
 				case <-s.ctx.Done():
 					_ = session.Close()
 				case <-session.CloseChan():
 				}
-			})
-			s.launch(func() { s.handleSession(session) })
+			}) {
+				atomic.AddInt32(&s.sessionCounter, -1)
+				_ = session.Close()
+				continue
+			}
+			if !s.launch(func() { s.handleSession(session) }) {
+				atomic.AddInt32(&s.sessionCounter, -1)
+				_ = session.Close()
+			}
 		}
 	}
 }
@@ -781,11 +788,16 @@ func (s *TcpMuxTransport) handleSession(session *smux.Session) {
 			}
 
 			// Handle data exchange between connections
-			s.launch(func() {
+			if !s.launch(func() {
 				handlers.TCPConnectionHandler(s.ctx, s.config.ProxyProtocol, incomingConn.conn, stream, s.logger, s.usageMonitor, incomingConn.conn.LocalAddr().(*net.TCPAddr).Port, s.config.Sniffer)
 				atomic.AddInt32(&s.streamCounter, -1)
 				<-counter
-			})
+			}) {
+				_ = incomingConn.conn.Close()
+				_ = stream.Close()
+				atomic.AddInt32(&s.streamCounter, -1)
+				<-counter
+			}
 		}
 	}
 }
