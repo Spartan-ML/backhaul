@@ -65,3 +65,10 @@ func resizePool(ctx context.Context, current, desired int, controlFlow chan stru
 	}
 	return current
 }
+
+func currentRuntimeValues(manager *runtimecfg.Manager, fallback runtimecfg.Values) runtimecfg.Values {
+	if manager == nil {
+		return fallback
+	}
+	return manager.Snapshot().Values
+}
