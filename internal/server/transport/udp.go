@@ -260,7 +260,7 @@ func (s *UdpTransport) handleControlConnection(conn net.Conn, listener net.Liste
 }
 
 func (s *UdpTransport) channelHandler() {
-	heartbeatInterval := s.config.Heartbeat
+	heartbeatInterval := effectiveHeartbeatInterval(s.config.Heartbeat)
 	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
 	var runtimeUpdates <-chan runtimecfg.Snapshot
@@ -274,13 +274,6 @@ func (s *UdpTransport) channelHandler() {
 	s.launch(func() {
 		for {
 			select {
-			case snapshot := <-runtimeUpdates:
-			if snapshot.Values.Heartbeat > 0 && snapshot.Values.Heartbeat != heartbeatInterval {
-				heartbeatInterval = snapshot.Values.Heartbeat
-				ticker.Reset(heartbeatInterval)
-				s.logger.Infof("runtime heartbeat interval applied: %s", heartbeatInterval)
-			}
-
 		case <-s.ctx.Done():
 				return
 			default:
@@ -312,6 +305,12 @@ func (s *UdpTransport) channelHandler() {
 
 	for {
 		select {
+		case snapshot, ok := <-runtimeUpdates:
+			if ok && snapshot.Values.Heartbeat > 0 && snapshot.Values.Heartbeat != heartbeatInterval {
+				heartbeatInterval = snapshot.Values.Heartbeat
+				ticker.Reset(heartbeatInterval)
+				s.logger.Infof("runtime heartbeat interval applied: %s", heartbeatInterval)
+			}
 		case <-s.ctx.Done():
 			_ = utils.SendBinaryByte(s.controlChannel, utils.SG_Closed)
 			return
