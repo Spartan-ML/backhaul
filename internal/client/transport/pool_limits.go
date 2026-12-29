@@ -93,8 +93,12 @@ func replenishPool(target int, inUse *int32, launch func() bool) int {
 	if target > maxDynamicPoolConnections {
 		target = maxDynamicPoolConnections
 	}
+	missing := target - int(atomic.LoadInt32(inUse))
+	if missing <= 0 {
+		return 0
+	}
 	launched := 0
-	for attempts := 0; attempts < target; attempts++ {
+	for attempts := 0; attempts < missing; attempts++ {
 		if atomic.LoadInt32(inUse) >= int32(target) {
 			break
 		}
