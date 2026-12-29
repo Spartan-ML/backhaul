@@ -13,8 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/musix/backhaul/internal/security"
 	"github.com/musix/backhaul/internal/runtimecfg"
+	"github.com/musix/backhaul/internal/security"
 	"github.com/musix/backhaul/internal/utils"
 	"github.com/musix/backhaul/internal/utils/handlers"
 	"github.com/musix/backhaul/internal/utils/network"
@@ -42,23 +42,23 @@ type TcpTransport struct {
 }
 
 type TcpConfig struct {
-	BindAddr      string
-	TLSConfig     *tls.Config
-	Token         string
-	SnifferLog    string
-	TunnelStatus  string
-	Ports         []string
-	Nodelay       bool
-	Sniffer       bool
-	KeepAlive     time.Duration
-	Heartbeat     time.Duration // in seconds
-	ChannelSize   int
-	WebPort       int
-	AcceptUDP     bool
-	MSS           int
-	SO_RCVBUF     int
-	SO_SNDBUF     int
-	ProxyProtocol bool
+	BindAddr        string
+	TLSConfig       *tls.Config
+	Token           string
+	SnifferLog      string
+	TunnelStatus    string
+	Ports           []string
+	Nodelay         bool
+	Sniffer         bool
+	KeepAlive       time.Duration
+	Heartbeat       time.Duration // in seconds
+	ChannelSize     int
+	WebPort         int
+	AcceptUDP       bool
+	MSS             int
+	SO_RCVBUF       int
+	SO_SNDBUF       int
+	ProxyProtocol   bool
 	RuntimeSettings *runtimecfg.Manager
 }
 
