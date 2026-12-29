@@ -107,7 +107,7 @@ func ResolveRemoteAddr(remoteAddr string) (int, string, error) {
 }
 
 func parsePort(value string) (int, error) {
-	port, err := strconv.Atoi(value)
+	port, err := strconv.Atoi(strings.TrimSpace(value))
 	if err != nil || port < 1 || port > 65535 {
 		return 0, fmt.Errorf("invalid port %q: expected an integer between 1 and 65535", value)
 	}
