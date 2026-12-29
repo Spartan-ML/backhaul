@@ -2,15 +2,15 @@ package transport
 
 import (
 	"bytes"
-	"context"
-	"io"
 	"crypto/ed25519"
+	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"os"
@@ -219,7 +219,6 @@ func TestServerControlPlaneInteroperabilityMatrix(t *testing.T) {
 	}
 }
 
-
 func reserveTCPAddress(t *testing.T) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -283,7 +282,7 @@ func TestTCPTransportForwardsPayloadEndToEnd(t *testing.T) {
 
 	server := servertransport.NewTCPServer(ctx, &servertransport.TcpConfig{
 		BindAddr: controlAddr, TLSConfig: serverTLS, Token: interoperabilityToken,
-		Ports: []string{fmt.Sprintf("%s=%s", publicPort, echoListener.Addr().String())},
+		Ports:       []string{fmt.Sprintf("%s=%s", publicPort, echoListener.Addr().String())},
 		ChannelSize: 8, KeepAlive: time.Second, Heartbeat: time.Second, Nodelay: true,
 	}, logger)
 	client := NewTCPClient(ctx, &TcpConfig{
