@@ -754,7 +754,11 @@ func TestUDPTransportForwardsDatagramsEndToEnd(t *testing.T) {
 	}()
 
 	controlAddr := reserveTCPAddress(t)
-	publicAddr := reserveUDPAddress(t)
+	_, publicPort, err := net.SplitHostPort(reserveUDPAddress(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicAddr := net.JoinHostPort("127.0.0.1", publicPort)
 	serverTLS := &tls.Config{
 		MinVersion:   tls.VersionTLS13,
 		Certificates: []tls.Certificate{pki.pair},
@@ -782,7 +786,7 @@ func TestUDPTransportForwardsDatagramsEndToEnd(t *testing.T) {
 	server := servertransport.NewUDPServer(ctx, &servertransport.UdpConfig{
 		BindAddr: controlAddr, TLSConfig: serverTLS, DTLSOptions: serverDTLSOptions,
 		Token:     interoperabilityToken,
-		Ports:     []string{fmt.Sprintf("%s=%s", publicAddr, echoListener.LocalAddr().String())},
+		Ports:     []string{fmt.Sprintf("%s=%s", publicPort, echoListener.LocalAddr().String())},
 		Heartbeat: time.Second, ChannelSize: 8,
 	}, logger)
 	client := NewUDPClient(ctx, &UdpConfig{
