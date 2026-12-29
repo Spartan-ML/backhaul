@@ -991,9 +991,8 @@ func (s *UdpTransport) udpTunnelCopy(from *TunnelUDPConn, to *LocalUDPConn, acti
 			if !ok {
 				return
 			}
-			if len(data) == 0 {
-				continue
-			}
+			// A zero-length UDP datagram is valid traffic. Forward it and
+			// refresh the shared idle timer just like any other datagram.
 			n, err := to.listener.WriteToUDP(data, to.addr)
 			if err != nil {
 				s.logger.Debugf("failed to forward DTLS payload to local UDP peer %s: %v", to.addr, err)
