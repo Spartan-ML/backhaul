@@ -29,6 +29,8 @@ type WsTransport struct {
 	logger          *logrus.Logger
 	controlChannel  *websocket.Conn
 	restartMutex    sync.Mutex
+	launchMu        sync.Mutex
+	stopping        bool
 	wg              sync.WaitGroup
 	usageMonitor    *web.Usage
 	poolConnections int32
@@ -77,16 +79,26 @@ func NewWSClient(parentCtx context.Context, config *WsConfig, logger *logrus.Log
 	return client
 }
 
-func (c *WsTransport) launch(task func()) {
+func (c *WsTransport) launch(task func()) bool {
+	c.launchMu.Lock()
+	if c.stopping {
+		c.launchMu.Unlock()
+		return false
+	}
 	c.wg.Add(1)
+	c.launchMu.Unlock()
 	go func() {
 		defer c.wg.Done()
 		task()
 	}()
+	return true
 }
 
 func (c *WsTransport) Start() {
 	for {
+		c.launchMu.Lock()
+		c.stopping = false
+		c.launchMu.Unlock()
 		cycleCtx, cycleCancel := context.WithCancel(c.parentctx)
 		c.restartMutex.Lock()
 		c.ctx = cycleCtx
@@ -108,6 +120,9 @@ func (c *WsTransport) Start() {
 		c.launch(c.channelDialer)
 
 		<-cycleCtx.Done()
+		c.launchMu.Lock()
+		c.stopping = true
+		c.launchMu.Unlock()
 		c.wg.Wait()
 		if c.parentctx.Err() != nil {
 			return
