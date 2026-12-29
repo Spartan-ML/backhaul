@@ -87,7 +87,7 @@ func NewTcpMuxServer(parentCtx context.Context, config *TcpMuxConfig, logger *lo
 		cancel:           cancel,
 		logger:           logger,
 		tunnelChannel:    make(chan *smux.Session, config.ChannelSize),
-		handshakeChannel: make(chan net.Conn),
+		handshakeChannel: make(chan net.Conn, 1),
 		localChannel:     make(chan LocalTCPConn, config.ChannelSize),
 		reqNewConnChan:   make(chan struct{}, config.ChannelSize),
 		controlChannel:   nil, // will be set when a control connection is established
@@ -128,7 +128,7 @@ func (s *TcpMuxTransport) Start() {
 		s.restartMutex.Unlock()
 
 		s.tunnelChannel = make(chan *smux.Session, s.config.ChannelSize)
-		s.handshakeChannel = make(chan net.Conn)
+		s.handshakeChannel = make(chan net.Conn, 1)
 		s.localChannel = make(chan LocalTCPConn, s.config.ChannelSize)
 		s.reqNewConnChan = make(chan struct{}, s.config.ChannelSize)
 		s.streamCounter = 0
