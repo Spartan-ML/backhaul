@@ -135,10 +135,11 @@ func (c *WsTransport) channelDialer() {
 		case <-c.ctx.Done():
 			return
 		default:
-			tunnelWSConn, err := network.WebSocketDialer(c.ctx, c.config.RemoteAddr, c.config.EdgeIP, "/channel", c.config.DialTimeOut, c.config.KeepAlive, true, c.config.Token, c.config.Mode, 3, 0, 0, c.config.TLSConfig)
+			values := currentRuntimeValues(c.config.RuntimeSettings, runtimecfg.Values{RetryInterval: values.RetryInterval, KeepAlive: values.KeepAlive})
+			tunnelWSConn, err := network.WebSocketDialer(c.ctx, c.config.RemoteAddr, c.config.EdgeIP, "/channel", c.config.DialTimeOut, values.KeepAlive, true, c.config.Token, c.config.Mode, 3, 0, 0, c.config.TLSConfig)
 			if err != nil {
 				c.logger.Errorf("control channel dialer: %v", err)
-				if !network.SleepContext(c.ctx, c.config.RetryInterval) {
+				if !network.SleepContext(c.ctx, values.RetryInterval) {
 					return
 				}
 				continue
