@@ -430,7 +430,7 @@ func TestWebSocketMuxTransportForwardsPayloadEndToEnd(t *testing.T) {
 				server := servertransport.NewWSMuxServer(ctx, &servertransport.WsMuxConfig{
 					BindAddr: controlAddr, TLSConfig: serverTLS, TLSCertFile: pki.certFile,
 					TLSKeyFile: pki.keyFile, Token: interoperabilityToken,
-					Ports: []string{fmt.Sprintf("%s=%s", publicPort, remoteAddr)},
+					Ports:       []string{fmt.Sprintf("%s=%s", publicPort, remoteAddr)},
 					ChannelSize: 8, KeepAlive: time.Second, Heartbeat: time.Second,
 					MuxCon: 1, MuxVersion: 1, MaxFrameSize: 32768,
 					MaxReceiveBuffer: 4 << 20, MaxStreamBuffer: 4 << 20, Mode: mode,
