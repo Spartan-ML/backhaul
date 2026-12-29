@@ -3,6 +3,7 @@ package transport
 import (
 	"sync"
 	"sync/atomic"
+	"runtime"
 	"testing"
 )
 
@@ -42,4 +43,29 @@ func TestPoolReservationSustainedConcurrentChurn(t *testing.T) {
 	if got := atomic.LoadInt32(&peak); got > maxDynamicPoolConnections {
 		t.Fatalf("peak pool slots = %d, exceeds hard limit %d", got, maxDynamicPoolConnections)
 	}
+}
+
+func BenchmarkPoolReservation(b *testing.B) {
+	var inUse int32
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if !reservePoolSlot(&inUse) {
+			b.Fatal("pool reservation unexpectedly rejected a serial benchmark operation")
+		}
+		releasePoolSlot(&inUse)
+	}
+}
+
+func BenchmarkPoolReservationParallel(b *testing.B) {
+	var inUse int32
+	b.ReportAllocs()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			for !reservePoolSlot(&inUse) {
+				runtime.Gosched()
+			}
+			releasePoolSlot(&inUse)
+		}
+	})
 }
