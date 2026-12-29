@@ -32,6 +32,9 @@ type Client struct {
 }
 
 func NewClient(cfg *config.ClientConfig, parentCtx context.Context) (*Client, error) {
+	if cfg == nil {
+		return nil, fmt.Errorf("client configuration must not be nil")
+	}
 	if parentCtx == nil {
 		return nil, fmt.Errorf("client parent context must not be nil")
 	}
