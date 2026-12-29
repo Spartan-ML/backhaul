@@ -31,11 +31,18 @@ func (c *contextBoundConn) Close() error {
 // completeServerTLSHandshake eagerly authenticates a newly accepted TLS
 // tunnel before it consumes queue capacity. Its context-bound wrapper keeps
 // sockets in tunnel queues and active handlers interruptible during shutdown.
-func completeServerTLSHandshake(ctx context.Context, conn net.Conn) (net.Conn, error) {
+func completeServerTLSHandshake(ctx context.Context, conn net.Conn, tlsConfig *tls.Config) (net.Conn, error) {
+	if tlsConfig == nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("TLS configuration is required")
+	}
+
+	// Accept both TLS-wrapped listeners and raw TCP listeners. TCPMUX keeps
+	// its listener raw so the handshake can be bounded and canceled here.
 	tlsConn, ok := conn.(*tls.Conn)
 	if !ok {
-		_ = conn.Close()
-		return nil, fmt.Errorf("accepted tunnel connection is not a TLS connection")
+		tlsConn = tls.Server(conn, tlsConfig)
+		conn = tlsConn
 	}
 
 	bound := &contextBoundConn{Conn: conn}
