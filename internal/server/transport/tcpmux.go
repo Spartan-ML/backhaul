@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/musix/backhaul/internal/security"
+	"github.com/musix/backhaul/internal/runtimecfg"
 	"github.com/musix/backhaul/internal/utils"
 	"github.com/musix/backhaul/internal/utils/handlers"
 	"github.com/musix/backhaul/internal/utils/network"
@@ -65,6 +66,7 @@ type TcpMuxConfig struct {
 	SO_RCVBUF        int
 	SO_SNDBUF        int
 	ProxyProtocol    bool
+	RuntimeSettings *runtimecfg.Manager
 }
 
 func NewTcpMuxServer(parentCtx context.Context, config *TcpMuxConfig, logger *logrus.Logger) *TcpMuxTransport {
