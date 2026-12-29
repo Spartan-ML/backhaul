@@ -191,9 +191,12 @@ func validateMonitoringPort(port int) error {
 }
 
 func validateListenAddress(address string) error {
-	_, portText, err := net.SplitHostPort(address)
+	host, portText, err := net.SplitHostPort(address)
 	if err != nil {
 		return fmt.Errorf("must be host:port (including brackets around IPv6 literals): %w", err)
+	}
+	if host == "*" || strings.TrimSpace(host) != host {
+		return fmt.Errorf("host must be empty for a wildcard listener or a valid address without surrounding whitespace")
 	}
 	port, err := strconv.Atoi(portText)
 	if err != nil || port < 1 || port > 65535 {
@@ -207,6 +210,8 @@ const maxPortRangeSize = 4096
 func validatePortMappings(mappings []string) error {
 	totalListeners := 0
 	seenLocalListeners := make(map[string]int)
+	seenWildcardPorts := make(map[string]int)
+	seenSpecificPorts := make(map[string]int)
 	for i, mapping := range mappings {
 		mapping = strings.TrimSpace(mapping)
 		parts := strings.Split(mapping, "=")
@@ -258,8 +263,22 @@ func validatePortMappings(mappings []string) error {
 		}
 
 		for _, listener := range localListeners {
+			host, port, _ := net.SplitHostPort(listener)
 			if previous, exists := seenLocalListeners[listener]; exists {
 				return fmt.Errorf("mapping %d duplicates local listener %s already declared by mapping %d", i, listener, previous)
+			}
+			if host == "" {
+				if previous, exists := seenSpecificPorts[port]; exists {
+					return fmt.Errorf("mapping %d wildcard listener on port %s overlaps a specific listener already declared by mapping %d", i, port, previous)
+				}
+				seenWildcardPorts[port] = i
+			} else {
+				if previous, exists := seenWildcardPorts[port]; exists {
+					return fmt.Errorf("mapping %d listener %s overlaps a wildcard listener already declared by mapping %d", i, listener, previous)
+				}
+				if _, exists := seenSpecificPorts[port]; !exists {
+					seenSpecificPorts[port] = i
+				}
 			}
 			seenLocalListeners[listener] = i
 		}
