@@ -398,6 +398,13 @@ func writeUsageFileAtomically(path string, data []byte) error {
 }
 
 func (m *Usage) getUsageFromFile() []PortUsage {
+	// Keep the disk snapshot and in-memory pending counters consistent with
+	// persistUsageData's atomic write-and-subtract transaction. Without this
+	// lock, a reader can observe the newly written file before the same
+	// counters are removed from memory and report them twice.
+	m.saveMu.Lock()
+	defer m.saveMu.Unlock()
+
 	usageData, err := readUsageFile(m.snifferLog)
 	if err != nil {
 		m.logger.Errorf("error reading usage data: %v", err)
