@@ -29,6 +29,9 @@ type Server struct {
 }
 
 func NewServer(cfg *config.ServerConfig, parentCtx context.Context) (*Server, error) {
+	if parentCtx == nil {
+		return nil, fmt.Errorf("server parent context must not be nil")
+	}
 	tlsConfig, err := security.ServerTLSConfig(cfg.TLSCertFile, cfg.TLSKeyFile, cfg.TLSClientCAFile)
 	if err != nil {
 		return nil, err
