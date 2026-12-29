@@ -15,8 +15,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"testing"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -30,7 +30,7 @@ import (
 const interoperabilityToken = "backhaul-integration-token-0123456789"
 
 type synchronizedBuffer struct {
-	mu sync.Mutex
+	mu     sync.Mutex
 	buffer bytes.Buffer
 }
 
