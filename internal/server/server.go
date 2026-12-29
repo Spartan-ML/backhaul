@@ -3,11 +3,13 @@ package server
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"sync"
 	"time"
 
 	"github.com/musix/backhaul/config"
 	"github.com/musix/backhaul/internal/security"
+	"github.com/musix/backhaul/internal/runtimecfg"
 	"github.com/musix/backhaul/internal/server/transport"
 	"github.com/musix/backhaul/internal/utils"
 	"github.com/pion/dtls/v3"
@@ -21,8 +23,9 @@ type Server struct {
 	cancel      context.CancelFunc
 	logger      *logrus.Logger
 	tlsConfig   *tls.Config
-	dtlsOptions []dtls.ServerOption
-	wg          sync.WaitGroup
+	dtlsOptions    []dtls.ServerOption
+	runtimeSettings *runtimecfg.Manager
+	wg             sync.WaitGroup
 }
 
 func NewServer(cfg *config.ServerConfig, parentCtx context.Context) (*Server, error) {
@@ -43,6 +46,43 @@ func NewServer(cfg *config.ServerConfig, parentCtx context.Context) (*Server, er
 		tlsConfig:   tlsConfig,
 		dtlsOptions: dtlsOptions,
 	}, nil
+}
+
+func NewServerWithRuntime(cfg *config.ServerConfig, runtimeConfig config.RuntimeConfig, parentCtx context.Context) (*Server, error) {
+	server, err := NewServer(cfg, parentCtx)
+	if err != nil {
+		return nil, err
+	}
+	if err := server.ConfigureRuntime(runtimeConfig); err != nil {
+		server.Stop()
+		return nil, err
+	}
+	return server, nil
+}
+
+func (s *Server) ConfigureRuntime(runtimeConfig config.RuntimeConfig) error {
+	policy := runtimecfg.PolicyFromConfig(runtimeConfig)
+	manager, err := runtimecfg.NewManager(policy, runtimecfg.ServerValues(*s.config, policy))
+	if err != nil {
+		return err
+	}
+	s.runtimeSettings = manager
+	return nil
+}
+
+func (s *Server) ApplyRuntimeSettings(values runtimecfg.Values) error {
+	if s.runtimeSettings == nil {
+		return fmt.Errorf("runtime settings are not configured")
+	}
+	_, err := s.runtimeSettings.UpdateValues(values)
+	return err
+}
+
+func (s *Server) RuntimeSnapshot() (runtimecfg.Snapshot, bool) {
+	if s.runtimeSettings == nil {
+		return runtimecfg.Snapshot{}, false
+	}
+	return s.runtimeSettings.Snapshot(), true
 }
 
 func (s *Server) launch(task func()) {
@@ -82,6 +122,7 @@ func (s *Server) Start() {
 			SO_RCVBUF:     s.config.SO_RCVBUF,
 			SO_SNDBUF:     s.config.SO_SNDBUF,
 			ProxyProtocol: s.config.ProxyProtocol,
+			RuntimeSettings: s.runtimeSettings,
 		}
 
 		tcpServer := transport.NewTCPServer(s.ctx, tcpConfig, s.logger)
@@ -109,6 +150,7 @@ func (s *Server) Start() {
 			SO_RCVBUF:        s.config.SO_RCVBUF,
 			SO_SNDBUF:        s.config.SO_SNDBUF,
 			ProxyProtocol:    s.config.ProxyProtocol,
+			RuntimeSettings:  s.runtimeSettings,
 		}
 
 		tcpMuxServer := transport.NewTcpMuxServer(s.ctx, tcpMuxConfig, s.logger)
@@ -130,6 +172,7 @@ func (s *Server) Start() {
 			Mode:        s.config.Transport,
 			TLSCertFile: s.config.TLSCertFile,
 			TLSKeyFile:  s.config.TLSKeyFile,
+			RuntimeSettings: s.runtimeSettings,
 		}
 
 		wsServer := transport.NewWSServer(s.ctx, wsConfig, s.logger)
@@ -157,6 +200,7 @@ func (s *Server) Start() {
 			TLSKeyFile:       s.config.TLSKeyFile,
 			TLSConfig:        s.tlsConfig,
 			ProxyProtocol:    s.config.ProxyProtocol,
+			RuntimeSettings:  s.runtimeSettings,
 		}
 
 		wsMuxServer := transport.NewWSMuxServer(s.ctx, wsMuxConfig, s.logger)
@@ -174,6 +218,7 @@ func (s *Server) Start() {
 			Sniffer:     s.config.Sniffer,
 			WebPort:     s.config.WebPort,
 			SnifferLog:  s.config.SnifferLog,
+			RuntimeSettings: s.runtimeSettings,
 		}
 
 		udpServer := transport.NewUDPServer(s.ctx, udpConfig, s.logger)
