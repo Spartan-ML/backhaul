@@ -307,7 +307,7 @@ tls_server_name = "tunnel.example.net"
    ```
 * **Details**:
 
-   `mux_session`: Number of multiplexed sessions. Increase this if you need to handle more simultaneous sessions over a single connection.
+   `mux_session`: Legacy setting retained so older configuration files continue to load. It is deprecated and has no effect. Use the client-side `connection_pool` to set the number of tunnel sessions, and `mux_con` to set the maximum concurrent streams per server-side session.
    
    * Refer to TCP configuration for more information.
 
