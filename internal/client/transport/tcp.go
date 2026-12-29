@@ -392,14 +392,13 @@ func (c *TcpTransport) tunnelDialer() {
 	stopClose := context.AfterFunc(c.ctx, func() { _ = tcpConn.Close() })
 	defer stopClose()
 
-	// Increment active connections counter
+	// Track the established tunnel for its entire lifetime. Pool
+	// telemetry must not drop the connection while it is forwarding traffic.
 	atomic.AddInt32(&c.poolConnections, 1)
+	defer atomic.AddInt32(&c.poolConnections, -1)
 
 	// Attempt to receive the remote address from the tunnel server
 	remoteAddr, transport, err := utils.ReceiveBinaryTransportString(tcpConn)
-
-	// Decrement active connections after successful or failed connection
-	atomic.AddInt32(&c.poolConnections, -1)
 
 	if err != nil {
 		c.logger.Debugf("failed to receive port from tunnel connection %s: %v", tcpConn.RemoteAddr().String(), err)
