@@ -16,6 +16,7 @@ import (
 
 	"github.com/musix/backhaul/config" // for mode
 	"github.com/musix/backhaul/internal/security"
+	"github.com/musix/backhaul/internal/runtimecfg"
 	"github.com/musix/backhaul/internal/utils"
 	"github.com/musix/backhaul/internal/utils/handlers"
 	"github.com/musix/backhaul/internal/utils/network"
@@ -69,6 +70,7 @@ type WsMuxConfig struct {
 	WebPort          int
 	Mode             config.TransportType // ws or wss
 	ProxyProtocol    bool
+	RuntimeSettings *runtimecfg.Manager
 }
 
 func NewWSMuxServer(parentCtx context.Context, config *WsMuxConfig, logger *logrus.Logger) *WsMuxTransport {
