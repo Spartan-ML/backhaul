@@ -49,3 +49,19 @@ func reservePoolSlot(inUse *int32) bool {
 func releasePoolSlot(inUse *int32) {
 	atomic.AddInt32(inUse, -1)
 }
+
+func resizePool(ctx context.Context, current, desired int, controlFlow chan struct{}, launch func() bool) int {
+	if desired < 0 {
+		desired = 0
+	}
+	if desired > maxDynamicPoolConnections {
+		desired = maxDynamicPoolConnections
+	}
+	for current < desired && poolCanGrow(current) && launch() {
+		current++
+	}
+	for current > desired && signalPoolDecrease(ctx, controlFlow) {
+		current--
+	}
+	return current
+}
