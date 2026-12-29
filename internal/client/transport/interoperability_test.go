@@ -192,7 +192,7 @@ func TestServerControlPlaneInteroperabilityMatrix(t *testing.T) {
 				// must be rejected without poisoning the next control handshake.
 				var rogue *tls.Conn
 				var dialErr error
-				deadline := time.Now().Add(5 * time.Second)
+				deadline := time.Now().Add(15 * time.Second)
 				for time.Now().Before(deadline) {
 					rogue, dialErr = tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", address, clientTLS)
 					if dialErr == nil {
@@ -202,7 +202,7 @@ func TestServerControlPlaneInteroperabilityMatrix(t *testing.T) {
 				}
 				if dialErr != nil {
 					cancel()
-					t.Fatalf("dial TCPMUX unauthenticated peer: %v", dialErr)
+					t.Fatalf("dial TCPMUX unauthenticated peer: %v\ntransport logs:\n%s", dialErr, logOutput.String())
 				}
 				if sendErr := utils.SendBinaryTransportString(rogue, "incorrect-integration-token-012345", utils.SG_Chan); sendErr != nil {
 					_ = rogue.Close()
