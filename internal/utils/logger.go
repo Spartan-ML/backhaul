@@ -49,8 +49,10 @@ func NewLogger(logLevel string) *logrus.Logger {
 	// Select log level
 	log.SetOutput(os.Stdout)
 
-	// parsed in the config.go already. so err is nil
-	parseLevel, _ := logrus.ParseLevel(logLevel)
+	parseLevel, err := logrus.ParseLevel(logLevel)
+	if err != nil {
+		parseLevel = logrus.InfoLevel
+	}
 
 	log.SetLevel(parseLevel)
 
