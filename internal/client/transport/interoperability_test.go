@@ -1,7 +1,9 @@
 package transport
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
@@ -214,5 +216,136 @@ func TestServerControlPlaneInteroperabilityMatrix(t *testing.T) {
 				t.Fatalf("%s server did not stop after control channel closure", tt.transport)
 			}
 		})
+	}
+}
+
+
+func reserveTCPAddress(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return address
+}
+
+func TestTCPTransportForwardsPayloadEndToEnd(t *testing.T) {
+	pki := newInteroperabilityPKI(t)
+	echoListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	echoDone := make(chan struct{})
+	go func() {
+		defer close(echoDone)
+		for {
+			conn, acceptErr := echoListener.Accept()
+			if acceptErr != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				_, _ = io.Copy(conn, conn)
+			}()
+		}
+	}()
+	defer echoListener.Close()
+
+	controlAddr := reserveTCPAddress(t)
+	publicAddr := reserveTCPAddress(t)
+	_, publicPort, err := net.SplitHostPort(publicAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	serverTLS := &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{pki.pair},
+		ClientCAs:    pki.roots,
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+	}
+	clientTLS := &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{pki.pair},
+		RootCAs:      pki.roots,
+		ServerName:   "localhost",
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	logger := logrus.New()
+	logger.SetOutput(io.Discard)
+	logger.SetLevel(logrus.ErrorLevel)
+
+	server := servertransport.NewTCPServer(ctx, &servertransport.TcpConfig{
+		BindAddr: controlAddr, TLSConfig: serverTLS, Token: interoperabilityToken,
+		Ports: []string{fmt.Sprintf("%s=%s", publicPort, echoListener.Addr().String())},
+		ChannelSize: 8, KeepAlive: time.Second, Heartbeat: time.Second, Nodelay: true,
+	}, logger)
+	client := NewTCPClient(ctx, &TcpConfig{
+		RemoteAddr: controlAddr, TLSConfig: clientTLS, Token: interoperabilityToken,
+		KeepAlive: time.Second, RetryInterval: 50 * time.Millisecond,
+		DialTimeOut: time.Second, ConnPoolSize: 2, Nodelay: true,
+	}, logger)
+
+	serverDone := make(chan struct{})
+	clientDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		server.Start()
+	}()
+	go func() {
+		defer close(clientDone)
+		client.Start()
+	}()
+
+	var publicConn net.Conn
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		publicConn, err = net.DialTimeout("tcp", publicAddr, 200*time.Millisecond)
+		if err == nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if err != nil {
+		cancel()
+		t.Fatalf("public tunnel listener did not become available: %v", err)
+	}
+	defer publicConn.Close()
+
+	payload := bytes.Repeat([]byte("backhaul-end-to-end-payload-"), 2048)
+	if err := publicConn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := publicConn.Write(payload); err != nil {
+		t.Fatalf("write tunnel payload: %v", err)
+	}
+	response := make([]byte, len(payload))
+	if _, err := io.ReadFull(publicConn, response); err != nil {
+		t.Fatalf("read echoed tunnel payload: %v", err)
+	}
+	if !bytes.Equal(response, payload) {
+		t.Fatal("end-to-end tunnel payload did not match")
+	}
+
+	_ = publicConn.Close()
+	cancel()
+	for name, done := range map[string]<-chan struct{}{"client": clientDone, "server": serverDone} {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s transport did not stop after cancellation", name)
+		}
+	}
+	_ = echoListener.Close()
+	select {
+	case <-echoDone:
+	case <-time.After(time.Second):
+		t.Fatal("echo listener did not stop")
 	}
 }
