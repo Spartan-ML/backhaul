@@ -699,6 +699,22 @@ func (s *UdpTransport) localListener(localAddr, remoteAddr string) {
 
 	// mutex
 	mu := &sync.Mutex{}
+	defer func() {
+		var flowKeys []string
+		mu.Lock()
+		for key, localConn := range activeConnections {
+			delete(activeConnections, key)
+			close(localConn.payload)
+			flowKeys = append(flowKeys, localConn.key)
+		}
+		mu.Unlock()
+
+		s.activeMu.Lock()
+		for _, key := range flowKeys {
+			delete(s.activeLocalFlows, key)
+		}
+		s.activeMu.Unlock()
+	}()
 
 	// make a new channel for recieve udp packets
 	udpChan := make(chan *LocalUDPConn, s.config.ChannelSize)
