@@ -351,3 +351,54 @@ func TestLoadConfigAcceptsKnownTOMLKeys(t *testing.T) {
 		t.Fatalf("known configuration keys were rejected: %v", err)
 	}
 }
+
+func TestValidateRuntimeAdaptivePolicy(t *testing.T) {
+	cfg := validClientConfig()
+	cfg.Runtime.Adaptive = true
+	cfg.Runtime.Profile = "latency"
+	cfg.Runtime.MinPoolTarget = 2
+	cfg.Runtime.MaxPoolTarget = 16
+	cfg.Runtime.MinRetryInterval = 1
+	cfg.Runtime.MaxRetryInterval = 30
+	cfg.Runtime.MinKeepAlive = 10
+	cfg.Runtime.MaxKeepAlive = 600
+	if err := validateConfig(cfg); err != nil {
+		t.Fatalf("valid adaptive runtime policy rejected: %v", err)
+	}
+
+	invalid := []struct {
+		name string
+		edit func(*config.Config)
+	}{
+		{"unsupported profile", func(cfg *config.Config) { cfg.Runtime.Profile = "unbounded" }},
+		{"pool maximum", func(cfg *config.Config) { cfg.Runtime.MaxPoolTarget = maxConfigConnectionPool + 1 }},
+		{"pool excludes initial target", func(cfg *config.Config) { cfg.Runtime.MaxPoolTarget = 4 }},
+		{"retry bounds", func(cfg *config.Config) { cfg.Runtime.MinRetryInterval = 30; cfg.Runtime.MaxRetryInterval = 10 }},
+		{"keepalive bounds", func(cfg *config.Config) { cfg.Runtime.MinKeepAlive = 600; cfg.Runtime.MaxKeepAlive = 60 }},
+	}
+	for _, test := range invalid {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := validClientConfig()
+			cfg.Runtime.Adaptive = true
+			test.edit(cfg)
+			if err := validateConfig(cfg); err == nil {
+				t.Fatal("invalid adaptive runtime policy was accepted")
+			}
+		})
+	}
+}
+
+func TestValidateServerRuntimeHeartbeatBounds(t *testing.T) {
+	cfg := validServerConfig()
+	cfg.Runtime.MinHeartbeat = 30
+	cfg.Runtime.MaxHeartbeat = 60
+	cfg.Server.Heartbeat = 40
+	if err := validateConfig(cfg); err != nil {
+		t.Fatalf("valid server heartbeat policy rejected: %v", err)
+	}
+
+	cfg.Server.Heartbeat = 20
+	if err := validateConfig(cfg); err == nil {
+		t.Fatal("server heartbeat outside runtime bounds was accepted")
+	}
+}
