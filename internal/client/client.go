@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/musix/backhaul/internal/security"
+	"github.com/musix/backhaul/internal/runtimecfg"
 	"github.com/musix/backhaul/internal/utils"
 	"github.com/pion/dtls/v3"
 
@@ -24,8 +25,9 @@ type Client struct {
 	cancel      context.CancelFunc
 	logger      *logrus.Logger
 	tlsConfig   *tls.Config
-	dtlsOptions []dtls.ClientOption
-	wg          sync.WaitGroup
+	dtlsOptions    []dtls.ClientOption
+	runtimeSettings *runtimecfg.Manager
+	wg             sync.WaitGroup
 }
 
 func NewClient(cfg *config.ClientConfig, parentCtx context.Context) (*Client, error) {
@@ -46,6 +48,43 @@ func NewClient(cfg *config.ClientConfig, parentCtx context.Context) (*Client, er
 		tlsConfig:   tlsConfig,
 		dtlsOptions: dtlsOptions,
 	}, nil
+}
+
+func NewClientWithRuntime(cfg *config.ClientConfig, runtimeConfig config.RuntimeConfig, parentCtx context.Context) (*Client, error) {
+	client, err := NewClient(cfg, parentCtx)
+	if err != nil {
+		return nil, err
+	}
+	if err := client.ConfigureRuntime(runtimeConfig); err != nil {
+		client.Stop()
+		return nil, err
+	}
+	return client, nil
+}
+
+func (c *Client) ConfigureRuntime(runtimeConfig config.RuntimeConfig) error {
+	policy := runtimecfg.PolicyFromConfig(runtimeConfig)
+	manager, err := runtimecfg.NewManager(policy, runtimecfg.ClientValues(*c.config, policy))
+	if err != nil {
+		return err
+	}
+	c.runtimeSettings = manager
+	return nil
+}
+
+func (c *Client) ApplyRuntimeSettings(values runtimecfg.Values) error {
+	if c.runtimeSettings == nil {
+		return fmt.Errorf("runtime settings are not configured")
+	}
+	_, err := c.runtimeSettings.UpdateValues(values)
+	return err
+}
+
+func (c *Client) RuntimeSnapshot() (runtimecfg.Snapshot, bool) {
+	if c.runtimeSettings == nil {
+		return runtimecfg.Snapshot{}, false
+	}
+	return c.runtimeSettings.Snapshot(), true
 }
 
 // launch tracks a transport worker until its blocking Start method returns.
@@ -87,6 +126,7 @@ func (c *Client) Start() {
 			MSS:            c.config.MSS,
 			SO_RCVBUF:      c.config.SO_RCVBUF,
 			SO_SNDBUF:      c.config.SO_SNDBUF,
+			RuntimeSettings: c.runtimeSettings,
 		}
 		tcpClient := transport.NewTCPClient(c.ctx, tcpConfig, c.logger)
 		c.launch(tcpClient.Start)
@@ -112,6 +152,7 @@ func (c *Client) Start() {
 			MSS:              c.config.MSS,
 			SO_RCVBUF:        c.config.SO_RCVBUF,
 			SO_SNDBUF:        c.config.SO_SNDBUF,
+			RuntimeSettings:  c.runtimeSettings,
 		}
 		tcpMuxClient := transport.NewMuxClient(c.ctx, tcpMuxConfig, c.logger)
 		c.launch(tcpMuxClient.Start)
@@ -132,6 +173,7 @@ func (c *Client) Start() {
 			AggressivePool: c.config.AggressivePool,
 			EdgeIP:         c.config.EdgeIP,
 			TLSConfig:      c.tlsConfig,
+			RuntimeSettings: c.runtimeSettings,
 		}
 		WsClient := transport.NewWSClient(c.ctx, WsConfig, c.logger)
 		c.launch(WsClient.Start)
@@ -156,6 +198,7 @@ func (c *Client) Start() {
 			AggressivePool:   c.config.AggressivePool,
 			EdgeIP:           c.config.EdgeIP,
 			TLSConfig:        c.tlsConfig,
+			RuntimeSettings:  c.runtimeSettings,
 		}
 		wsMuxClient := transport.NewWSMuxClient(c.ctx, wsMuxConfig, c.logger)
 		c.launch(wsMuxClient.Start)
@@ -173,6 +216,7 @@ func (c *Client) Start() {
 			WebPort:        c.config.WebPort,
 			SnifferLog:     c.config.SnifferLog,
 			AggressivePool: c.config.AggressivePool,
+			RuntimeSettings: c.runtimeSettings,
 		}
 		udpClient := transport.NewUDPClient(c.ctx, udpConfig, c.logger)
 		c.launch(udpClient.Start)
