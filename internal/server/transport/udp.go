@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/musix/backhaul/internal/security"
+	"github.com/musix/backhaul/internal/runtimecfg"
 	"github.com/musix/backhaul/internal/utils"
 	"github.com/musix/backhaul/internal/utils/network"
 	"github.com/musix/backhaul/internal/web"
@@ -58,6 +59,7 @@ type UdpConfig struct {
 	Heartbeat    time.Duration // in seconds, for udp conn and control channel
 	ChannelSize  int
 	WebPort      int
+	RuntimeSettings *runtimecfg.Manager
 }
 
 func NewUDPServer(parentCtx context.Context, config *UdpConfig, logger *logrus.Logger) *UdpTransport {
