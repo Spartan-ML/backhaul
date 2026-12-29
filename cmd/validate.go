@@ -356,7 +356,6 @@ func parsePort(value string) (int, error) {
 const (
 	maxConfigChannelSize       = 65536
 	maxConfigConnectionPool    = 128 // Must match internal/client/transport.maxDynamicPoolConnections.
-	maxConfigMuxSessions       = 64
 	maxConfigMuxConcurrency    = 64
 	maxConfigMuxFrameSize      = 65535
 	maxConfigMuxBufferBytes    = 64 * 1024 * 1024
@@ -389,7 +388,6 @@ func validateServerResourceLimits(cfg *config.ServerConfig) error {
 		{"server.channel_size", cfg.ChannelSize, 1, maxConfigChannelSize},
 		{"server.keepalive_period", cfg.Keepalive, 1, maxConfigKeepaliveSeconds},
 		{"server.heartbeat", cfg.Heartbeat, 1, maxConfigHeartbeatSeconds},
-		{"server.mux_session", cfg.MuxSession, 1, maxConfigMuxSessions},
 		{"server.mux_con", cfg.MuxCon, 1, maxConfigMuxConcurrency},
 		{"server.mux_framesize", cfg.MaxFrameSize, 512, maxConfigMuxFrameSize},
 		{"server.mux_recievebuffer", cfg.MaxReceiveBuffer, 1024, maxConfigMuxBufferBytes},
@@ -429,7 +427,6 @@ func validateClientResourceLimits(cfg *config.ClientConfig) error {
 		{"client.retry_interval", cfg.RetryInterval, 1, maxConfigRetrySeconds},
 		{"client.keepalive_period", cfg.Keepalive, 1, maxConfigKeepaliveSeconds},
 		{"client.dial_timeout", cfg.DialTimeout, 1, maxConfigDialTimeoutSecond},
-		{"client.mux_session", cfg.MuxSession, 1, maxConfigMuxSessions},
 		{"client.mux_framesize", cfg.MaxFrameSize, 512, maxConfigMuxFrameSize},
 		{"client.mux_recievebuffer", cfg.MaxReceiveBuffer, 1024, maxConfigMuxBufferBytes},
 		{"client.mux_streambuffer", cfg.MaxStreamBuffer, 1024, maxConfigMuxBufferBytes},
