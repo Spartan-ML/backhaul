@@ -1027,13 +1027,16 @@ func (s *UdpTransport) closeActiveConnections() {
 }
 
 func (s *UdpTransport) keepAlive(conn *TunnelUDPConn) {
+	keepAliveCtx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+
 	heartbeatInterval := effectiveHeartbeatInterval(s.config.Heartbeat)
 	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
 
 	var runtimeUpdates <-chan runtimecfg.Snapshot
 	if s.config.RuntimeSettings != nil {
-		runtimeUpdates = s.config.RuntimeSettings.Subscribe(s.ctx)
+		runtimeUpdates = s.config.RuntimeSettings.Subscribe(keepAliveCtx)
 	}
 
 	for {
@@ -1047,7 +1050,7 @@ func (s *UdpTransport) keepAlive(conn *TunnelUDPConn) {
 				ticker.Reset(heartbeatInterval)
 				s.logger.Infof("runtime DTLS ping interval applied: %s", heartbeatInterval)
 			}
-		case <-s.ctx.Done():
+		case <-keepAliveCtx.Done():
 			return
 		case <-conn.done:
 			return
