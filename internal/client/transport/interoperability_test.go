@@ -25,6 +25,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/musix/backhaul/config"
 	servertransport "github.com/musix/backhaul/internal/server/transport"
+	"github.com/musix/backhaul/internal/security"
 	"github.com/musix/backhaul/internal/utils"
 	clientnetwork "github.com/musix/backhaul/internal/utils/network"
 	"github.com/sirupsen/logrus"
@@ -715,5 +716,127 @@ func TestTCPMuxClientReconnectsAfterControlChannelDrop(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("TCPMUX control server did not stop")
+	}
+}
+
+func reserveUDPAddress(t *testing.T) string {
+	t.Helper()
+	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := conn.LocalAddr().String()
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return address
+}
+
+func TestUDPTransportForwardsDatagramsEndToEnd(t *testing.T) {
+	pki := newInteroperabilityPKI(t)
+	echoListener, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	echoDone := make(chan struct{})
+	go func() {
+		defer close(echoDone)
+		buffer := make([]byte, 65535)
+		for {
+			n, peer, readErr := echoListener.ReadFromUDP(buffer)
+			if readErr != nil {
+				return
+			}
+			if _, writeErr := echoListener.WriteToUDP(buffer[:n], peer); writeErr != nil {
+				return
+			}
+		}
+	}()
+
+	controlAddr := reserveTCPAddress(t)
+	publicAddr := reserveUDPAddress(t)
+	serverTLS := &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{pki.pair},
+		ClientCAs:    pki.roots,
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+	}
+	clientTLS := &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{pki.pair},
+		RootCAs:      pki.roots,
+		ServerName:   "localhost",
+	}
+	serverDTLSOptions, err := security.ServerDTLSOptions(pki.certFile, pki.keyFile, pki.certFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientDTLSOptions, err := security.ClientDTLSOptions(pki.certFile, pki.keyFile, pki.certFile, "localhost", controlAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	logger := logrus.New()
+	logger.SetLevel(logrus.ErrorLevel)
+	server := servertransport.NewUDPServer(ctx, &servertransport.UdpConfig{
+		BindAddr: controlAddr, TLSConfig: serverTLS, DTLSOptions: serverDTLSOptions,
+		Token: interoperabilityToken,
+		Ports: []string{fmt.Sprintf("%s=%s", publicAddr, echoListener.LocalAddr().String())},
+		Heartbeat: time.Second, ChannelSize: 8,
+	}, logger)
+	client := NewUDPClient(ctx, &UdpConfig{
+		RemoteAddr: controlAddr, TLSConfig: clientTLS, DTLSOptions: clientDTLSOptions,
+		Token: interoperabilityToken, RetryInterval: 50 * time.Millisecond,
+		DialTimeOut: time.Second, ConnPoolSize: 2,
+	}, logger)
+	serverDone, clientDone := make(chan struct{}), make(chan struct{})
+	go func() { defer close(serverDone); server.Start() }()
+	go func() { defer close(clientDone); client.Start() }()
+
+	defer func() {
+		cancel()
+		for name, done := range map[string]<-chan struct{}{"client": clientDone, "server": serverDone} {
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Errorf("%s UDP transport did not stop after cancellation", name)
+			}
+		}
+		_ = echoListener.Close()
+		select {
+		case <-echoDone:
+		case <-time.After(time.Second):
+			t.Error("UDP echo listener did not stop")
+		}
+	}()
+
+	remote, err := net.ResolveUDPAddr("udp", publicAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, err := net.ResolveUDPAddr("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.DialUDP("udp", local, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(12 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	payload := bytes.Repeat([]byte("backhaul-dtls-udp-payload-"), 128)
+	if _, err := conn.Write(payload); err != nil {
+		t.Fatalf("write UDP tunnel payload: %v", err)
+	}
+	response := make([]byte, len(payload)+1)
+	n, err := conn.Read(response)
+	if err != nil {
+		t.Fatalf("read echoed UDP tunnel payload: %v", err)
+	}
+	if !bytes.Equal(response[:n], payload) {
+		t.Fatal("end-to-end UDP tunnel payload did not match")
 	}
 }
