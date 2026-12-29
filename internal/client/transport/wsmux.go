@@ -224,7 +224,8 @@ func (c *WsMuxTransport) poolMaintainer() {
 
 			if manager != nil && manager.Snapshot().Policy.Enabled {
 				telemetry := runtimecfg.Telemetry{
-					ActiveConnections: int(atomic.LoadInt32(&c.poolSlotsInUse)),
+					// loadConnections is the rolling demand signal; poolSlotsInUse is only a safety reservation count.
+					ActiveConnections: loadConnections,
 				}
 				if _, changed, err := controller.Observe(telemetry); err != nil {
 					c.logger.Warnf("adaptive runtime controller rejected telemetry: %v", err)
