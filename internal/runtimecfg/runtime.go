@@ -2,6 +2,7 @@ package runtimecfg
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -51,6 +52,8 @@ type Snapshot struct {
 	Values   Values
 }
 
+var ErrRevisionConflict = errors.New("runtime settings revision conflict")
+
 type Manager struct {
 	mu          sync.RWMutex
 	current     Snapshot
@@ -83,6 +86,24 @@ func (m *Manager) Snapshot() Snapshot {
 func (m *Manager) UpdateValues(values Values) (Snapshot, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := validateValues(m.current.Policy, values); err != nil {
+		return Snapshot{}, err
+	}
+	if values == m.current.Values {
+		return m.current, nil
+	}
+	m.current.Revision++
+	m.current.Values = values
+	m.publishLocked()
+	return m.current, nil
+}
+
+func (m *Manager) UpdateValuesAtRevision(expectedRevision uint64, values Values) (Snapshot, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.current.Revision != expectedRevision {
+		return m.current, ErrRevisionConflict
+	}
 	if err := validateValues(m.current.Policy, values); err != nil {
 		return Snapshot{}, err
 	}
