@@ -245,7 +245,9 @@ func (s *WsMuxTransport) channelHandler() {
 				}
 			}
 		}
-	})
+	}) {
+		return
+	}
 
 	for {
 		select {

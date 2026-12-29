@@ -223,7 +223,9 @@ func (s *WsTransport) channelHandler() {
 				}
 			}
 		}
-	})
+	}) {
+		return
+	}
 
 	for {
 		select {
