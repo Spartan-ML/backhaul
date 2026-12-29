@@ -422,7 +422,12 @@ func (s *WsMuxTransport) tunnelListener() {
 		s.cancel()
 		return
 	}
-	listener := tls.NewListener(rawListener, s.config.TLSConfig)
+	listener := newHandshakeLimitedListener(s.ctx, tls.NewListener(rawListener, s.config.TLSConfig), maxConcurrentServerHandshakes)
+	server.ConnState = func(conn net.Conn, state http.ConnState) {
+		if state == http.StateActive || state == http.StateClosed || state == http.StateHijacked {
+			listener.Release(conn)
+		}
+	}
 	serveDone := make(chan error, 1)
 	serveFinished := make(chan struct{})
 	go func() {
