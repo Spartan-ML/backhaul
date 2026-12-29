@@ -915,11 +915,12 @@ func (s *UdpTransport) expireLocalUDPFlow(localConn *LocalUDPConn, activeConnect
 
 func (s *UdpTransport) udpCopy(udpLocal *LocalUDPConn, udpTunnel *TunnelUDPConn, activeConnections *map[string]*LocalUDPConn, mu *sync.Mutex) {
 	localDone := make(chan struct{})
-	if !s.launch(func() { defer close(localDone); s.udpLocalCopy(udpLocal, udpTunnel) }) {
+	activity := make(chan struct{}, 1)
+	if !s.launch(func() { defer close(localDone); s.udpLocalCopy(udpLocal, udpTunnel, activity) }) {
 		close(localDone)
 		udpTunnel.Close()
 	}
-	s.udpTunnelCopy(udpTunnel, udpLocal)
+	s.udpTunnelCopy(udpTunnel, udpLocal, activity, localDone)
 	udpTunnel.Close()
 	mu.Lock()
 	if current, ok := (*activeConnections)[udpLocal.addr.String()]; ok && current == udpLocal {
@@ -934,9 +935,7 @@ func (s *UdpTransport) udpCopy(udpLocal *LocalUDPConn, udpTunnel *TunnelUDPConn,
 	<-localDone
 }
 
-func (s *UdpTransport) udpLocalCopy(from *LocalUDPConn, to *TunnelUDPConn) {
-	timer := time.NewTimer(60 * time.Second)
-	defer timer.Stop()
+func (s *UdpTransport) udpLocalCopy(from *LocalUDPConn, to *TunnelUDPConn, activity chan<- struct{}) {
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -957,20 +956,15 @@ func (s *UdpTransport) udpLocalCopy(from *LocalUDPConn, to *TunnelUDPConn) {
 			if s.config.Sniffer {
 				s.usageMonitor.AddOrUpdatePort(from.listener.LocalAddr().(*net.UDPAddr).Port, uint64(len(data)))
 			}
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
+			select {
+			case activity <- struct{}{}:
+			default:
 			}
-			timer.Reset(60 * time.Second)
-		case <-timer.C:
-			return
 		}
 	}
 }
 
-func (s *UdpTransport) udpTunnelCopy(from *TunnelUDPConn, to *LocalUDPConn) {
+func (s *UdpTransport) udpTunnelCopy(from *TunnelUDPConn, to *LocalUDPConn, activity <-chan struct{}, localDone <-chan struct{}) {
 	timer := time.NewTimer(60 * time.Second)
 	defer timer.Stop()
 	for {
@@ -979,6 +973,16 @@ func (s *UdpTransport) udpTunnelCopy(from *TunnelUDPConn, to *LocalUDPConn) {
 			return
 		case <-from.done:
 			return
+		case <-localDone:
+			return
+		case <-activity:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(60 * time.Second)
 		case data, ok := <-from.payload:
 			if !ok {
 				return
@@ -1006,6 +1010,7 @@ func (s *UdpTransport) udpTunnelCopy(from *TunnelUDPConn, to *LocalUDPConn) {
 		}
 	}
 }
+
 func (s *UdpTransport) closeActiveConnections() {
 	s.activeMu.Lock()
 	connections := make([]*TunnelUDPConn, 0, len(s.activeConnections))
