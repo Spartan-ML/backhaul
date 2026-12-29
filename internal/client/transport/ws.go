@@ -225,6 +225,9 @@ func (c *WsTransport) poolMaintainer() {
 					c.logger.Infof("runtime pool target retry applied: %d -> %d", previous, newPoolSize)
 				}
 			}
+			if replenished := replenishPool(newPoolSize, &c.poolSlotsInUse, c.launchTunnelDialer); replenished > 0 {
+				c.logger.Warnf("replenished %d tunnel connection(s) after worker exit; pool target: %d", replenished, newPoolSize)
+			}
 			atomic.AddInt32(&poolConnectionsSum, atomic.LoadInt32(&c.poolConnections))
 		case <-tickerLoad.C:
 			loadConnections := (int(atomic.LoadInt32(&c.loadConnections)) + 9) / 10
