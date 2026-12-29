@@ -18,7 +18,7 @@ const ( // Default values
 	defaultMuxVersion       = 1
 	defaultMaxFrameSize     = 32768   // 32KB
 	defaultMaxReceiveBuffer = 4194304 // 4MB
-	defaultMaxStreamBuffer  = 65536   // 256KB
+	defaultMaxStreamBuffer  = 65536   // 64KB
 	defaultSnifferLog       = "backhaul.json"
 	defaultMuxCon           = 8
 	defaultRuntimeProfile   = "balanced"
