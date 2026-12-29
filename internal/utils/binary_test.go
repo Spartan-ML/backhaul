@@ -3,6 +3,7 @@ package utils
 import (
 	"net"
 	"strings"
+	"time"
 	"testing"
 )
 
@@ -36,6 +37,48 @@ func TestBinaryStringHandlesPartialWrites(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatalf("send framed message: %v", err)
+	}
+}
+
+type delayedConn struct {
+	net.Conn
+	delay time.Duration
+}
+
+func (c delayedConn) Read(data []byte) (int, error) {
+	time.Sleep(c.delay)
+	return c.Conn.Read(data)
+}
+
+func (c delayedConn) Write(data []byte) (int, error) {
+	time.Sleep(c.delay)
+	return c.Conn.Write(data)
+}
+
+func TestBinaryStringHandlesDelayedFragmentedIO(t *testing.T) {
+	writer, reader := net.Pipe()
+	defer writer.Close()
+	defer reader.Close()
+
+	done := make(chan error, 1)
+	go func() {
+		conn := delayedConn{
+			Conn:  limitedWriteConn{Conn: writer, maxWrite: 2},
+			delay: time.Millisecond,
+		}
+		done <- SendBinaryTransportString(conn, "latency and fragmentation", SG_TCP)
+	}()
+
+	readerConn := delayedConn{Conn: reader, delay: time.Millisecond}
+	message, transport, err := ReceiveBinaryTransportString(readerConn)
+	if err != nil {
+		t.Fatalf("receive delayed framed message: %v", err)
+	}
+	if message != "latency and fragmentation" || transport != SG_TCP {
+		t.Fatalf("received (%q, %d), want (%q, %d)", message, transport, "latency and fragmentation", SG_TCP)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("send delayed framed message: %v", err)
 	}
 }
 
