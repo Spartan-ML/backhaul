@@ -150,7 +150,7 @@ func (c *TcpMuxTransport) channelDialer() {
 		case <-c.ctx.Done():
 			return
 		default:
-			values := currentRuntimeValues(c.config.RuntimeSettings, runtimecfg.Values{RetryInterval: values.RetryInterval, KeepAlive: values.KeepAlive})
+			values := currentRuntimeValues(c.config.RuntimeSettings, runtimecfg.Values{RetryInterval: c.config.RetryInterval, KeepAlive: c.config.KeepAlive})
 			rawConn, err := network.TcpDialer(c.ctx, c.config.RemoteAddr, "", c.config.DialTimeOut, values.KeepAlive, true, 3, 0, 0, 0)
 			if err != nil {
 				c.logger.Errorf("channel dialer: %v", err)
