@@ -279,10 +279,8 @@ func (s *UdpTransport) channelHandler() {
 			default:
 				message, err := utils.ReceiveBinaryByte(s.controlChannel)
 				if err != nil {
-					if s.cancel != nil {
-						s.logger.Error("failed to read from channel connection. ", err)
+							s.logger.Error("failed to read from channel connection. ", err)
 						s.Restart()
-					}
 					return
 				}
 				select {
