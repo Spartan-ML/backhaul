@@ -115,12 +115,18 @@ func TestManagerSubscribersReceiveLatestSnapshot(t *testing.T) {
 	}
 
 	cancel()
-	time.Sleep(10 * time.Millisecond)
-	manager.mu.RLock()
-	subscriberCount := len(manager.subscribers)
-	manager.mu.RUnlock()
-	if subscriberCount != 0 {
-		t.Fatalf("subscriber remained registered after cancellation: %d", subscriberCount)
+	deadline := time.Now().Add(time.Second)
+	for {
+		manager.mu.RLock()
+		subscriberCount := len(manager.subscribers)
+		manager.mu.RUnlock()
+		if subscriberCount == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("subscriber remained registered after cancellation: %d", subscriberCount)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
