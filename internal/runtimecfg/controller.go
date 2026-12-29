@@ -41,7 +41,7 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 	if c == nil || c.manager == nil {
 		return Snapshot{}, false, fmt.Errorf("adaptive controller requires a runtime settings manager")
 	}
-	if sample.ActiveConnections < 0 || sample.DialFailures > sample.DialAttempts {
+	if sample.ActiveConnections < 0 || sample.RTT < 0 || sample.RTTVariation < 0 || sample.DialFailures > sample.DialAttempts {
 		return Snapshot{}, false, fmt.Errorf("invalid transport telemetry")
 	}
 
