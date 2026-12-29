@@ -162,6 +162,7 @@ func (m *Manager) Subscribe(ctx context.Context) <-chan Snapshot {
 		<-ctx.Done()
 		m.mu.Lock()
 		delete(m.subscribers, id)
+		close(updates)
 		m.mu.Unlock()
 	}()
 	return updates
