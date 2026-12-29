@@ -27,7 +27,7 @@ func Run(configPath string, ctx context.Context) error {
 		if cfg.Server.ApplyHostTuning {
 			ApplyTCPTuning()
 		}
-		srv, err := server.NewServer(&cfg.Server, ctx)
+		srv, err := server.NewServerWithRuntime(&cfg.Server, cfg.Runtime, ctx)
 		if err != nil {
 			return fmt.Errorf("failed to initialize secure server: %w", err)
 		}
@@ -40,7 +40,7 @@ func Run(configPath string, ctx context.Context) error {
 	if cfg.Client.ApplyHostTuning {
 		ApplyTCPTuning()
 	}
-	clnt, err := client.NewClient(&cfg.Client, ctx)
+	clnt, err := client.NewClientWithRuntime(&cfg.Client, cfg.Runtime, ctx)
 	if err != nil {
 		return fmt.Errorf("failed to initialize secure client: %w", err)
 	}
@@ -89,14 +89,14 @@ func ValidateConfigFile(configPath string) error {
 		return err
 	}
 	if cfg.Server.BindAddr != "" {
-		instance, err := server.NewServer(&cfg.Server, context.Background())
+		instance, err := server.NewServerWithRuntime(&cfg.Server, cfg.Runtime, context.Background())
 		if err != nil {
 			return fmt.Errorf("server TLS/DTLS configuration: %w", err)
 		}
 		instance.Stop()
 		return nil
 	}
-	instance, err := client.NewClient(&cfg.Client, context.Background())
+	instance, err := client.NewClientWithRuntime(&cfg.Client, cfg.Runtime, context.Background())
 	if err != nil {
 		return fmt.Errorf("client TLS/DTLS configuration: %w", err)
 	}
