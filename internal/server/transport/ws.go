@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/musix/backhaul/config"
-	"github.com/musix/backhaul/internal/security"
 	"github.com/musix/backhaul/internal/runtimecfg"
+	"github.com/musix/backhaul/internal/security"
 	"github.com/musix/backhaul/internal/utils"
 	"github.com/musix/backhaul/internal/utils/handlers"
 	"github.com/musix/backhaul/internal/utils/network"
@@ -44,23 +44,22 @@ type WsTransport struct {
 }
 
 type WsConfig struct {
-	BindAddr     string
-	TLSConfig    *tls.Config
-	SnifferLog   string
-	TLSCertFile  string // Path to the TLS certificate file
-	TLSKeyFile   string // Path to the TLS key file
+	BindAddr        string
+	TLSConfig       *tls.Config
+	SnifferLog      string
+	TLSCertFile     string // Path to the TLS certificate file
+	TLSKeyFile      string // Path to the TLS key file
 	RuntimeSettings *runtimecfg.Manager
-	TunnelStatus string
-	Token        string
-	Ports        []string
-	Nodelay      bool
-	Sniffer      bool
-	KeepAlive    time.Duration
-	Heartbeat    time.Duration // in seconds
-	ChannelSize  int
-	WebPort      int
-	Mode         config.TransportType // ws or wss
-
+	TunnelStatus    string
+	Token           string
+	Ports           []string
+	Nodelay         bool
+	Sniffer         bool
+	KeepAlive       time.Duration
+	Heartbeat       time.Duration // in seconds
+	ChannelSize     int
+	WebPort         int
+	Mode            config.TransportType // ws or wss
 }
 
 func NewWSServer(parentCtx context.Context, config *WsConfig, logger *logrus.Logger) *WsTransport {
