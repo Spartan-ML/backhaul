@@ -654,8 +654,8 @@ func (s *UdpTransport) localListener(localAddr, remoteAddr string) {
 		s.cancel()
 		return
 	}
-	context.AfterFunc(s.ctx, func() { _ = listener.Close() })
-
+	stopListenerClose := context.AfterFunc(s.ctx, func() { _ = listener.Close() })
+	defer stopListenerClose()
 	defer listener.Close()
 
 	s.logger.Infof("UDP listener started successfully, listening on address: %s", listener.LocalAddr().String())
