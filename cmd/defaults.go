@@ -11,7 +11,6 @@ const ( // Default values
 	defaultRetryInterval  = 3 // only for client
 	defaultConnectionPool = 8
 	defaultLogLevel       = "info"
-	defaultMuxSession     = 1
 	defaultKeepAlive      = 75
 	deafultHeartbeat      = 40 // 40 seconds
 	defaultDialTimeout    = 10 // 10 seconds
@@ -90,14 +89,6 @@ func applyDefaults(cfg *config.Config) {
 	// Connection pool
 	if cfg.Client.ConnectionPool == 0 {
 		cfg.Client.ConnectionPool = defaultConnectionPool
-	}
-
-	// Mux Session
-	if cfg.Server.MuxSession == 0 {
-		cfg.Server.MuxSession = defaultMuxSession
-	}
-	if cfg.Client.MuxSession == 0 {
-		cfg.Client.MuxSession = defaultMuxSession
 	}
 
 	// PPROF default is false if not valid value found
