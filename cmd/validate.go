@@ -17,6 +17,9 @@ func validateConfig(cfg *config.Config) error {
 	if isServer == isClient {
 		return fmt.Errorf("configure exactly one of [server] bind_addr or [client] remote_addr")
 	}
+	if err := validateRuntimeConfig(cfg.Runtime, isServer, cfg.Client.ConnectionPool, cfg.Client.RetryInterval, cfg.Client.Keepalive, cfg.Server.Keepalive, cfg.Server.Heartbeat); err != nil {
+		return err
+	}
 	if isServer {
 		if err := validateServerResourceLimits(&cfg.Server); err != nil {
 			return err
@@ -83,6 +86,48 @@ func validateConfig(cfg *config.Config) error {
 		if cfg.Client.Transport != config.WS && cfg.Client.Transport != config.WSS && cfg.Client.Transport != config.WSMUX && cfg.Client.Transport != config.WSSMUX {
 			return fmt.Errorf("client edge_ip is supported only by ws, wss, wsmux, and wssmux transports")
 		}
+	}
+	return nil
+}
+
+func validateRuntimeConfig(runtime config.RuntimeConfig, isServer bool, clientPool, clientRetry, clientKeepAlive, serverKeepAlive, serverHeartbeat int) error {
+	switch runtime.Profile {
+	case "latency", "balanced", "throughput":
+	default:
+		return fmt.Errorf("runtime.profile must be latency, balanced, or throughput")
+	}
+	if runtime.MinPoolTarget < 1 || runtime.MaxPoolTarget < runtime.MinPoolTarget || runtime.MaxPoolTarget > maxConfigConnectionPool {
+		return fmt.Errorf("runtime pool bounds must satisfy 1 <= min_pool_target <= max_pool_target <= %d", maxConfigConnectionPool)
+	}
+	if runtime.MinRetryInterval < 1 || runtime.MaxRetryInterval < runtime.MinRetryInterval || runtime.MaxRetryInterval > maxConfigRetrySeconds {
+		return fmt.Errorf("runtime retry bounds must satisfy 1 <= min_retry_interval <= max_retry_interval <= %d seconds", maxConfigRetrySeconds)
+	}
+	if runtime.MinKeepAlive < 1 || runtime.MaxKeepAlive < runtime.MinKeepAlive || runtime.MaxKeepAlive > maxConfigKeepaliveSeconds {
+		return fmt.Errorf("runtime keepalive bounds must satisfy 1 <= min_keepalive <= max_keepalive <= %d seconds", maxConfigKeepaliveSeconds)
+	}
+	if runtime.MinHeartbeat < 1 || runtime.MaxHeartbeat < runtime.MinHeartbeat || runtime.MaxHeartbeat > maxConfigHeartbeatSeconds {
+		return fmt.Errorf("runtime heartbeat bounds must satisfy 1 <= min_heartbeat <= max_heartbeat <= %d seconds", maxConfigHeartbeatSeconds)
+	}
+	if runtime.Cooldown < 0 || runtime.Cooldown > 86400 {
+		return fmt.Errorf("runtime.cooldown must be between 0 and 86400 seconds")
+	}
+	if isServer {
+		if serverKeepAlive < runtime.MinKeepAlive || serverKeepAlive > runtime.MaxKeepAlive {
+			return fmt.Errorf("server.keepalive_period must be within runtime keepalive bounds")
+		}
+		if serverHeartbeat < runtime.MinHeartbeat || serverHeartbeat > runtime.MaxHeartbeat {
+			return fmt.Errorf("server.heartbeat must be within runtime heartbeat bounds")
+		}
+		return nil
+	}
+	if clientPool < runtime.MinPoolTarget || clientPool > runtime.MaxPoolTarget {
+		return fmt.Errorf("client.connection_pool must be within runtime pool bounds")
+	}
+	if clientRetry < runtime.MinRetryInterval || clientRetry > runtime.MaxRetryInterval {
+		return fmt.Errorf("client.retry_interval must be within runtime retry bounds")
+	}
+	if clientKeepAlive < runtime.MinKeepAlive || clientKeepAlive > runtime.MaxKeepAlive {
+		return fmt.Errorf("client.keepalive_period must be within runtime keepalive bounds")
 	}
 	return nil
 }
