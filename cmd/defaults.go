@@ -22,9 +22,50 @@ const ( // Default values
 	defaultMaxStreamBuffer  = 65536   // 256KB
 	defaultSnifferLog       = "backhaul.json"
 	defaultMuxCon           = 8
+	defaultRuntimeProfile   = "balanced"
+	defaultRuntimeMinPool   = 1
+	defaultRuntimeMaxPool   = 128
+	defaultRuntimeMinRetry  = 1
+	defaultRuntimeMaxRetry  = 3600
+	defaultRuntimeMinKeep   = 1
+	defaultRuntimeMaxKeep   = 86400
+	defaultRuntimeMinHeart  = 1
+	defaultRuntimeMaxHeart  = 3600
+	defaultRuntimeCooldown = 15
 )
 
 func applyDefaults(cfg *config.Config) {
+	if cfg.Runtime.Profile == "" {
+		cfg.Runtime.Profile = defaultRuntimeProfile
+	}
+	if cfg.Runtime.MinPoolTarget <= 0 {
+		cfg.Runtime.MinPoolTarget = defaultRuntimeMinPool
+	}
+	if cfg.Runtime.MaxPoolTarget <= 0 {
+		cfg.Runtime.MaxPoolTarget = defaultRuntimeMaxPool
+	}
+	if cfg.Runtime.MinRetryInterval <= 0 {
+		cfg.Runtime.MinRetryInterval = defaultRuntimeMinRetry
+	}
+	if cfg.Runtime.MaxRetryInterval <= 0 {
+		cfg.Runtime.MaxRetryInterval = defaultRuntimeMaxRetry
+	}
+	if cfg.Runtime.MinKeepAlive <= 0 {
+		cfg.Runtime.MinKeepAlive = defaultRuntimeMinKeep
+	}
+	if cfg.Runtime.MaxKeepAlive <= 0 {
+		cfg.Runtime.MaxKeepAlive = defaultRuntimeMaxKeep
+	}
+	if cfg.Runtime.MinHeartbeat <= 0 {
+		cfg.Runtime.MinHeartbeat = defaultRuntimeMinHeart
+	}
+	if cfg.Runtime.MaxHeartbeat <= 0 {
+		cfg.Runtime.MaxHeartbeat = defaultRuntimeMaxHeart
+	}
+	if cfg.Runtime.Cooldown <= 0 {
+		cfg.Runtime.Cooldown = defaultRuntimeCooldown
+	}
+
 	// Nodelay default is false if not valid value found
 
 	// Channel size
