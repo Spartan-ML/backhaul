@@ -81,8 +81,24 @@ type ClientConfig struct {
 	SO_SNDBUF        int           `toml:"so_sndbuf"`
 }
 
+// RuntimeConfig controls bounded live adaptation for an active tunnel.
+type RuntimeConfig struct {
+	Adaptive         bool   `toml:"adaptive"`
+	Profile          string `toml:"profile"`
+	MinPoolTarget    int    `toml:"min_pool_target"`
+	MaxPoolTarget    int    `toml:"max_pool_target"`
+	MinRetryInterval int    `toml:"min_retry_interval"`
+	MaxRetryInterval int    `toml:"max_retry_interval"`
+	MinKeepAlive     int    `toml:"min_keepalive"`
+	MaxKeepAlive     int    `toml:"max_keepalive"`
+	MinHeartbeat     int    `toml:"min_heartbeat"`
+	MaxHeartbeat     int    `toml:"max_heartbeat"`
+	Cooldown         int    `toml:"cooldown"`
+}
+
 // Config represents the complete configuration, including both server and client settings.
 type Config struct {
-	Server ServerConfig `toml:"server"`
-	Client ClientConfig `toml:"client"`
+	Server  ServerConfig  `toml:"server"`
+	Client  ClientConfig  `toml:"client"`
+	Runtime RuntimeConfig `toml:"runtime"`
 }
