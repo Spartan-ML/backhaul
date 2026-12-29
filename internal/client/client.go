@@ -32,6 +32,9 @@ type Client struct {
 }
 
 func NewClient(cfg *config.ClientConfig, parentCtx context.Context) (*Client, error) {
+	if parentCtx == nil {
+		return nil, fmt.Errorf("client parent context must not be nil")
+	}
 	tlsConfig, err := security.ClientTLSConfig(cfg.TLSCertFile, cfg.TLSKeyFile, cfg.TLSCAFile, cfg.TLSServerName, cfg.RemoteAddr)
 	if err != nil {
 		return nil, err
