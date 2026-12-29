@@ -12,6 +12,7 @@ import (
 )
 
 func validateConfig(cfg *config.Config) error {
+	applyDefaults(cfg)
 	isServer := strings.TrimSpace(cfg.Server.BindAddr) != ""
 	isClient := strings.TrimSpace(cfg.Client.RemoteAddr) != ""
 	if isServer == isClient {
