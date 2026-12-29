@@ -160,62 +160,73 @@ func (c *WsTransport) channelDialer() {
 }
 
 func (c *WsTransport) poolMaintainer() {
-	for i := 0; i < c.config.ConnPoolSize; i++ { //initial pool filling
+	manager := c.config.RuntimeSettings
+	basePoolSize := c.config.ConnPoolSize
+	var runtimeUpdates <-chan runtimecfg.Snapshot
+	var controller *runtimecfg.Controller
+	if manager != nil {
+		snapshot := manager.Snapshot()
+		basePoolSize = snapshot.Values.PoolTarget
+		runtimeUpdates = manager.Subscribe(c.ctx)
+		controller = runtimecfg.NewController(manager)
+	}
+	newPoolSize := basePoolSize
+	for i := 0; i < newPoolSize; i++ {
 		c.launchTunnelDialer()
 	}
 
-	// factors
-	a := 4
-	b := 5
-	x := 3
-	y := 4.0
-
+	a, b, x, y := 4, 5, 3, 4.0
 	if c.config.AggressivePool {
 		c.logger.Info("aggressive pool management enabled")
-		a = 1
-		b = 2
-		x = 0
-		y = 0.75
+		a, b, x, y = 1, 2, 0, 0.75
 	}
 
-	tickerPool := time.NewTicker(time.Second * 1)
+	tickerPool := time.NewTicker(time.Second)
 	defer tickerPool.Stop()
-
-	tickerLoad := time.NewTicker(time.Second * 10)
+	tickerLoad := time.NewTicker(10 * time.Second)
 	defer tickerLoad.Stop()
 
-	newPoolSize := c.config.ConnPoolSize // intial value
-	var poolConnectionsSum int32 = 0
-
+	var poolConnectionsSum int32
 	for {
 		select {
 		case <-c.ctx.Done():
 			return
-
+		case snapshot := <-runtimeUpdates:
+			basePoolSize = snapshot.Values.PoolTarget
+			previous := newPoolSize
+			newPoolSize = resizePool(c.ctx, newPoolSize, basePoolSize, c.controlFlow, c.launchTunnelDialer)
+			if previous != newPoolSize {
+				c.logger.Infof("runtime pool target applied: %d -> %d", previous, newPoolSize)
+			}
 		case <-tickerPool.C:
-			// Accumulate pool connections over time (every second)
 			atomic.AddInt32(&poolConnectionsSum, atomic.LoadInt32(&c.poolConnections))
-
 		case <-tickerLoad.C:
-			// Calculate the loadConnections over the last 10 seconds
-			loadConnections := (int(atomic.LoadInt32(&c.loadConnections)) + 9) / 10 // +9 for ceil-like logic
-			atomic.StoreInt32(&c.loadConnections, 0)                                // Reset
+			loadConnections := (int(atomic.LoadInt32(&c.loadConnections)) + 9) / 10
+			atomic.StoreInt32(&c.loadConnections, 0)
+			poolConnectionsAvg := (int(atomic.LoadInt32(&poolConnectionsSum)) + 9) / 10
+			atomic.StoreInt32(&poolConnectionsSum, 0)
 
-			// Calculate the average pool connections over the last 10 seconds
-			poolConnectionsAvg := (int(atomic.LoadInt32(&poolConnectionsSum)) + 9) / 10 // +9 for ceil-like logic
-			atomic.StoreInt32(&poolConnectionsSum, 0)                                   // Reset
+			if manager != nil && manager.Snapshot().Policy.Enabled {
+				telemetry := runtimecfg.Telemetry{
+					ActiveConnections: int(atomic.LoadInt32(&c.poolSlotsInUse)),
+				}
+				if _, changed, err := controller.Observe(telemetry); err != nil {
+					c.logger.Warnf("adaptive runtime controller rejected telemetry: %v", err)
+				} else if changed {
+					c.logger.Debug("adaptive runtime controller updated transport settings")
+				}
+				continue
+			}
 
-			// Dynamically adjust the pool size based on current connections
 			if (loadConnections+a) > poolConnectionsAvg*b && poolCanGrow(newPoolSize) && c.launchTunnelDialer() {
 				newPoolSize++
 				c.logger.Debugf("increasing pool size: %d -> %d, avg pool conn: %d, avg load conn: %d", newPoolSize-1, newPoolSize, poolConnectionsAvg, loadConnections)
-			} else if float64(loadConnections+x) < float64(poolConnectionsAvg)*y && newPoolSize > c.config.ConnPoolSize && signalPoolDecrease(c.ctx, c.controlFlow) {
+			} else if float64(loadConnections+x) < float64(poolConnectionsAvg)*y && newPoolSize > basePoolSize && signalPoolDecrease(c.ctx, c.controlFlow) {
 				newPoolSize--
 				c.logger.Debugf("decreasing pool target to %d, avg pool conn: %d, avg load conn: %d", newPoolSize, poolConnectionsAvg, loadConnections)
 			}
 		}
 	}
-
 }
 
 func (c *WsTransport) channelHandler() {
