@@ -39,6 +39,8 @@ type TcpMuxTransport struct {
 	controlChannel   net.Conn
 	usageMonitor     *web.Usage
 	restartMutex     sync.Mutex
+	launchMu         sync.Mutex
+	stopping         bool
 	wg               sync.WaitGroup
 	streamCounter    int32
 	sessionCounter   int32
@@ -113,16 +115,26 @@ func (s *TcpMuxTransport) getControlChannel() net.Conn {
 	return s.controlChannel
 }
 
-func (s *TcpMuxTransport) launch(task func()) {
+func (s *TcpMuxTransport) launch(task func()) bool {
+	s.launchMu.Lock()
+	if s.stopping {
+		s.launchMu.Unlock()
+		return false
+	}
 	s.wg.Add(1)
+	s.launchMu.Unlock()
 	go func() {
 		defer s.wg.Done()
 		task()
 	}()
+	return true
 }
 
 func (s *TcpMuxTransport) Start() {
 	for {
+		s.launchMu.Lock()
+		s.stopping = false
+		s.launchMu.Unlock()
 		cycleCtx, cycleCancel := context.WithCancel(s.parentctx)
 		s.restartMutex.Lock()
 		s.ctx = cycleCtx
@@ -160,6 +172,9 @@ func (s *TcpMuxTransport) Start() {
 		}
 
 		<-cycleCtx.Done()
+		s.launchMu.Lock()
+		s.stopping = true
+		s.launchMu.Unlock()
 		if controlChannel := s.getControlChannel(); controlChannel != nil {
 			_ = controlChannel.Close()
 		}
@@ -419,10 +434,14 @@ func (s *TcpMuxTransport) acceptTunnelConn(listener net.Listener) {
 			_ = conn.Close()
 			continue
 		}
-		s.launch(func() {
+		if !s.launch(func() {
 			defer limiter.Release()
 			s.handleTunnelConn(conn)
-		})
+		}) {
+			limiter.Release()
+			_ = conn.Close()
+			return
+		}
 	}
 }
 
