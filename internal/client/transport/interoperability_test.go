@@ -742,10 +742,16 @@ func TestUDPTransportForwardsDatagramsEndToEnd(t *testing.T) {
 	go func() {
 		defer close(echoDone)
 		buffer := make([]byte, 65535)
+		packetsReceived := 0
 		for {
 			n, peer, readErr := echoListener.ReadFromUDP(buffer)
 			if readErr != nil {
 				return
+			}
+			packetsReceived++
+			if packetsReceived == 1 {
+				// Deliberately drop the first datagram to exercise recovery from loss.
+				continue
 			}
 			if _, writeErr := echoListener.WriteToUDP(buffer[:n], peer); writeErr != nil {
 				return
