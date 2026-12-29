@@ -15,9 +15,6 @@ func poolCanGrow(current int) bool {
 	return current < maxDynamicPoolConnections
 }
 
-// signalPoolDecrease queues a request to suppress one replacement connection.
-// It never blocks pool maintenance when the queue is full or the transport is
-// shutting down.
 // clearPoolDecreaseSignals discards reductions that have become stale after
 // demand or the configured target grows again.
 func clearPoolDecreaseSignals(controlFlow chan struct{}) {
@@ -30,6 +27,9 @@ func clearPoolDecreaseSignals(controlFlow chan struct{}) {
 	}
 }
 
+// signalPoolDecrease queues a request to suppress one replacement connection.
+// It never blocks pool maintenance when the queue is full or the transport is
+// shutting down.
 func signalPoolDecrease(ctx context.Context, controlFlow chan<- struct{}) bool {
 	select {
 	case <-ctx.Done():
