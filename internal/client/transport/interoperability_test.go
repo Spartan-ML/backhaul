@@ -133,9 +133,10 @@ func TestServerControlPlaneInteroperabilityMatrix(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			done := make(chan struct{})
+			var logOutput synchronizedBuffer
 			logger := logrus.New()
-			logger.SetOutput(os.Stderr)
-			logger.SetLevel(logrus.ErrorLevel)
+			logger.SetOutput(&logOutput)
+			logger.SetLevel(logrus.DebugLevel)
 
 			switch tt.transport {
 			case config.TCP:
@@ -215,7 +216,7 @@ func TestServerControlPlaneInteroperabilityMatrix(t *testing.T) {
 			}
 			if err != nil {
 				cancel()
-				t.Fatalf("%s control-plane handshake failed: %v", tt.transport, err)
+				t.Fatalf("%s control-plane handshake failed: %v\ntransport logs:\n%s", tt.transport, err, logOutput.String())
 			}
 			if conn == nil && wsConn == nil {
 				cancel()
