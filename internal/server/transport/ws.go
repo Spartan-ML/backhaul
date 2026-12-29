@@ -191,8 +191,13 @@ func (s *WsTransport) channelHandler() {
 		s.Restart()
 		return
 	}
-	ticker := time.NewTicker(s.config.Heartbeat)
+	heartbeatInterval := s.config.Heartbeat
+	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
+	var runtimeUpdates <-chan runtimecfg.Snapshot
+	if s.config.RuntimeSettings != nil {
+		runtimeUpdates = s.config.RuntimeSettings.Subscribe(s.ctx)
+	}
 
 	// Channel to receive the message or error
 	messageChan := make(chan byte, 10)
@@ -201,7 +206,14 @@ func (s *WsTransport) channelHandler() {
 	if !s.launch(func() {
 		for {
 			select {
-			case <-s.ctx.Done():
+			case snapshot := <-runtimeUpdates:
+			if snapshot.Values.Heartbeat > 0 && snapshot.Values.Heartbeat != heartbeatInterval {
+				heartbeatInterval = snapshot.Values.Heartbeat
+				ticker.Reset(heartbeatInterval)
+				s.logger.Infof("runtime heartbeat interval applied: %s", heartbeatInterval)
+			}
+
+		case <-s.ctx.Done():
 				return
 
 			default:
