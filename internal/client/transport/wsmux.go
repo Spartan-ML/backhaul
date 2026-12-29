@@ -31,6 +31,8 @@ type WsMuxTransport struct {
 	controlChannel  *websocket.Conn
 	usageMonitor    *web.Usage
 	restartMutex    sync.Mutex
+	launchMu        sync.Mutex
+	stopping        bool
 	wg              sync.WaitGroup
 	poolConnections int32
 	poolSlotsInUse  int32
@@ -90,16 +92,26 @@ func NewWSMuxClient(parentCtx context.Context, config *WsMuxConfig, logger *logr
 	return client
 }
 
-func (c *WsMuxTransport) launch(task func()) {
+func (c *WsMuxTransport) launch(task func()) bool {
+	c.launchMu.Lock()
+	if c.stopping {
+		c.launchMu.Unlock()
+		return false
+	}
 	c.wg.Add(1)
+	c.launchMu.Unlock()
 	go func() {
 		defer c.wg.Done()
 		task()
 	}()
+	return true
 }
 
 func (c *WsMuxTransport) Start() {
 	for {
+		c.launchMu.Lock()
+		c.stopping = false
+		c.launchMu.Unlock()
 		cycleCtx, cycleCancel := context.WithCancel(c.parentctx)
 		c.restartMutex.Lock()
 		c.ctx = cycleCtx
@@ -121,6 +133,9 @@ func (c *WsMuxTransport) Start() {
 		c.launch(c.channelDialer)
 
 		<-cycleCtx.Done()
+		c.launchMu.Lock()
+		c.stopping = true
+		c.launchMu.Unlock()
 		c.wg.Wait()
 		if c.parentctx.Err() != nil {
 			return
