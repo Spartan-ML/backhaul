@@ -8,12 +8,12 @@ import (
 )
 
 type Telemetry struct {
-	RTT                time.Duration
-	RTTVariation        time.Duration
-	ThroughputBPS      uint64
+	RTT               time.Duration
+	RTTVariation      time.Duration
+	ThroughputBPS     uint64
 	ActiveConnections int
 	DialAttempts      uint64
-	DialFailures       uint64
+	DialFailures      uint64
 }
 
 type Controller struct {
