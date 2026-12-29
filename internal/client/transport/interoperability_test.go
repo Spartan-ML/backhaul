@@ -13,8 +13,11 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -448,5 +451,224 @@ func TestWebSocketMuxTransportForwardsPayloadEndToEnd(t *testing.T) {
 				return serverDone, clientDone
 			})
 		})
+	}
+}
+
+func newWebSocketReconnectServer(t *testing.T, pki interoperabilityPKI) (*httptest.Server, <-chan *websocket.Conn) {
+	t.Helper()
+	accepted := make(chan *websocket.Conn, 4)
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/channel" || r.Header.Get("Authorization") != "Bearer "+interoperabilityToken {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		accepted <- conn
+	}))
+	server.TLS = &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{pki.pair},
+		ClientCAs:    pki.roots,
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+	}
+	server.StartTLS()
+	t.Cleanup(func() {
+		server.CloseClientConnections()
+		server.Close()
+	})
+	return server, accepted
+}
+
+func TestWSClientReconnectsAfterControlChannelDrop(t *testing.T) {
+	pki := newInteroperabilityPKI(t)
+	server, accepted := newWebSocketReconnectServer(t, pki)
+	ctx, cancel := context.WithCancel(context.Background())
+	client := NewWSClient(ctx, &WsConfig{
+		RemoteAddr: strings.TrimPrefix(server.URL, "https://"),
+		TLSConfig: &tls.Config{
+			MinVersion:   tls.VersionTLS13,
+			Certificates: []tls.Certificate{pki.pair},
+			RootCAs:      pki.roots,
+			ServerName:   "localhost",
+		},
+		Token: interoperabilityToken, KeepAlive: time.Second,
+		RetryInterval: 20 * time.Millisecond, DialTimeOut: time.Second,
+		ConnPoolSize: 0, Mode: config.WS,
+	}, logrus.New())
+	done := make(chan struct{})
+	go func() { defer close(done); client.Start() }()
+
+	var first *websocket.Conn
+	select {
+	case first = <-accepted:
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatal("WS client did not establish its first control channel")
+	}
+	_ = first.Close()
+
+	var second *websocket.Conn
+	select {
+	case second = <-accepted:
+	case <-time.After(6 * time.Second):
+		cancel()
+		t.Fatal("WS client did not reconnect after control channel drop")
+	}
+	_ = second.Close()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("WS client did not stop after context cancellation")
+	}
+}
+
+func TestWSMuxClientReconnectsAfterControlChannelDrop(t *testing.T) {
+	pki := newInteroperabilityPKI(t)
+	server, accepted := newWebSocketReconnectServer(t, pki)
+	ctx, cancel := context.WithCancel(context.Background())
+	client := NewWSMuxClient(ctx, &WsMuxConfig{
+		RemoteAddr: strings.TrimPrefix(server.URL, "https://"),
+		TLSConfig: &tls.Config{
+			MinVersion:   tls.VersionTLS13,
+			Certificates: []tls.Certificate{pki.pair},
+			RootCAs:      pki.roots,
+			ServerName:   "localhost",
+		},
+		Token: interoperabilityToken, KeepAlive: time.Second,
+		RetryInterval: 20 * time.Millisecond, DialTimeOut: time.Second,
+		ConnPoolSize: 0, MuxVersion: 1, MaxFrameSize: 32768,
+		MaxReceiveBuffer: 4 << 20, MaxStreamBuffer: 4 << 20, Mode: config.WSMUX,
+	}, logrus.New())
+	done := make(chan struct{})
+	go func() { defer close(done); client.Start() }()
+
+	var first *websocket.Conn
+	select {
+	case first = <-accepted:
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatal("WSMUX client did not establish its first control channel")
+	}
+	_ = first.Close()
+
+	var second *websocket.Conn
+	select {
+	case second = <-accepted:
+	case <-time.After(6 * time.Second):
+		cancel()
+		t.Fatal("WSMUX client did not reconnect after control channel drop")
+	}
+	_ = second.Close()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("WSMUX client did not stop after context cancellation")
+	}
+}
+
+func TestTCPMuxClientReconnectsAfterControlChannelDrop(t *testing.T) {
+	pki := newInteroperabilityPKI(t)
+	rawListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverTLS := &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{pki.pair},
+		ClientCAs:    pki.roots,
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+	}
+	listener := tls.NewListener(rawListener, serverTLS)
+	defer listener.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	accepted := make(chan int, 2)
+	serverDone := make(chan error, 1)
+	go func() {
+		for attempt := 1; attempt <= 2; attempt++ {
+			conn, acceptErr := listener.Accept()
+			if acceptErr != nil {
+				serverDone <- acceptErr
+				return
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			message, transport, readErr := utils.ReceiveBinaryTransportString(conn)
+			if readErr != nil {
+				_ = conn.Close()
+				serverDone <- readErr
+				return
+			}
+			if transport != utils.SG_Chan || message != interoperabilityToken {
+				_ = conn.Close()
+				serverDone <- fmt.Errorf("unexpected TCPMUX control handshake: transport=%v token_match=%v", transport, message == interoperabilityToken)
+				return
+			}
+			if writeErr := utils.SendBinaryTransportString(conn, interoperabilityToken, utils.SG_Chan); writeErr != nil {
+				_ = conn.Close()
+				serverDone <- writeErr
+				return
+			}
+			accepted <- attempt
+			if attempt == 1 {
+				_ = conn.Close()
+				continue
+			}
+			<-ctx.Done()
+			_ = conn.Close()
+			serverDone <- nil
+			return
+		}
+	}()
+
+	client := NewMuxClient(ctx, &TcpMuxConfig{
+		RemoteAddr: listener.Addr().String(),
+		TLSConfig: &tls.Config{
+			MinVersion:   tls.VersionTLS13,
+			Certificates: []tls.Certificate{pki.pair},
+			RootCAs:      pki.roots,
+			ServerName:   "localhost",
+		},
+		Token: interoperabilityToken, KeepAlive: time.Second,
+		RetryInterval: 20 * time.Millisecond, DialTimeOut: time.Second,
+		ConnPoolSize: 0, MuxVersion: 1, MaxFrameSize: 32768,
+		MaxReceiveBuffer: 4 << 20, MaxStreamBuffer: 4 << 20,
+	}, logrus.New())
+	clientDone := make(chan struct{})
+	go func() { defer close(clientDone); client.Start() }()
+
+	for expected := 1; expected <= 2; expected++ {
+		select {
+		case got := <-accepted:
+			if got != expected {
+				cancel()
+				t.Fatalf("accepted TCPMUX connection attempt = %d, want %d", got, expected)
+			}
+		case err := <-serverDone:
+			cancel()
+			t.Fatalf("TCPMUX server failed before reconnect attempt %d: %v", expected, err)
+		case <-time.After(6 * time.Second):
+			cancel()
+			t.Fatalf("TCPMUX client did not establish control connection attempt %d", expected)
+		}
+	}
+	cancel()
+	select {
+	case <-clientDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("TCPMUX client did not stop after context cancellation")
+	}
+	select {
+	case err := <-serverDone:
+		if err != nil {
+			t.Fatalf("TCPMUX control server failed: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("TCPMUX control server did not stop")
 	}
 }
