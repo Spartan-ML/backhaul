@@ -497,10 +497,16 @@ func (s *UdpTransport) handleTunnelConn(conn net.Conn) {
 	s.activeConnections[key] = tunnelConn
 	s.activeMu.Unlock()
 
+	if !s.launch(func() { s.readTunnelConn(tunnelConn) }) || !s.launch(func() { s.keepAlive(tunnelConn) }) {
+		tunnelConn.Close()
+		s.activeMu.Lock()
+		delete(s.activeConnections, key)
+		s.activeMu.Unlock()
+		return
+	}
+
 	select {
 	case s.tunnelChannel <- tunnelConn:
-		s.launch(func() { s.readTunnelConn(tunnelConn) })
-		s.launch(func() { s.keepAlive(tunnelConn) })
 		s.logger.Debugf("accepted authenticated DTLS association from %s", key)
 	case <-s.ctx.Done():
 		tunnelConn.Close()
@@ -884,7 +890,10 @@ func (s *UdpTransport) expireLocalUDPFlow(localConn *LocalUDPConn, activeConnect
 
 func (s *UdpTransport) udpCopy(udpLocal *LocalUDPConn, udpTunnel *TunnelUDPConn, activeConnections *map[string]*LocalUDPConn, mu *sync.Mutex) {
 	localDone := make(chan struct{})
-	s.launch(func() { defer close(localDone); s.udpLocalCopy(udpLocal, udpTunnel) })
+	if !s.launch(func() { defer close(localDone); s.udpLocalCopy(udpLocal, udpTunnel) }) {
+		close(localDone)
+		udpTunnel.Close()
+	}
 	s.udpTunnelCopy(udpTunnel, udpLocal)
 	udpTunnel.Close()
 	mu.Lock()
