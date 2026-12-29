@@ -958,7 +958,7 @@ func (s *UdpTransport) closeActiveConnections() {
 }
 
 func (s *UdpTransport) keepAlive(conn *TunnelUDPConn) {
-	ticker := time.NewTicker(s.config.Heartbeat)
+	ticker := time.NewTicker(effectiveHeartbeatInterval(s.config.Heartbeat))
 	defer ticker.Stop()
 	for {
 		select {
