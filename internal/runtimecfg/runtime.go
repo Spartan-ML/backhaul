@@ -22,24 +22,24 @@ const (
 )
 
 type Policy struct {
-	Enabled           bool
-	Profile           Profile
-	MinPoolTarget     int
-	MaxPoolTarget     int
-	MinRetryInterval  time.Duration
-	MaxRetryInterval  time.Duration
-	MinKeepAlive      time.Duration
-	MaxKeepAlive      time.Duration
-	MinHeartbeat      time.Duration
-	MaxHeartbeat      time.Duration
-	Cooldown          time.Duration
+	Enabled          bool
+	Profile          Profile
+	MinPoolTarget    int
+	MaxPoolTarget    int
+	MinRetryInterval time.Duration
+	MaxRetryInterval time.Duration
+	MinKeepAlive     time.Duration
+	MaxKeepAlive     time.Duration
+	MinHeartbeat     time.Duration
+	MaxHeartbeat     time.Duration
+	Cooldown         time.Duration
 }
 
 type Values struct {
-	PoolTarget         int
-	RetryInterval      time.Duration
-	KeepAlive          time.Duration
-	Heartbeat          time.Duration
+	PoolTarget          int
+	RetryInterval       time.Duration
+	KeepAlive           time.Duration
+	Heartbeat           time.Duration
 	SocketReceiveBuffer int
 	SocketSendBuffer    int
 	MSS                 int
@@ -69,7 +69,7 @@ func NewManager(policy Policy, values Values) (*Manager, error) {
 		return nil, err
 	}
 	return &Manager{
-		current: Snapshot{Revision: 1, Policy: policy, Values: values},
+		current:     Snapshot{Revision: 1, Policy: policy, Values: values},
 		subscribers: make(map[uint64]chan Snapshot),
 	}, nil
 }
