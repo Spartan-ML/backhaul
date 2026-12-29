@@ -135,11 +135,12 @@ func (c *TcpTransport) channelDialer() {
 		case <-c.ctx.Done():
 			return
 		default:
+			values := currentRuntimeValues(c.config.RuntimeSettings, runtimecfg.Values{RetryInterval: values.RetryInterval, KeepAlive: values.KeepAlive})
 			//set default behaviour of control channel to nodelay, also using default buffer parameters
-			rawConn, err := network.TcpDialer(c.ctx, c.config.RemoteAddr, "", c.config.DialTimeOut, c.config.KeepAlive, true, 3, 0, 0, 0)
+			rawConn, err := network.TcpDialer(c.ctx, c.config.RemoteAddr, "", c.config.DialTimeOut, values.KeepAlive, true, 3, 0, 0, 0)
 			if err != nil {
 				c.logger.Errorf("channel dialer: %v", err)
-				if !network.SleepContext(c.ctx, c.config.RetryInterval) {
+				if !network.SleepContext(c.ctx, values.RetryInterval) {
 					return
 				}
 				continue
@@ -147,7 +148,7 @@ func (c *TcpTransport) channelDialer() {
 			tunnelTCPConn, err := security.ClientTLSConn(c.ctx, rawConn, c.config.TLSConfig)
 			if err != nil {
 				c.logger.Errorf("secure control channel handshake failed: %v", err)
-				if !network.SleepContext(c.ctx, c.config.RetryInterval) {
+				if !network.SleepContext(c.ctx, values.RetryInterval) {
 					return
 				}
 				continue
@@ -177,7 +178,7 @@ func (c *TcpTransport) channelDialer() {
 					c.logger.Errorf("failed to receive control channel response: %v", err)
 				}
 				tunnelTCPConn.Close() // Close connection on error or timeout
-				if !network.SleepContext(c.ctx, c.config.RetryInterval) {
+				if !network.SleepContext(c.ctx, values.RetryInterval) {
 					return
 				}
 				continue
@@ -200,7 +201,7 @@ func (c *TcpTransport) channelDialer() {
 			} else {
 				c.logger.Error("invalid authentication token received; reconnecting")
 				tunnelTCPConn.Close() // Close connection if the token is invalid
-				if !network.SleepContext(c.ctx, c.config.RetryInterval) {
+				if !network.SleepContext(c.ctx, values.RetryInterval) {
 					return
 				}
 				continue
