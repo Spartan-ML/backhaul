@@ -255,12 +255,6 @@ func (s *TcpMuxTransport) channelHandshake() {
 				_ = conn.Close()
 				continue
 			}
-			if err := utils.SendBinaryTransportString(conn, s.config.Token, utils.SG_Chan); err != nil {
-				s.logger.Errorf("failed to complete control-channel handshake: %v", err)
-				stopConnClose()
-				_ = conn.Close()
-				continue
-			}
 			tcpConn := network.UnderlyingTCPConn(conn)
 			if tcpConn == nil {
 				stopConnClose()
@@ -270,7 +264,19 @@ func (s *TcpMuxTransport) channelHandshake() {
 			if err := tcpConn.SetNoDelay(true); err != nil {
 				s.logger.Warnf("failed to set TCP_NODELAY: %v", err)
 			}
+
+			// Publish the authenticated control channel before acknowledging it.
+			// The client starts opening MUX data connections as soon as it receives
+			// this response; publishing afterwards lets those connections race into
+			// the control-handshake path and block forever.
 			s.setControlChannel(conn)
+			if err := utils.SendBinaryTransportString(conn, s.config.Token, utils.SG_Chan); err != nil {
+				s.setControlChannel(nil)
+				s.logger.Errorf("failed to complete control-channel handshake: %v", err)
+				stopConnClose()
+				_ = conn.Close()
+				continue
+			}
 			stopConnClose()
 			s.logger.Info("control channel successfully established")
 			return
