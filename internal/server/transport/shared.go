@@ -84,6 +84,15 @@ func (c *contextBoundConn) Close() error {
 	return c.Conn.Close()
 }
 
+// CloseWrite preserves TCP half-close semantics through the context-bound
+// wrapper while leaving the read direction available for the reverse copy.
+func (c *contextBoundConn) CloseWrite() error {
+	if closeWriter, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return closeWriter.CloseWrite()
+	}
+	return c.Close()
+}
+
 // completeServerTLSHandshake eagerly authenticates a newly accepted TLS
 // tunnel before it consumes queue capacity. Its context-bound wrapper keeps
 // sockets in tunnel queues and active handlers interruptible during shutdown.
