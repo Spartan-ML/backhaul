@@ -651,6 +651,7 @@ func (s *TcpTransport) handleLoop() {
 
 				select {
 				case <-s.ctx.Done():
+					_ = localConn.conn.Close()
 					return
 
 				case tunnelConn := <-s.tunnelChannel:
