@@ -1027,10 +1027,26 @@ func (s *UdpTransport) closeActiveConnections() {
 }
 
 func (s *UdpTransport) keepAlive(conn *TunnelUDPConn) {
-	ticker := time.NewTicker(effectiveHeartbeatInterval(s.config.Heartbeat))
+	heartbeatInterval := effectiveHeartbeatInterval(s.config.Heartbeat)
+	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
+
+	var runtimeUpdates <-chan runtimecfg.Snapshot
+	if s.config.RuntimeSettings != nil {
+		runtimeUpdates = s.config.RuntimeSettings.Subscribe(s.ctx)
+	}
+
 	for {
 		select {
+		case snapshot, ok := <-runtimeUpdates:
+			if !ok {
+				return
+			}
+			if snapshot.Values.Heartbeat > 0 && snapshot.Values.Heartbeat != heartbeatInterval {
+				heartbeatInterval = snapshot.Values.Heartbeat
+				ticker.Reset(heartbeatInterval)
+				s.logger.Infof("runtime DTLS ping interval applied: %s", heartbeatInterval)
+			}
 		case <-s.ctx.Done():
 			return
 		case <-conn.done:
