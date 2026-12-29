@@ -445,9 +445,6 @@ func (s *TcpMuxTransport) handleTunnelConn(conn net.Conn) {
 		case s.handshakeChannel <- conn:
 		case <-s.ctx.Done():
 			_ = conn.Close()
-		default:
-			s.logger.Warn("control channel handshake already in progress; discarding connection")
-			_ = conn.Close()
 		}
 		return
 	}
