@@ -25,6 +25,8 @@ type ServerConfig struct {
 	LogLevel         string        `toml:"log_level"`
 	Ports            []string      `toml:"ports"`
 	PPROF            bool          `toml:"pprof"`
+	// MuxSession is retained for configuration compatibility; it is deprecated and ignored.
+	// MuxSession is retained for configuration compatibility; it is deprecated and ignored.
 	MuxSession       int           `toml:"mux_session"`
 	MuxVersion       int           `toml:"mux_version"`
 	MaxFrameSize     int           `toml:"mux_framesize"`
