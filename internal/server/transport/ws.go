@@ -655,7 +655,7 @@ func (s *WsTransport) handleLoop() {
 }
 
 func (s *WsTransport) keepAlive(conn *TunnelChannel) {
-	ticker := time.NewTicker(s.config.Heartbeat) // Send periodic pings to the client
+	ticker := time.NewTicker(effectiveHeartbeatInterval(s.config.Heartbeat)) // Send periodic pings to the client
 
 	defer ticker.Stop()
 
