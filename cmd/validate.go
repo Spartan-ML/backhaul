@@ -267,9 +267,12 @@ func validatePortMappings(mappings []string) error {
 			if previous, exists := seenLocalListeners[listener]; exists {
 				return fmt.Errorf("mapping %d duplicates local listener %s already declared by mapping %d", i, listener, previous)
 			}
-			if host == "" {
+			if isWildcardBindHost(host) {
 				if previous, exists := seenSpecificPorts[port]; exists {
 					return fmt.Errorf("mapping %d wildcard listener on port %s overlaps a specific listener already declared by mapping %d", i, port, previous)
+				}
+				if previous, exists := seenWildcardPorts[port]; exists {
+					return fmt.Errorf("mapping %d wildcard listener on port %s overlaps another wildcard listener already declared by mapping %d", i, port, previous)
 				}
 				seenWildcardPorts[port] = i
 			} else {
@@ -304,6 +307,14 @@ func validatePortMappings(mappings []string) error {
 func isNumericPort(value string) bool {
 	_, err := strconv.Atoi(value)
 	return err == nil
+}
+
+func isWildcardBindHost(host string) bool {
+	if host == "" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsUnspecified()
 }
 
 func validateRemoteTarget(address string) error {
