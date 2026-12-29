@@ -440,7 +440,7 @@ func (s *TcpMuxTransport) handleTunnelConn(conn net.Conn) {
 		s.logger.Warnf("failed to set TCP keep-alive period for %s: %v", tcpConn.RemoteAddr(), err)
 	}
 
-	secureConn, handshakeErr := completeServerTLSHandshake(s.ctx, conn)
+	secureConn, handshakeErr := completeServerTLSHandshake(s.ctx, conn, s.config.TLSConfig)
 	if handshakeErr != nil {
 		if s.ctx.Err() == nil {
 			s.logger.Debugf("rejecting TCPMUX connection from %s: %v", tcpConn.RemoteAddr(), handshakeErr)
