@@ -21,14 +21,14 @@ import (
 
 // Client encapsulates the client configuration and state
 type Client struct {
-	config      *config.ClientConfig
-	ctx         context.Context
-	cancel      context.CancelFunc
-	logger      *logrus.Logger
-	tlsConfig   *tls.Config
-	dtlsOptions    []dtls.ClientOption
+	config          *config.ClientConfig
+	ctx             context.Context
+	cancel          context.CancelFunc
+	logger          *logrus.Logger
+	tlsConfig       *tls.Config
+	dtlsOptions     []dtls.ClientOption
 	runtimeSettings *runtimecfg.Manager
-	wg             sync.WaitGroup
+	wg              sync.WaitGroup
 }
 
 func NewClient(cfg *config.ClientConfig, parentCtx context.Context) (*Client, error) {
