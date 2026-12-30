@@ -327,6 +327,7 @@ func (c *WsMuxTransport) channelHandler() {
 				}
 				pendingRTT = time.Time{}
 			}
+			c.config.RuntimeSettings.Telemetry().RecordRTTProbeAttempt()
 			pendingRTT = time.Now()
 			err := c.controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_RTT})
 			if err != nil {
