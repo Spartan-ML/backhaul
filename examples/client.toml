@@ -1,5 +1,7 @@
 [client]
 remote_addr = "tunnel.example.net:3080"
+# Optional ordered fallbacks; remote_addr remains the preferred endpoint.
+# remote_addrs = ["backup-1.example.net:3080", "backup-2.example.net:3080"]
 transport = "tcp"
 token_env = "BACKHAUL_TOKEN"
 tls_cert = "/etc/backhaul/client.crt"
