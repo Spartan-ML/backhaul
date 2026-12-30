@@ -437,6 +437,7 @@ func (c *PeerCoordinator) handleCommit(message PeerMessage) error {
 	if err != nil {
 		delete(c.inbound, message.ID)
 		transaction.timer.Stop()
+		c.rememberDoneLocked(message.ID, "aborted")
 		c.mu.Unlock()
 		return c.respond("rejected", message.ID, fmt.Sprintf("runtime revision changed: %v", err))
 	}
@@ -515,6 +516,7 @@ func (c *PeerCoordinator) expire(id string, generation uint64) {
 		}
 	}
 	delete(c.inbound, id)
+	c.rememberDoneLocked(id, "aborted")
 }
 
 func (c *PeerCoordinator) rememberDoneLocked(id, outcome string) {
