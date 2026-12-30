@@ -565,3 +565,45 @@ func TestPeerProtocolV3RejectsInvalidHostMetrics(t *testing.T) {
 	}
 }
 
+
+
+func TestPeerCoordinatorRejectsMessagesFromReplacedControlSession(t *testing.T) {
+	manager := peerTestManager(t, 4, 3*time.Second, 30*time.Second, 30*time.Second)
+	coordinator := manager.PeerCoordinator()
+	oldSession, detachOld := coordinator.AttachWithCapabilitiesSession(
+		func([]byte) error { return nil },
+		PeerCapabilities{ProtocolVersion: PeerProtocolVersionV3},
+	)
+	newSession, detachNew := coordinator.AttachWithCapabilitiesSession(
+		func([]byte) error { return nil },
+		PeerCapabilities{ProtocolVersion: PeerProtocolVersionV3},
+	)
+	defer detachOld()
+	defer detachNew()
+
+	helloAck, err := encodePeerMessage(PeerMessage{
+		Kind: "hello-ack",
+		ID:   "00000000000000000000000000000000",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.HandleMessageForSession(helloAck, oldSession); !errors.Is(err, ErrPeerUnavailable) {
+		t.Fatalf("stale session message error = %v, want ErrPeerUnavailable", err)
+	}
+	if coordinator.Connected() {
+		t.Fatal("stale hello acknowledgement marked the replacement session ready")
+	}
+	if err := coordinator.HandleMessageForSession(helloAck, newSession); err != nil {
+		t.Fatalf("current session hello acknowledgement rejected: %v", err)
+	}
+	if !coordinator.Connected() {
+		t.Fatal("current session did not become ready")
+	}
+
+	// Detaching the old session must not detach the replacement.
+	detachOld()
+	if !coordinator.Connected() {
+		t.Fatal("stale session detach disconnected the replacement")
+	}
+}
