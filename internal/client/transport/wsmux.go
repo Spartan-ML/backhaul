@@ -443,12 +443,27 @@ func (c *WsMuxTransport) tunnelDialer() {
 		sendBuf = values.SocketSendBuffer
 	}
 	// Dial to the tunnel server
-	tunnelWSConn, _, err := network.WebSocketDialerWithResponse(c.ctx, c.config.RemoteAddr, c.config.EdgeIP, "/tunnel", c.config.DialTimeOut, values.KeepAlive, c.config.Nodelay, c.config.Token, c.config.Mode, 3, recvBuf, sendBuf, values.MSS, c.config.TLSConfig)
+	endpoint, endpointOK := selectEndpoint(c.config.RemoteAddr, c.config.EndpointSelector)
+	if !endpointOK {
+		c.logger.Debug("no healthy remote endpoint is currently eligible")
+		return
+	}
+	endpointEstablished := false
+	defer func() {
+		if !endpointEstablished && c.ctx.Err() == nil && c.config.EndpointSelector != nil {
+			c.config.EndpointSelector.MarkFailure(endpoint)
+		}
+	}()
+	tunnelWSConn, _, err := network.WebSocketDialerWithResponse(c.ctx, endpoint, c.config.EdgeIP, "/tunnel", c.config.DialTimeOut, values.KeepAlive, c.config.Nodelay, c.config.Token, c.config.Mode, 3, recvBuf, sendBuf, values.MSS, c.config.TLSConfig)
 	if err != nil {
 		c.logger.Errorf("tunnel server dialer: %v", err)
 		return
 	}
 	markDialSuccess()
+	endpointEstablished = true
+	if c.config.EndpointSelector != nil {
+		c.config.EndpointSelector.MarkSuccess(endpoint)
+	}
 	stopClose := context.AfterFunc(c.ctx, func() { _ = tunnelWSConn.Close() })
 	defer stopClose()
 
