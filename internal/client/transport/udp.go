@@ -420,7 +420,7 @@ func (c *UdpTransport) poolMaintainer() {
 }
 
 func (c *UdpTransport) channelHandler() {
-	controlChannel := controlChannel
+	controlChannel := c.controlChannel
 	if controlChannel == nil {
 		return
 	}
