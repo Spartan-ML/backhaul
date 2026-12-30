@@ -341,7 +341,7 @@ func (c *WsTransport) poolMaintainer() {
 }
 
 func (c *WsTransport) channelHandler() {
-	controlChannel := controlChannel
+	controlChannel := c.controlChannel
 	if controlChannel == nil {
 		return
 	}
