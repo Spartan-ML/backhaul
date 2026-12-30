@@ -9,7 +9,23 @@ tls_server_name = "tunnel.example.net"
 connection_pool = 8
 retry_interval = 3
 keepalive_period = 75
+heartbeat = 40
 dial_timeout = 10
 log_level = "info"
 apply_host_tuning = false
 web_port = 0
+
+[runtime]
+adaptive = true
+profile = "balanced"
+min_pool_target = 1
+max_pool_target = 16
+min_retry_interval = 1
+max_retry_interval = 300
+min_keepalive = 10
+max_keepalive = 300
+min_heartbeat = 5
+max_heartbeat = 120
+min_socket_buffer_size = 65536
+max_socket_buffer_size = 8388608
+cooldown = 15
