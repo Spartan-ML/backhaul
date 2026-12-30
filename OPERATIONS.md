@@ -69,12 +69,23 @@ Each client runtime settings manager owns an in-memory telemetry collector share
 The collector currently records:
 
 - **Active connections:** established outer Backhaul tunnel sessions in the client pool. For MUX transports this counts MUX sessions, not individual streams.
-- **Connection demand:** new-connection requests received by the pool, normalized to an average request rate (requests per second) over the latest 10-second interval. This is kept separate from the active-session gauge and is the signal used for pool-demand calculations.
+- **Connection demand:** new-connection requests received by the pool, retained as a fractional average request rate (requests per second) over the latest 10-second interval. For example, one request in ten seconds is 0.1 requests/second, not one request/second. This is kept separate from the active-session gauge and is used alongside pool occupancy.
 - **Dial attempts and failures:** cumulative pool tunnel-dial operations and operations that fail before the tunnel handshake/authentication completes. Raw bytes received and sent are also retained as separate cumulative counters.
 - **Throughput:** receive and send rates separately, plus their aggregate, reported in bits per second over the interval between samples. Stream transports meter the underlying tunnel stream; the WebSocket bridge meters forwarded payload; DTLS meters decrypted tunnel data. These boundaries are not a packet-level wire-rate measurement.
 - **RTT and variation:** cumulative probe attempts and failures, plus a client-initiated control-channel probe every 10 seconds. The peer echoes the probe; the client applies an exponentially smoothed RTT and variation estimate. Samples expire after 30 seconds without a successful reply. A missed or failed probe is counted separately from a tunnel-dial failure.
 
-The adaptive controller consumes connection demand, dial-failure rate, valid recent RTT/variation, and throughput when available. A first throughput sample establishes the byte-counter baseline and is not considered a valid rate. Invalid or stale RTT samples are not interpreted as zero latency.
+The adaptive controller changes only `PoolTarget` and `RetryInterval`; it does not automatically rewrite keepalive, socket buffers, MSS, or heartbeat values.
+
+The controller uses consecutive 10-second observations and a cooldown after every successful change:
+
+- It does not adapt while network health is unknown. A recent valid RTT sample or a sufficiently large dial/probe counter window is required.
+- Dial failure rates of at least 25% (minimum two attempts) or RTT-probe failure rates of at least 50% (minimum two attempts) count as degraded health. RTT thresholds depend on profile: latency uses 300 ms RTT / 100 ms variation, balanced uses 500 ms / 200 ms, and throughput uses 750 ms / 300 ms.
+- Two consecutive degraded observations increase the retry interval by 25%, bounded by policy. A pool reduction requires three consecutive severe observations: at least 50% dial failures across three or more attempts, or at least 75% RTT-probe failures across three or more attempts.
+- Pool growth requires three consecutive healthy high-pressure observations. Occupancy thresholds are 90% for latency, 80% for balanced, and 70% for throughput. Throughput profile lowers its threshold to 60% at an aggregate rate of 10 MiB/s or higher. Demand must be at least 0.5 requests/second unless pool occupancy reaches 95%.
+- Pool reduction for low utilization requires six consecutive healthy observations with occupancy at or below 25% and demand at or below 0.2 requests/second.
+- Six consecutive healthy observations allow the retry interval to decrease by 10%, bounded by policy. Every successful update resets the hysteresis counters and starts the configured cooldown.
+
+A first throughput sample establishes the byte-counter baseline and is not considered a valid rate. Invalid or stale RTT samples are not interpreted as zero latency. Directional throughput is recorded independently, while the current pool profile threshold uses aggregate throughput.
 
 Periodic RTT sampling requires both peers to implement the probe-echo behavior. Mixed older/newer deployments may not produce valid RTT samples until both ends are upgraded; the tunnel data protocol is otherwise unchanged by these control-channel probes.
 
