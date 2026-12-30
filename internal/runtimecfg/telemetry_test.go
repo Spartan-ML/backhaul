@@ -167,3 +167,32 @@ func TestMeteredConnCountsBytesAndPreservesCloseWrite(t *testing.T) {
 		t.Fatalf("metered byte totals = received %d, sent %d; want 5/3", sample.BytesReceived, sample.BytesSent)
 	}
 }
+
+func TestTelemetryCollectorExpiresAndClearsPeerHostMetrics(t *testing.T) {
+	collector := NewTelemetryCollector()
+	start := time.Unix(1200, 0)
+	metrics := HostMetrics{
+		HostCPUPercent:    88,
+		HostCPUValid:      true,
+		TCPRetransmitRate: 0.04,
+		TCPRetransmitValid: true,
+		TCPOutSegments:    100,
+	}
+	collector.SetPeerHostMetrics(metrics, start)
+
+	fresh := collector.Snapshot(start.Add(PeerHostMetricsTTL))
+	if !fresh.PeerHostMetricsValid || fresh.PeerHostMetrics != metrics {
+		t.Fatalf("peer metrics at the freshness boundary = %#v (fresh=%v)", fresh.PeerHostMetrics, fresh.PeerHostMetricsValid)
+	}
+	stale := collector.Snapshot(start.Add(PeerHostMetricsTTL + time.Nanosecond))
+	if stale.PeerHostMetricsValid || stale.PeerHostMetrics != (HostMetrics{}) {
+		t.Fatalf("stale peer metrics remained visible: %#v", stale)
+	}
+
+	collector.ClearPeerHostMetrics()
+	cleared := collector.Snapshot(start.Add(time.Minute))
+	if cleared.PeerHostMetricsValid || cleared.PeerHostMetrics != (HostMetrics{}) {
+		t.Fatalf("cleared peer metrics remained visible: %#v", cleared)
+	}
+}
+
