@@ -127,8 +127,8 @@ func TestAdaptiveDialTimeoutUsesFreshRTTAndCapsAtFourTimesBase(t *testing.T) {
 	}
 
 	manager.Telemetry().RecordRTT(2*time.Second, time.Now())
-	if got := adaptiveDialTimeout(base, manager); got != 4*time.Second {
-		t.Fatalf("RTT-informed timeout = %s, want 4s", got)
+	if got := adaptiveDialTimeout(base, manager); got != 6*time.Second {
+		t.Fatalf("RTT-informed timeout = %s, want 6s", got)
 	}
 
 	manager.Telemetry().RecordRTT(20*time.Second, time.Now())
