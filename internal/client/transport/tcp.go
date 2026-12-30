@@ -23,6 +23,7 @@ import (
 const maxConsecutiveMissedRTTProbes = 3
 
 type TcpTransport struct {
+	controlEndpoint string
 	config          *TcpConfig
 	parentctx       context.Context
 	ctx             context.Context
@@ -141,6 +142,10 @@ func (c *TcpTransport) Start() {
 }
 
 func (c *TcpTransport) Restart() {
+	if c.ctx.Err() == nil && c.config.EndpointSelector != nil && c.controlEndpoint != "" {
+		c.config.EndpointSelector.MarkFailure(c.controlEndpoint)
+	}
+
 	c.restartMutex.Lock()
 	cancel := c.cancel
 	c.restartMutex.Unlock()
@@ -258,6 +263,7 @@ func (c *TcpTransport) channelDialer() {
 					c.peerProtocolVersion = 0
 				}
 				c.controlChannel = tunnelTCPConn
+			c.controlEndpoint = endpoint
 				context.AfterFunc(c.ctx, func() { _ = tunnelTCPConn.Close() })
 				c.logger.Info("control channel established successfully")
 
