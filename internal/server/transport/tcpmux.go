@@ -25,7 +25,6 @@ import (
 )
 
 type TcpMuxTransport struct {
-	controlSupervisorStarted bool
 	config           *TcpMuxConfig
 	smuxConfig       *smux.Config
 	parentctx        context.Context
