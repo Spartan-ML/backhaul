@@ -301,7 +301,7 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 	}
 
 	canAdaptTimers := c.cooldownElapsed(current.Policy, now)
-	if c.adaptConnectionTimers(current.Policy, sample, &next, canAdaptTimers, current.Values) {
+	if c.adaptConnectionTimers(current.Policy, sample, &next, canAdaptTimers, current.BaseValues, current.Values) {
 		changed = true
 	}
 	if c.adaptSocketBuffers(current.Policy, sample, health.degraded, &next, canAdaptTimers, current.Values) {
@@ -431,7 +431,7 @@ const (
 // variation, then cautiously returns them toward their immutable startup
 // baselines after sustained healthy observations. It never shortens below the
 // configured startup values, and invalid RTT samples cannot change timers.
-func (c *Controller) adaptConnectionTimers(policy Policy, sample Telemetry, next *Values, canApply bool, current Values) bool {
+func (c *Controller) adaptConnectionTimers(policy Policy, sample Telemetry, next *Values, canApply bool, baseline, current Values) bool {
 	if !sample.RTTValid || sample.RTT <= 0 {
 		c.resetTimerSamples()
 		return false
@@ -446,15 +446,15 @@ func (c *Controller) adaptConnectionTimers(policy Policy, sample Telemetry, next
 	if heartbeatBudget > heartbeatTarget {
 		heartbeatTarget = heartbeatBudget
 	}
-	keepAliveTarget = clampDuration(keepAliveTarget, current.BaseValues.KeepAlive, policy.MinKeepAlive, policy.MaxKeepAlive)
-	heartbeatTarget = clampDuration(heartbeatTarget, current.BaseValues.Heartbeat, policy.MinHeartbeat, policy.MaxHeartbeat)
+	keepAliveTarget = clampDuration(keepAliveTarget, baseline.KeepAlive, policy.MinKeepAlive, policy.MaxKeepAlive)
+	heartbeatTarget = clampDuration(heartbeatTarget, baseline.Heartbeat, policy.MinHeartbeat, policy.MaxHeartbeat)
 
 	changed := false
-	next.KeepAlive, changed = adaptTimerValue(current.KeepAlive, keepAliveTarget, current.BaseValues.KeepAlive, canApply, &c.keepAliveGrowSamples, &c.keepAliveShrinkSamples)
+	next.KeepAlive, changed = adaptTimerValue(current.KeepAlive, keepAliveTarget, baseline.KeepAlive, canApply, &c.keepAliveGrowSamples, &c.keepAliveShrinkSamples)
 	if next.KeepAlive != current.KeepAlive {
 		changed = true
 	}
-	next.Heartbeat, _ = adaptTimerValue(current.Heartbeat, heartbeatTarget, current.BaseValues.Heartbeat, canApply, &c.heartbeatGrowSamples, &c.heartbeatShrinkSamples)
+	next.Heartbeat, _ = adaptTimerValue(current.Heartbeat, heartbeatTarget, baseline.Heartbeat, canApply, &c.heartbeatGrowSamples, &c.heartbeatShrinkSamples)
 	if next.Heartbeat != current.Heartbeat {
 		changed = true
 	}
@@ -481,7 +481,7 @@ func adaptTimerValue(current, target, baseline time.Duration, canApply bool, gro
 			*growSamples = 0
 			return current, false
 		}
-		*growSamples++
+		(*growSamples)++
 		if *growSamples < timerGrowthSamplesToApply {
 			return current, false
 		}
@@ -498,7 +498,7 @@ func adaptTimerValue(current, target, baseline time.Duration, canApply bool, gro
 			*shrinkSamples = 0
 			return current, false
 		}
-		*shrinkSamples++
+		(*shrinkSamples)++
 		if *shrinkSamples < timerReductionSamplesToApply {
 			return current, false
 		}
