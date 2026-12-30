@@ -44,6 +44,7 @@ type TcpMuxTransport struct {
 }
 
 type TcpMuxConfig struct {
+	EndpointSelector *EndpointSelector
 	RemoteAddr       string
 	TLSConfig        *tls.Config
 	Token            string
