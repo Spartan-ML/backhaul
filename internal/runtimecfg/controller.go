@@ -24,6 +24,8 @@ type Telemetry struct {
 	ThroughputValid       bool
 	SampleInterval        time.Duration
 	ActiveConnections     int
+	ActiveStreams         int
+	Multiplexed           bool
 	ConnectionDemand      float64
 	DemandValid            bool
 	DialAttempts           uint64
@@ -177,7 +179,7 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 			changed = next != current.Values
 		}
 
-		if health.severe && c.degradedSamples >= severeSamplesToShrink && target > current.Policy.MinPoolTarget {
+		if health.severe && !sample.Multiplexed && c.degradedSamples >= severeSamplesToShrink && target > current.Policy.MinPoolTarget {
 			next.PoolTarget = target - 1
 			changed = changed || next != current.Values
 		}
@@ -185,42 +187,45 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 		c.degradedSamples = 0
 		c.healthySamples++
 
-		occupancy := float64(sample.ActiveConnections) / float64(target)
-		highThreshold := poolHighWatermark(current.Policy.Profile, sample)
-		demandAllowsGrowth := !sample.DemandValid || sample.ConnectionDemand >= minDemandRequestsPerSec
-		highPressure := occupancy >= highThreshold && demandAllowsGrowth
-		if occupancy >= 0.95 {
-			// A nearly saturated pool is a stronger signal than a low arrival
-			// rate during a short sampling window.
-			highPressure = true
-		}
-		lowPressure := sample.DemandValid &&
-			occupancy <= 0.25 &&
-			float64(sample.ConnectionDemand) <= maxIdleDemandPerSec
-
-		if highPressure {
-			c.highLoadSamples++
-			c.lowLoadSamples = 0
-		} else if lowPressure {
-			c.lowLoadSamples++
-			c.highLoadSamples = 0
-		} else {
-			c.resetLoadSamples()
-		}
-
-		if c.cooldownElapsed(current.Policy, now) {
-			switch {
-			case c.highLoadSamples >= highLoadSamplesToGrow && target < current.Policy.MaxPoolTarget:
-				step := 1
-				if current.Policy.Profile == ProfileThroughput {
-					step = 2
-				}
-				next.PoolTarget = minInt(current.Policy.MaxPoolTarget, target+step)
-				changed = next != current.Values
-			case c.lowLoadSamples >= lowLoadSamplesToShrink && target > current.Policy.MinPoolTarget:
-				next.PoolTarget = target - 1
-				changed = next != current.Values
+		if !sample.Multiplexed {
+			occupancy := float64(sample.ActiveConnections) / float64(target)
+			highThreshold := poolHighWatermark(current.Policy.Profile, sample)
+			demandAllowsGrowth := !sample.DemandValid || sample.ConnectionDemand >= minDemandRequestsPerSec
+			highPressure := occupancy >= highThreshold && demandAllowsGrowth
+			if occupancy >= 0.95 {
+				// A nearly saturated pool is a stronger signal than a low arrival
+				// rate during a short sampling window.
+				highPressure = true
 			}
+			lowPressure := sample.DemandValid &&
+				occupancy <= 0.25 &&
+				float64(sample.ConnectionDemand) <= maxIdleDemandPerSec
+	
+			if highPressure {
+				c.highLoadSamples++
+				c.lowLoadSamples = 0
+			} else if lowPressure {
+				c.lowLoadSamples++
+				c.highLoadSamples = 0
+			} else {
+				c.resetLoadSamples()
+			}
+	
+			if c.cooldownElapsed(current.Policy, now) {
+				switch {
+				case c.highLoadSamples >= highLoadSamplesToGrow && target < current.Policy.MaxPoolTarget:
+					step := 1
+					if current.Policy.Profile == ProfileThroughput {
+						step = 2
+					}
+					next.PoolTarget = minInt(current.Policy.MaxPoolTarget, target+step)
+					changed = next != current.Values
+				case c.lowLoadSamples >= lowLoadSamplesToShrink && target > current.Policy.MinPoolTarget:
+					next.PoolTarget = target - 1
+					changed = next != current.Values
+				}
+	
+		}
 
 			if c.healthySamples >= healthySamplesToRecover {
 				next.RetryInterval = decreaseDuration(next.RetryInterval, current.Policy.MinRetryInterval)
@@ -347,7 +352,7 @@ func (c *Controller) seedCounters(sample Telemetry) {
 }
 
 func validateTelemetry(sample Telemetry) error {
-	if sample.ActiveConnections < 0 ||
+	if sample.ActiveConnections < 0 || sample.ActiveStreams < 0 ||
 		sample.ConnectionDemand < 0 || math.IsNaN(sample.ConnectionDemand) || math.IsInf(sample.ConnectionDemand, 0) ||
 		sample.RTT < 0 ||
 		sample.RTTVariation < 0 ||
