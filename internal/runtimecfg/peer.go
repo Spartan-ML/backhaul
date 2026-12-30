@@ -48,6 +48,7 @@ type peerTransaction struct {
 	next             Values
 	committedRevision uint64
 	committed        bool
+	timerGeneration  uint64
 	timer            *time.Timer
 }
 
@@ -150,6 +151,9 @@ func decodePeerMessage(payload []byte) (PeerMessage, error) {
 	}
 	if len(message.ID) != 32 {
 		return PeerMessage{}, fmt.Errorf("peer runtime message has an invalid transaction ID")
+	}
+	if _, err := hex.DecodeString(message.ID); err != nil {
+		return PeerMessage{}, fmt.Errorf("peer runtime message has a malformed transaction ID")
 	}
 	return message, nil
 }
@@ -270,17 +274,28 @@ func (c *PeerCoordinator) Apply(ctx context.Context, values Values) error {
 		return err
 	}
 
-	if _, err := c.manager.UpdateValuesAtRevision(before.Revision, values); err != nil {
+	localApplied, err := c.manager.UpdateValuesAtRevision(before.Revision, values)
+	if err != nil {
 		abort()
 		return fmt.Errorf("local runtime values changed while peer update was pending: %w", err)
 	}
 	if err := c.sendMessage(PeerMessage{Kind: "confirm", ID: id}); err != nil {
-		current := c.manager.Snapshot()
-		if _, rollbackErr := c.manager.UpdateValuesAtRevision(current.Revision, before.Values); rollbackErr != nil {
-			return fmt.Errorf("%w; local rollback also failed: %v", err, rollbackErr)
+		if _, rollbackErr := c.manager.UpdateValuesAtRevision(localApplied.Revision, before.Values); rollbackErr != nil {
+			return fmt.Errorf("confirm peer runtime update: %v; local rollback failed: %w", err, rollbackErr)
 		}
 		abort()
 		return fmt.Errorf("confirm peer runtime update: %w", err)
+	}
+	if err := c.waitResponse(ctx, responses, "finalized"); err != nil {
+		// Confirmation may have reached the peer even when its response was
+		// lost. Retry idempotently; do not overwrite concurrent local changes
+		// or guess whether the remote side committed after an ambiguous timeout.
+		if retryErr := c.sendMessage(PeerMessage{Kind: "confirm", ID: id}); retryErr == nil {
+			if retryErr = c.waitResponse(ctx, responses, "finalized"); retryErr == nil {
+				return nil
+			}
+		}
+		return fmt.Errorf("%w: %v", ErrPeerCommitUnconfirmed, err)
 	}
 	return nil
 }
@@ -355,7 +370,7 @@ func (c *PeerCoordinator) handlePrepare(message PeerMessage) error {
 		previous:     current.Values,
 		next:         next,
 	}
-	transaction.timer = time.AfterFunc(peerTransactionTimeout, func() { c.expire(message.ID) })
+	c.scheduleExpiryLocked(message.ID, transaction)
 	c.inbound[message.ID] = transaction
 	c.mu.Unlock()
 	return c.respond("prepared", message.ID, "")
@@ -385,8 +400,7 @@ func (c *PeerCoordinator) handleCommit(message PeerMessage) error {
 	}
 	transaction.committed = true
 	transaction.committedRevision = updated.Revision
-	transaction.timer.Stop()
-	transaction.timer = time.AfterFunc(peerTransactionTimeout, func() { c.expire(message.ID) })
+	c.scheduleExpiryLocked(message.ID, transaction)
 	c.mu.Unlock()
 	return c.respond("committed", message.ID, "")
 }
@@ -430,11 +444,20 @@ func (c *PeerCoordinator) handleAbort(message PeerMessage) error {
 	return c.respond("aborted", message.ID, "")
 }
 
-func (c *PeerCoordinator) expire(id string) {
+func (c *PeerCoordinator) scheduleExpiryLocked(id string, transaction *peerTransaction) {
+	if transaction.timer != nil {
+		transaction.timer.Stop()
+	}
+	transaction.timerGeneration++
+	generation := transaction.timerGeneration
+	transaction.timer = time.AfterFunc(peerTransactionTimeout, func() { c.expire(id, generation) })
+}
+
+func (c *PeerCoordinator) expire(id string, generation uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	transaction := c.inbound[id]
-	if transaction == nil {
+	if transaction == nil || transaction.timerGeneration != generation {
 		return
 	}
 	if transaction.committed {
