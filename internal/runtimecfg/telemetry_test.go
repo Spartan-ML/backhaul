@@ -60,10 +60,12 @@ func TestTelemetryCollectorTracksCountersAndThroughput(t *testing.T) {
 	collector.RecordRTTProbeFailure()
 	collector.SetConnectionDemand(0.7)
 	collector.AddActiveConnections(3)
+	collector.AddActiveStreams(5)
+	collector.SetMultiplexed(true)
 
 	start := time.Unix(100, 0)
 	first := collector.Snapshot(start)
-	if first.ActiveConnections != 3 || first.ConnectionDemand != 0.7 || !first.DemandValid {
+	if first.ActiveConnections != 3 || first.ActiveStreams != 5 || !first.Multiplexed || first.ConnectionDemand != 0.7 || !first.DemandValid {
 		t.Fatalf("first connection telemetry = %#v", first)
 	}
 	if first.DialAttempts != 2 || first.DialFailures != 1 {
