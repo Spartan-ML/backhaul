@@ -3,6 +3,8 @@ package transport
 import (
 	"sync"
 	"time"
+
+	"github.com/musix/backhaul/internal/runtimecfg"
 )
 
 // EndpointSelector keeps established connections untouched while directing
@@ -171,7 +173,7 @@ func (s *EndpointSelector) CompleteSuccess(attempt EndpointAttempt) bool {
 	return false
 }
 
-func (s *EndpointSelector) CompleteFailure(attempt EndpointAttempt, now time.Time) bool {
+func (s *EndpointSelector) CompleteFailure(attempt EndpointAttempt, now time.Time, managers ...*runtimecfg.Manager) bool {
 	if s == nil || attempt.ID == 0 {
 		return false
 	}
@@ -199,6 +201,11 @@ func (s *EndpointSelector) CompleteFailure(attempt EndpointAttempt, now time.Tim
 		if delay > endpointMaxCooldown {
 			delay = endpointMaxCooldown
 		}
+		var manager *runtimecfg.Manager
+		if len(managers) > 0 {
+			manager = managers[0]
+		}
+		delay = recoveryDelay(delay, endpointMaxCooldown, manager, now)
 		endpoint.retryAt = now.Add(delay)
 		return true
 	}
