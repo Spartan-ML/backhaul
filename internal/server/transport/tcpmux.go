@@ -314,9 +314,9 @@ func (s *TcpMuxTransport) channelHandler() {
 	detachPeer := func() {}
 	if manager := s.config.RuntimeSettings; manager != nil {
 		controlChannel := s.getControlChannel()
-		detachPeer = manager.PeerCoordinator().Attach(func(payload []byte) error {
+		detachPeer = manager.PeerCoordinator().AttachWithCapabilities(func(payload []byte) error {
 			return utils.SendControlPayloadLocked(&s.controlWriteMu, controlChannel, utils.SG_RuntimeUpdate, payload)
-		})
+		}, runtimecfg.PeerCapabilities{ProtocolVersion: runtimecfg.PeerProtocolVersionV2, MuxCapacity: s.config.MuxCon})
 	}
 	defer detachPeer()
 
