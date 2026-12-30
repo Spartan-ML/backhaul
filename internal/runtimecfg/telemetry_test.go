@@ -116,6 +116,8 @@ func TestTelemetryCollectorClampsActiveGaugeAtZero(t *testing.T) {
 func TestMeteredConnCountsBytesAndPreservesCloseWrite(t *testing.T) {
 	raw := &telemetryTestConn{readData: []byte("hello")}
 	collector := NewTelemetryCollector()
+	start := time.Unix(400, 0)
+	collector.Snapshot(start)
 	conn := NewMeteredConn(raw, collector)
 
 	buffer := make([]byte, 8)
@@ -139,11 +141,8 @@ func TestMeteredConnCountsBytesAndPreservesCloseWrite(t *testing.T) {
 		t.Fatal("CloseWrite was not forwarded to the underlying connection")
 	}
 
-	start := time.Unix(400, 0)
-	collector.Snapshot(start)
-	collector.RecordReceivedBytes(10)
 	sample := collector.Snapshot(start.Add(time.Second))
-	if !sample.ThroughputValid || sample.ThroughputBPS != 80 {
-		t.Fatalf("metered throughput = %d bps (valid=%v), want 80 bps", sample.ThroughputBPS, sample.ThroughputValid)
+	if !sample.ThroughputValid || sample.ThroughputBPS != 64 {
+		t.Fatalf("metered throughput = %d bps (valid=%v), want 64 bps", sample.ThroughputBPS, sample.ThroughputValid)
 	}
 }
