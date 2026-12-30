@@ -510,6 +510,15 @@ func (c *PeerCoordinator) HandleMessage(payload []byte) error {
 		return err
 	}
 
+	if message.Kind != "hello" && message.Kind != "hello-ack" {
+		c.mu.Lock()
+		ready := c.send != nil && c.ready
+		c.mu.Unlock()
+		if !ready {
+			return ErrPeerUnavailable
+		}
+	}
+
 	switch message.Kind {
 	case "hello":
 		c.mu.Lock()
