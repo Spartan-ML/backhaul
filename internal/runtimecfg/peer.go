@@ -342,6 +342,24 @@ func (c *PeerCoordinator) sendMessage(message PeerMessage) error {
 	return nil
 }
 
+func (c *PeerCoordinator) sendMessageForSession(message PeerMessage, session uint64) error {
+	payload, err := encodePeerMessage(message)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	if c.session != session || c.send == nil {
+		c.mu.Unlock()
+		return ErrPeerUnavailable
+	}
+	send := c.send
+	c.mu.Unlock()
+	if err := send(payload); err != nil {
+		return fmt.Errorf("send peer runtime message: %w", err)
+	}
+	return nil
+}
+
 func (c *PeerCoordinator) waitResponse(ctx context.Context, responses <-chan PeerMessage, expected string) error {
 	timer := time.NewTimer(PeerOperationTimeout)
 	defer timer.Stop()
@@ -402,6 +420,7 @@ func (c *PeerCoordinator) Apply(ctx context.Context, values Values) error {
 		c.mu.Unlock()
 		return errors.New("another peer runtime update is already in progress")
 	}
+	session := c.session
 	c.waiting[id] = responses
 	c.mu.Unlock()
 	defer func() {
@@ -411,9 +430,9 @@ func (c *PeerCoordinator) Apply(ctx context.Context, values Values) error {
 	}()
 
 	abort := func() {
-		_ = c.sendMessage(PeerMessage{Kind: "abort", ID: id})
+		_ = c.sendMessageForSession(PeerMessage{Kind: "abort", ID: id}, session)
 	}
-	if err := c.sendMessage(PeerMessage{Kind: "prepare", ID: id, Values: peerValues(values)}); err != nil {
+	if err := c.sendMessageForSession(PeerMessage{Kind: "prepare", ID: id, Values: peerValues(values)}, session); err != nil {
 		return err
 	}
 	if err := c.waitResponse(ctx, responses, "prepared"); err != nil {
@@ -424,7 +443,7 @@ func (c *PeerCoordinator) Apply(ctx context.Context, values Values) error {
 		return err
 	}
 
-	if err := c.sendMessage(PeerMessage{Kind: "commit", ID: id}); err != nil {
+	if err := c.sendMessageForSession(PeerMessage{Kind: "commit", ID: id}, session); err != nil {
 		abort()
 		return err
 	}
@@ -441,7 +460,7 @@ func (c *PeerCoordinator) Apply(ctx context.Context, values Values) error {
 		abort()
 		return fmt.Errorf("local runtime values changed while peer update was pending: %w", err)
 	}
-	if err := c.sendMessage(PeerMessage{Kind: "confirm", ID: id}); err != nil {
+	if err := c.sendMessageForSession(PeerMessage{Kind: "confirm", ID: id}, session); err != nil {
 		if rollbackErr := rollbackAllValues(c.manager, before.Values, localApplied.Values); rollbackErr != nil {
 			return fmt.Errorf("confirm peer runtime update: %v; local rollback failed: %w", err, rollbackErr)
 		}
@@ -537,6 +556,10 @@ func (c *PeerCoordinator) handlePrepare(message PeerMessage) error {
 		}
 		c.mu.Unlock()
 		return c.respond(kind, message.ID, "")
+	}
+	if len(c.waiting) != 0 {
+		c.mu.Unlock()
+		return c.respond("rejected", message.ID, "local peer update is already in progress")
 	}
 	if len(c.inbound) >= maxPeerTransactions {
 		c.mu.Unlock()
