@@ -194,7 +194,7 @@ func (c *TcpMuxTransport) restartControlChannel(expected net.Conn) {
 	c.controlReconnectMu.Unlock()
 
 	_ = current.Close()
-	c.logger.Warn("control channel lost; reconnecting without restarting the tunnel pool")
+	c.logger.WithFields(logrus.Fields{"event":"control_channel_lost","transport":"TCPMUX"}).Warn("control channel lost; reconnecting without restarting the tunnel pool")
 	c.launch(c.channelDialer)
 }
 
@@ -333,7 +333,7 @@ func (c *TcpMuxTransport) channelDialer() {
 				// Keep the callback active after channelDialer returns so cancellation
 				// closes the connection and unblocks the control-channel reader.
 				closeWhenContextDone(c.ctx, tunnelConn)
-				c.logger.Info("control channel established successfully")
+				c.logger.WithFields(logrus.Fields{"event":"control_channel_recovered","transport":"TCPMUX"}).Info("control channel established successfully")
 
 				c.config.TunnelStatus = "Connected (TCPMux)"
 				c.usageMonitor.SetTunnelStatus("Connected (TCPMux)")
@@ -428,7 +428,7 @@ func (c *TcpMuxTransport) poolMaintainer() {
 				if _, changed, err := controller.Observe(telemetry); err != nil {
 					c.logger.Warnf("adaptive runtime controller rejected telemetry: %v", err)
 				} else if changed {
-					c.logger.Debug("adaptive runtime controller updated transport settings")
+					c.logger.WithFields(logrus.Fields{"event":"adaptive_settings_updated","transport":"TCPMUX","runtime_revision":c.config.RuntimeSettings.Snapshot().Revision}).Info("adaptive runtime controller updated transport settings")
 				}
 				continue
 			}
@@ -586,7 +586,7 @@ func (c *TcpMuxTransport) tunnelDialer() {
 		c.logger.Debug("no healthy remote endpoint is currently eligible")
 		return
 	}
-	markDialSuccess, recordDialFailure := beginDialTelemetry(c.config.RuntimeSettings, &c.recovery)
+	markDialSuccess, recordDialFailure := beginDialTelemetry(c.config.RuntimeSettings, &c.recovery, c.logger, "TCPMUX")
 	defer recordDialFailure()
 	endpointEstablished := false
 	defer func() {
