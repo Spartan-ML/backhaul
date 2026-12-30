@@ -196,7 +196,10 @@ func (s *WsTransport) channelHandler() {
 	if manager := s.config.RuntimeSettings; manager != nil {
 		detachPeer = manager.PeerCoordinator().AttachWithCapabilities(func(payload []byte) error {
 			return utils.SendWebSocketControlPayloadLocked(&s.controlWriteMu, controlChannel, websocket.BinaryMessage, utils.SG_RuntimeUpdate, payload)
-		}, runtimecfg.PeerCapabilities{ProtocolVersion: runtimecfg.PeerProtocolVersionV2})
+		}, runtimecfg.PeerCapabilities{ProtocolVersion: runtimecfg.PeerProtocolVersionV3})
+	}
+	if manager := s.config.RuntimeSettings; manager != nil {
+		startPeerHostMetricsPublisher(s.ctx, manager, s.logger)
 	}
 	defer detachPeer()
 	heartbeatInterval := effectiveHeartbeatInterval(s.config.Heartbeat)
@@ -342,7 +345,7 @@ func (s *WsTransport) tunnelListener() {
 
 			responseHeader := http.Header{}
 			if r.URL.Path == "/channel" && s.config.RuntimeSettings != nil {
-				responseHeader.Set("X-Backhaul-Runtime-Protocol", "2")
+				responseHeader.Set("X-Backhaul-Runtime-Protocol", "3")
 			}
 			conn, err := upgrader.Upgrade(w, r, responseHeader)
 			if err != nil {
