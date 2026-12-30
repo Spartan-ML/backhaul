@@ -296,7 +296,7 @@ func (s *TcpMuxTransport) channelHandshake() {
 			// this response; publishing afterwards lets those connections race into
 			// the control-handshake path and block forever.
 			s.setControlChannel(conn)
-			if err := utils.SendBinaryTransportString(conn, s.config.Token, utils.SG_Chan); err != nil {
+			if err := utils.SendBinaryTransportString(conn, s.config.Token, controlHandshakeCapability(s.config.RuntimeSettings)); err != nil {
 				s.setControlChannel(nil)
 				s.logger.Errorf("failed to complete control-channel handshake: %v", err)
 				stopConnClose()
