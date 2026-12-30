@@ -363,7 +363,11 @@ func (s *WsMuxTransport) tunnelListener() {
 				return
 			}
 
-			conn, err := upgrader.Upgrade(w, r, nil)
+			responseHeader := http.Header{}
+			if r.URL.Path == "/channel" && s.config.RuntimeSettings != nil {
+				responseHeader.Set("X-Backhaul-Runtime-Protocol", "1")
+			}
+			conn, err := upgrader.Upgrade(w, r, responseHeader)
 			if err != nil {
 				s.logger.Errorf("failed to upgrade connection from %s: %v", r.RemoteAddr, err)
 				return
