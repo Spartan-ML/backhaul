@@ -149,7 +149,10 @@ func (c *WsTransport) Start() {
 }
 
 func (c *WsTransport) Restart() {
-	c.restartControlChannel(c.controlChannel)
+	c.controlReconnectMu.Lock()
+	current := c.controlChannel
+	c.controlReconnectMu.Unlock()
+	c.restartControlChannel(current)
 }
 
 func (c *WsTransport) restartControlChannel(expected *websocket.Conn) {
