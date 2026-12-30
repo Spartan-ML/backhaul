@@ -14,8 +14,6 @@ type hostNetworkCounters struct {
 	tcpOutSegments uint64
 	interfaceDrops uint64
 	interfacePackets uint64
-	tcpValid bool
-	interfaceValid bool
 }
 
 // hostMetricsSampler reads system-wide counters. Counter deltas are kept per
@@ -101,7 +99,7 @@ func readTCPHostCounters() (hostNetworkCounters, bool) {
 		return hostNetworkCounters{
 			tcpRetransmits: uint64(retransmits),
 			tcpOutSegments: uint64(outSegments),
-			tcpValid: true,
+			
 		}, true
 	}
 	return hostNetworkCounters{}, false
@@ -116,7 +114,7 @@ func readInterfaceHostCounters() (hostNetworkCounters, bool) {
 	for _, counter := range counters {
 		dropCount := counter.Dropin + counter.Dropout
 		packetCount := counter.PacketsRecv + counter.PacketsSent
-		if math.MaxUint64-drops < dropCount || math.MaxUint64-packets < packetCount {
+		if ^uint64(0)-drops < dropCount || math.MaxUint64-packets < packetCount {
 			return hostNetworkCounters{}, false
 		}
 		drops += dropCount
@@ -125,7 +123,7 @@ func readInterfaceHostCounters() (hostNetworkCounters, bool) {
 	return hostNetworkCounters{
 		interfaceDrops: drops,
 		interfacePackets: packets,
-		interfaceValid: true,
+		
 	}, true
 }
 
@@ -135,7 +133,7 @@ func counterRatio(currentNumerator, currentDenominator, previousNumerator, previ
 	}
 	numeratorDelta := currentNumerator - previousNumerator
 	denominatorDelta := currentDenominator - previousDenominator
-	if denominatorDelta == 0 || numeratorDelta > denominatorDelta {
+	if denominatorDelta == 0 {
 		return 0, 0, false
 	}
 	return float64(numeratorDelta) / float64(denominatorDelta), denominatorDelta, true
