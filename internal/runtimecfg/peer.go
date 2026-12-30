@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"fmt"
 	"sync"
 	"time"
@@ -54,6 +55,7 @@ type PeerCoordinator struct {
 	manager *Manager
 	mu      sync.Mutex
 	send    func([]byte) error
+	session uint64
 	waiting map[string]chan PeerMessage
 	inbound map[string]*peerTransaction
 	done    map[string]struct{}
@@ -76,11 +78,13 @@ func (c *PeerCoordinator) Attach(send func([]byte) error) func() {
 		return func() {}
 	}
 	c.mu.Lock()
+	c.session++
+	session := c.session
 	c.send = send
 	c.mu.Unlock()
 	return func() {
 		c.mu.Lock()
-		if c.send == send {
+		if c.session == session {
 			c.send = nil
 		}
 		c.mu.Unlock()
@@ -137,7 +141,8 @@ func decodePeerMessage(payload []byte) (PeerMessage, error) {
 	if err := decoder.Decode(&message); err != nil {
 		return PeerMessage{}, fmt.Errorf("decode peer runtime message: %w", err)
 	}
-	if decoder.More() {
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
 		return PeerMessage{}, fmt.Errorf("peer runtime message contains trailing data")
 	}
 	if message.Version != PeerProtocolVersion {
@@ -380,7 +385,8 @@ func (c *PeerCoordinator) handleCommit(message PeerMessage) error {
 	}
 	transaction.committed = true
 	transaction.committedRevision = updated.Revision
-	transaction.timer.Reset(peerTransactionTimeout)
+	transaction.timer.Stop()
+	transaction.timer = time.AfterFunc(peerTransactionTimeout, func() { c.expire(message.ID) })
 	c.mu.Unlock()
 	return c.respond("committed", message.ID, "")
 }
