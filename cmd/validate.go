@@ -15,9 +15,13 @@ import (
 func validateConfig(cfg *config.Config) error {
 	applyDefaults(cfg)
 	isServer := strings.TrimSpace(cfg.Server.BindAddr) != ""
-	isClient := strings.TrimSpace(cfg.Client.RemoteAddr) != ""
+	isClient := strings.TrimSpace(cfg.Client.RemoteAddr) != "" || len(cfg.Client.RemoteAddrs) > 0
 	if isServer == isClient {
-		return fmt.Errorf("configure exactly one of [server] bind_addr or [client] remote_addr")
+		return fmt.Errorf("configure exactly one of [server] bind_addr or [client] remote_addr/remote_addrs")
+	}
+	if !isServer && strings.TrimSpace(cfg.Client.RemoteAddr) == "" && len(cfg.Client.RemoteAddrs) > 0 {
+		cfg.Client.RemoteAddr = strings.TrimSpace(cfg.Client.RemoteAddrs[0])
+		cfg.Client.RemoteAddrs = cfg.Client.RemoteAddrs[1:]
 	}
 	if err := validateRuntimeConfig(cfg.Runtime, isServer, cfg.Client.ConnectionPool, cfg.Client.RetryInterval, cfg.Client.Keepalive, cfg.Server.Keepalive, cfg.Server.Heartbeat); err != nil {
 		return err
@@ -77,6 +81,9 @@ func validateConfig(cfg *config.Config) error {
 	}
 	if err := validateRemoteAddress(cfg.Client.RemoteAddr); err != nil {
 		return fmt.Errorf("client remote_addr: %w", err)
+	}
+	if err := validateRemoteEndpoints(cfg.Client.RemoteAddr, cfg.Client.RemoteAddrs, cfg.Client.TLSServerName); err != nil {
+		return err
 	}
 	if err := validateMonitoringPort(cfg.Client.WebPort); err != nil {
 		return fmt.Errorf("client web_port: %w", err)
@@ -183,6 +190,31 @@ func validateRemoteAddress(address string) error {
 	}
 	if isUnspecifiedIPHost(host) {
 		return fmt.Errorf("remote host must not be an unspecified IP address")
+	}
+	return nil
+}
+
+
+const maxClientRemoteEndpoints = 8
+
+func validateRemoteEndpoints(primary string, fallbacks []string, serverName string) error {
+	if len(fallbacks)+1 > maxClientRemoteEndpoints {
+		return fmt.Errorf("client remote_addrs supports at most %d total endpoints", maxClientRemoteEndpoints)
+	}
+	seen := map[string]struct{}{primary: {}}
+	primaryHost, _, _ := net.SplitHostPort(primary)
+	for i, address := range fallbacks {
+		if err := validateRemoteAddress(address); err != nil {
+			return fmt.Errorf("client remote_addrs[%d]: %w", i, err)
+		}
+		if _, exists := seen[address]; exists {
+			return fmt.Errorf("client remote_addrs[%d] duplicates endpoint %q", i, address)
+		}
+		seen[address] = struct{}{}
+		host, _, _ := net.SplitHostPort(address)
+		if !strings.EqualFold(strings.Trim(host, "[]"), strings.Trim(primaryHost, "[]")) && strings.TrimSpace(serverName) == "" {
+			return fmt.Errorf("client tls_server_name is required when remote endpoints use different hostnames")
+		}
 	}
 	return nil
 }
