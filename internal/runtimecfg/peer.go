@@ -65,7 +65,7 @@ type peerTransaction struct {
 type PeerCoordinator struct {
 	manager         *Manager
 	mu              sync.Mutex
-	messageMu       sync.Mutex
+	messageMu       sync.RWMutex
 	send            func([]byte) error
 	ready           bool
 	readyCh         chan struct{}
@@ -657,8 +657,8 @@ func (c *PeerCoordinator) HandleMessageForSession(payload []byte, session uint64
 	if c == nil || c.manager == nil {
 		return ErrPeerUnavailable
 	}
-	c.messageMu.Lock()
-	defer c.messageMu.Unlock()
+	c.messageMu.RLock()
+	defer c.messageMu.RUnlock()
 	c.mu.Lock()
 	current := c.session == session && c.send != nil
 	c.mu.Unlock()
