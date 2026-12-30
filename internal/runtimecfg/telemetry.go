@@ -1,0 +1,216 @@
+package runtimecfg
+
+import (
+	"math"
+	"net"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// TelemetryCollector stores transport counters independently from runtime
+// configuration revisions. Counters are safe to update from transport workers;
+// Snapshot is intended to be called by one periodic sampler.
+type TelemetryCollector struct {
+	activeConnections atomic.Int64
+	connectionDemand   atomic.Int64
+	demandValid        atomic.Bool
+	dialAttempts       atomic.Uint64
+	dialFailures       atomic.Uint64
+	probeFailures      atomic.Uint64
+	bytesReceived      atomic.Uint64
+	bytesSent          atomic.Uint64
+
+	rttMu          sync.RWMutex
+	smoothedRTT    time.Duration
+	rttVariation   time.Duration
+	lastRTTSample  time.Time
+	hasRTTSample   bool
+
+	sampleMu       sync.Mutex
+	lastSampleAt   time.Time
+	lastSampleByte uint64
+}
+
+// NewTelemetryCollector creates an empty transport telemetry collector.
+func NewTelemetryCollector() *TelemetryCollector {
+	return &TelemetryCollector{}
+}
+
+func (c *TelemetryCollector) RecordDialAttempt() {
+	if c != nil {
+		c.dialAttempts.Add(1)
+	}
+}
+
+func (c *TelemetryCollector) RecordDialFailure() {
+	if c != nil {
+		c.dialFailures.Add(1)
+	}
+}
+
+func (c *TelemetryCollector) RecordRTTProbeFailure() {
+	if c != nil {
+		c.probeFailures.Add(1)
+	}
+}
+
+// AddActiveConnections adjusts the number of established tunnel connections.
+// Negative deltas are clamped so a duplicate cleanup cannot underflow the gauge.
+func (c *TelemetryCollector) AddActiveConnections(delta int) {
+	if c == nil || delta == 0 {
+		return
+	}
+	for {
+		current := c.activeConnections.Load()
+		next := current + int64(delta)
+		if next < 0 {
+			next = 0
+		}
+		if c.activeConnections.CompareAndSwap(current, next) {
+			return
+		}
+	}
+}
+
+// SetConnectionDemand records the rolling number of remote connection requests
+// observed by the pool supervisor during its latest sampling window.
+func (c *TelemetryCollector) SetConnectionDemand(demand int) {
+	if c == nil {
+		return
+	}
+	if demand < 0 {
+		demand = 0
+	}
+	c.connectionDemand.Store(int64(demand))
+	c.demandValid.Store(true)
+}
+
+func (c *TelemetryCollector) RecordReceivedBytes(count uint64) {
+	if c != nil && count > 0 {
+		c.bytesReceived.Add(count)
+	}
+}
+
+func (c *TelemetryCollector) RecordSentBytes(count uint64) {
+	if c != nil && count > 0 {
+		c.bytesSent.Add(count)
+	}
+}
+
+// RecordRTT updates an exponentially smoothed RTT and RTT-variation estimate.
+// Invalid or non-positive samples are ignored.
+func (c *TelemetryCollector) RecordRTT(sample time.Duration, at time.Time) {
+	if c == nil || sample <= 0 {
+		return
+	}
+	if at.IsZero() {
+		at = time.Now()
+	}
+
+	c.rttMu.Lock()
+	defer c.rttMu.Unlock()
+	if !c.hasRTTSample {
+		c.smoothedRTT = sample
+		c.rttVariation = 0
+		c.hasRTTSample = true
+	} else {
+		delta := c.smoothedRTT - sample
+		if delta < 0 {
+			delta = -delta
+		}
+		c.rttVariation = (3*c.rttVariation + delta) / 4
+		c.smoothedRTT = (7*c.smoothedRTT + sample) / 8
+	}
+	c.lastRTTSample = at
+}
+
+// Snapshot returns cumulative counters and interval throughput. The first
+// sample establishes a baseline, so ThroughputValid remains false until a
+// positive sampling interval has elapsed.
+func (c *TelemetryCollector) Snapshot(at time.Time) Telemetry {
+	if c == nil {
+		return Telemetry{}
+	}
+	if at.IsZero() {
+		at = time.Now()
+	}
+
+	sample := Telemetry{
+		ActiveConnections: int(c.activeConnections.Load()),
+		ConnectionDemand:  int(c.connectionDemand.Load()),
+		DemandValid:       c.demandValid.Load(),
+		DialAttempts:      c.dialAttempts.Load(),
+		DialFailures:      c.dialFailures.Load(),
+		RTTProbeFailures:  c.probeFailures.Load(),
+	}
+
+	totalBytes := c.bytesReceived.Load()
+	sentBytes := c.bytesSent.Load()
+	if math.MaxUint64-totalBytes < sentBytes {
+		totalBytes = math.MaxUint64
+	} else {
+		totalBytes += sentBytes
+	}
+
+	c.sampleMu.Lock()
+	if !c.lastSampleAt.IsZero() && at.After(c.lastSampleAt) {
+		elapsed := at.Sub(c.lastSampleAt)
+		if totalBytes >= c.lastSampleByte {
+			delta := totalBytes - c.lastSampleByte
+			if elapsed > 0 {
+				sample.ThroughputBPS = uint64(float64(delta) * 8 / elapsed.Seconds())
+				sample.ThroughputValid = true
+				sample.SampleInterval = elapsed
+			}
+		}
+	}
+	if c.lastSampleAt.IsZero() || at.After(c.lastSampleAt) {
+		c.lastSampleAt = at
+		c.lastSampleByte = totalBytes
+	}
+	c.sampleMu.Unlock()
+
+	c.rttMu.RLock()
+	if c.hasRTTSample {
+		// RTT is considered stale after three 10-second sampling windows.
+		if !c.lastRTTSample.IsZero() && at.Sub(c.lastRTTSample) <= 30*time.Second && !at.Before(c.lastRTTSample) {
+			sample.RTT = c.smoothedRTT
+			sample.RTTVariation = c.rttVariation
+			sample.RTTValid = true
+		}
+	}
+	c.rttMu.RUnlock()
+
+	return sample
+}
+
+// MeteredConn counts bytes read from and written to the tunnel connection.
+// It can wrap TCP, TLS, DTLS, and smux-compatible net.Conn implementations.
+type MeteredConn struct {
+	net.Conn
+	collector *TelemetryCollector
+}
+
+func NewMeteredConn(conn net.Conn, collector *TelemetryCollector) net.Conn {
+	if conn == nil || collector == nil {
+		return conn
+	}
+	return &MeteredConn{Conn: conn, collector: collector}
+}
+
+func (c *MeteredConn) Read(buffer []byte) (int, error) {
+	n, err := c.Conn.Read(buffer)
+	if n > 0 {
+		c.collector.RecordReceivedBytes(uint64(n))
+	}
+	return n, err
+}
+
+func (c *MeteredConn) Write(buffer []byte) (int, error) {
+	n, err := c.Conn.Write(buffer)
+	if n > 0 {
+		c.collector.RecordSentBytes(uint64(n))
+	}
+	return n, err
+}
