@@ -54,7 +54,7 @@ The `accept_udp` option is supported only with `transport = "tcp"`. The `proxy_p
 
 A client may keep the legacy `remote_addr` as its preferred endpoint and add up to seven ordered fallback addresses with `remote_addrs = ["backup-1.example.net:3080", "backup-2.example.net:3080"]`. Alternatively, `remote_addrs` may contain the primary as its first item when `remote_addr` is omitted. Duplicate addresses are rejected.
 
-When endpoint hostnames differ, configure an explicit `tls_server_name` shared by the server certificates. The same identity is used for TLS and DTLS verification; endpoint failover does not disable certificate validation.
+When endpoint hostnames differ, configure an explicit `tls_server_name` shared by the server certificates. The same identity is used for TLS and DTLS verification; endpoint failover does not disable certificate validation. Every listed endpoint must be a compatible replica of the same logical Backhaul server: use the same transport, application token, TLS/DTLS identity, and compatible port mappings/forwarding behavior. This list is not a way to combine unrelated server configurations or to discover the user's three VPS pairings automatically.
 
 Failed TCP, TLS, DTLS, or WebSocket establishment attempts quarantine only the selected endpoint with exponential cooldown from one second to a one-minute cap. New control-channel and tunnel connections select the preferred healthy endpoint, use ordered fallbacks while it is unavailable, and allow a single half-open probe after cooldown. A successful probe restores preference for the primary. Existing established tunnel connections are not migrated or closed merely because another endpoint is selected for new connections.
 
