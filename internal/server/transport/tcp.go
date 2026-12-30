@@ -24,6 +24,7 @@ import (
 )
 
 type TcpTransport struct {
+	controlHandshakeChannel chan net.Conn
 	config         *TcpConfig
 	parentctx      context.Context
 	ctx            context.Context
@@ -126,6 +127,7 @@ func (s *TcpTransport) Start() {
 		s.restartMutex.Unlock()
 
 		s.tunnelChannel = make(chan net.Conn, s.config.ChannelSize)
+		s.controlHandshakeChannel = make(chan net.Conn, 1)
 		s.localChannel = make(chan LocalTCPConn, s.config.ChannelSize)
 		s.reqNewConnChan = make(chan struct{}, s.config.ChannelSize)
 		s.setControlChannel(nil)
@@ -208,7 +210,7 @@ func (s *TcpTransport) channelHandshake() {
 		select {
 		case <-s.ctx.Done():
 			return
-		case conn := <-s.tunnelChannel:
+		case conn := <-s.controlHandshakeChannel:
 			stopConnClose := context.AfterFunc(s.ctx, func() { _ = conn.Close() })
 			if err := conn.SetReadDeadline(time.Now().Add(15 * time.Second)); err != nil {
 				s.logger.Errorf("failed to set control-channel read deadline: %v", err)
@@ -492,6 +494,25 @@ func (s *TcpTransport) handleTunnelConn(conn net.Conn) {
 		return
 	}
 	conn = secureConn
+
+	controlHandshake, routedConn, inspectErr := inspectControlHandshake(conn)
+	if inspectErr != nil {
+		s.logger.Debugf("failed to inspect incoming tunnel preamble from %s: %v", conn.RemoteAddr(), inspectErr)
+		_ = conn.Close()
+		return
+	}
+	conn = routedConn
+	if controlHandshake {
+		select {
+		case s.controlHandshakeChannel <- conn:
+		case <-s.ctx.Done():
+			_ = conn.Close()
+		default:
+			s.logger.Warnf("control handshake queue is full; rejecting %s", conn.RemoteAddr())
+			_ = conn.Close()
+		}
+		return
+	}
 
 	// Drop tunnel sessions not originating from the authenticated control peer.
 	controlChannel := s.getControlChannel()
