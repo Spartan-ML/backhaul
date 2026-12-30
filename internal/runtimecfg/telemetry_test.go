@@ -79,8 +79,8 @@ func TestTelemetryCollectorTracksCountersAndThroughput(t *testing.T) {
 	collector.RecordReceivedBytes(100)
 	collector.RecordSentBytes(50)
 	second := collector.Snapshot(start.Add(2 * time.Second))
-	if !second.ThroughputValid || second.ThroughputBPS != 600 {
-		t.Fatalf("throughput sample = %d bps (valid=%v), want 600 bps", second.ThroughputBPS, second.ThroughputValid)
+	if !second.ThroughputValid || second.ThroughputBPS != 600 || second.ReceiveThroughputBPS != 400 || second.SendThroughputBPS != 200 {
+		t.Fatalf("throughput sample = aggregate %d bps, receive %d bps, send %d bps (valid=%v); want 600/400/200", second.ThroughputBPS, second.ReceiveThroughputBPS, second.SendThroughputBPS, second.ThroughputValid)
 	}
 	if second.SampleInterval != 2*time.Second {
 		t.Fatalf("sample interval = %s, want 2s", second.SampleInterval)
@@ -148,8 +148,8 @@ func TestMeteredConnCountsBytesAndPreservesCloseWrite(t *testing.T) {
 	}
 
 	sample := collector.Snapshot(start.Add(time.Second))
-	if !sample.ThroughputValid || sample.ThroughputBPS != 64 {
-		t.Fatalf("metered throughput = %d bps (valid=%v), want 64 bps", sample.ThroughputBPS, sample.ThroughputValid)
+	if !sample.ThroughputValid || sample.ThroughputBPS != 64 || sample.ReceiveThroughputBPS != 40 || sample.SendThroughputBPS != 24 {
+		t.Fatalf("metered throughput = aggregate %d bps, receive %d bps, send %d bps (valid=%v); want 64/40/24", sample.ThroughputBPS, sample.ReceiveThroughputBPS, sample.SendThroughputBPS, sample.ThroughputValid)
 	}
 	if sample.BytesReceived != 5 || sample.BytesSent != 3 {
 		t.Fatalf("metered byte totals = received %d, sent %d; want 5/3", sample.BytesReceived, sample.BytesSent)
