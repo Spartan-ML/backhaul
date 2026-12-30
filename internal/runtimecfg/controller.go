@@ -425,7 +425,7 @@ const (
 // adaptSocketBuffers estimates a conservative target from twice the directional
 // bandwidth-delay product. It requires a fresh RTT and a meaningful throughput
 // window. Network degradation suppresses all changes; host pressure suppresses
-// growth but still permits sustained low-demand reductions.
+// growth but still permits reductions after a sustained lower target.
 func (c *Controller) adaptSocketBuffers(policy Policy, sample Telemetry, degraded bool, next *Values, canApply bool, current Values) bool {
 	target, valid := adaptiveSocketBufferTarget(policy, sample)
 	if !valid || degraded {
@@ -546,7 +546,7 @@ func maxAdaptiveInt(left, right int) int {
 }
 
 // applyAdaptiveValues commits pool and retry changes locally, while shared
-// socket/heartbeat values are sent through the authenticated peer transaction.
+// socket-buffer values are sent through the authenticated peer transaction.
 func (c *Controller) applyAdaptiveValues(current Snapshot, next Values) (Snapshot, bool, error) {
 	localNext := current.Values
 	localNext.PoolTarget = next.PoolTarget
