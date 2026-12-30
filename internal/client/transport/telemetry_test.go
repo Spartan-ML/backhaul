@@ -62,7 +62,7 @@ func TestWaitRetryIntervalAppliesLongerRuntimeUpdate(t *testing.T) {
 		t.Fatal("retry wait ended without timer expiry")
 	}
 	elapsed := time.Since(start)
-	if elapsed < 250*time.Millisecond || elapsed > time.Second {
+	if elapsed < 220*time.Millisecond || elapsed > time.Second {
 		t.Fatalf("longer runtime retry interval was not applied: elapsed %s", elapsed)
 	}
 }
@@ -99,5 +99,21 @@ func TestWaitRetryIntervalStopsOnContextCancellation(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("retry wait did not stop after context cancellation")
+	}
+}
+
+func TestJitterRetryIntervalStaysWithinTwentyPercent(t *testing.T) {
+	for _, base := range []time.Duration{time.Nanosecond, 10 * time.Millisecond, time.Second, time.Minute} {
+		minimum := base - base*retryJitterPercent/100
+		maximum := base + base*retryJitterPercent/100
+		for i := 0; i < 100; i++ {
+			got := jitterRetryInterval(base)
+			if got < minimum || got > maximum {
+				t.Fatalf("jittered retry interval %s outside [%s,%s] for base %s", got, minimum, maximum, base)
+			}
+		}
+	}
+	if got := jitterRetryInterval(0); got != 0 {
+		t.Fatalf("zero retry interval changed to %s", got)
 	}
 }
