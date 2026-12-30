@@ -148,7 +148,10 @@ func (c *UdpTransport) Start() {
 }
 
 func (c *UdpTransport) Restart() {
-	c.restartControlChannel(c.controlChannel)
+	c.controlReconnectMu.Lock()
+	current := c.controlChannel
+	c.controlReconnectMu.Unlock()
+	c.restartControlChannel(current)
 }
 
 func (c *UdpTransport) restartControlChannel(expected net.Conn) {
