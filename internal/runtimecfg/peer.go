@@ -14,10 +14,11 @@ import (
 )
 
 const (
-	PeerProtocolVersion    = 1
-	PeerOperationTimeout   = 4 * time.Second
+	PeerProtocolVersion   = 1
+	PeerProtocolVersionV2 = 2
+	PeerOperationTimeout  = 4 * time.Second
 	peerTransactionTimeout = 30 * time.Second
-	maxPeerTransactions    = 1
+	maxPeerTransactions   = 1
 )
 
 var (
@@ -34,12 +35,20 @@ type PeerValues struct {
 	MSS                 int   `json:"mss"`
 }
 
+// PeerCapabilities are advertised on the already authenticated control channel.
+// MuxCapacity is zero for peers that do not serve multiplexed sessions.
+type PeerCapabilities struct {
+	ProtocolVersion int
+	MuxCapacity    int
+}
+
 type PeerMessage struct {
-	Version int        `json:"version"`
-	Kind    string     `json:"kind"`
-	ID      string     `json:"id"`
-	Values  PeerValues `json:"values,omitempty"`
-	Error   string     `json:"error,omitempty"`
+	Version     int        `json:"version"`
+	Kind        string     `json:"kind"`
+	ID          string     `json:"id"`
+	Values      PeerValues `json:"values,omitempty"`
+	MuxCapacity int        `json:"mux_capacity,omitempty"`
+	Error       string     `json:"error,omitempty"`
 }
 
 type peerTransaction struct {
@@ -51,24 +60,28 @@ type peerTransaction struct {
 }
 
 type PeerCoordinator struct {
-	manager *Manager
-	mu      sync.Mutex
-	send    func([]byte) error
-	ready   bool
-	readyCh chan struct{}
-	session uint64
-	waiting map[string]chan PeerMessage
-	inbound map[string]*peerTransaction
-	done    map[string]string
-	doneIDs []string
+	manager         *Manager
+	mu              sync.Mutex
+	send            func([]byte) error
+	ready           bool
+	readyCh         chan struct{}
+	session         uint64
+	protocolVersion int
+	localMuxCapacity int
+	peerMuxCapacity int
+	waiting         map[string]chan PeerMessage
+	inbound         map[string]*peerTransaction
+	done            map[string]string
+	doneIDs         []string
 }
 
 func newPeerCoordinator(manager *Manager) *PeerCoordinator {
 	return &PeerCoordinator{
-		manager: manager,
-		waiting: make(map[string]chan PeerMessage),
-		inbound: make(map[string]*peerTransaction),
-		done:    make(map[string]string),
+		manager:         manager,
+		protocolVersion: PeerProtocolVersion,
+		waiting:         make(map[string]chan PeerMessage),
+		inbound:         make(map[string]*peerTransaction),
+		done:            make(map[string]string),
 	}
 }
 
@@ -100,9 +113,27 @@ func (c *PeerCoordinator) failWaitingLocked(reason string) {
 // Attach binds peer coordination to the already authenticated control channel.
 // The returned function detaches only the session it was created for.
 func (c *PeerCoordinator) Attach(send func([]byte) error) func() {
+	return c.AttachWithCapabilities(send, PeerCapabilities{ProtocolVersion: PeerProtocolVersion})
+}
+
+// AttachWithCapabilities binds peer coordination to an authenticated control
+// channel and the local protocol/capacity advertised to the remote endpoint.
+// The returned function detaches only the session it was created for.
+func (c *PeerCoordinator) AttachWithCapabilities(send func([]byte) error, capabilities PeerCapabilities) func() {
 	if c == nil || send == nil {
 		return func() {}
 	}
+	if capabilities.ProtocolVersion != PeerProtocolVersionV2 {
+		capabilities.ProtocolVersion = PeerProtocolVersion
+	}
+	if capabilities.MuxCapacity < 0 || capabilities.MuxCapacity > MaxPeerMuxCapacity {
+		capabilities.MuxCapacity = 0
+	}
+	if capabilities.ProtocolVersion < PeerProtocolVersionV2 {
+		capabilities.MuxCapacity = 0
+	}
+	c.manager.Telemetry().SetPeerMuxCapacity(0)
+
 	c.mu.Lock()
 	c.failWaitingLocked("peer control channel changed")
 	c.abortInboundLocked()
@@ -113,22 +144,43 @@ func (c *PeerCoordinator) Attach(send func([]byte) error) func() {
 	session := c.session
 	c.send = send
 	c.ready = false
+	c.protocolVersion = capabilities.ProtocolVersion
+	c.localMuxCapacity = capabilities.MuxCapacity
+	c.peerMuxCapacity = 0
 	c.readyCh = make(chan struct{})
 	c.mu.Unlock()
 	return func() {
+		detached := false
 		c.mu.Lock()
 		if c.session == session {
 			c.failWaitingLocked("peer control channel disconnected")
 			c.abortInboundLocked()
 			c.send = nil
 			c.ready = false
+			c.peerMuxCapacity = 0
 			if c.readyCh != nil {
 				close(c.readyCh)
 				c.readyCh = nil
 			}
+			detached = true
 		}
 		c.mu.Unlock()
+		if detached {
+			c.manager.Telemetry().SetPeerMuxCapacity(0)
+		}
 	}
+}
+
+func (c *PeerCoordinator) PeerMuxCapacity() int {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.ready {
+		return 0
+	}
+	return c.peerMuxCapacity
 }
 
 func (c *PeerCoordinator) Connected() bool {
@@ -218,7 +270,15 @@ func mergePeerValues(values Values, peer PeerValues) Values {
 }
 
 func encodePeerMessage(message PeerMessage) ([]byte, error) {
-	message.Version = PeerProtocolVersion
+	if message.Version == 0 {
+		message.Version = PeerProtocolVersion
+	}
+	if message.Version != PeerProtocolVersion && message.Version != PeerProtocolVersionV2 {
+		return nil, fmt.Errorf("unsupported peer runtime protocol version %d", message.Version)
+	}
+	if message.MuxCapacity < 0 || message.MuxCapacity > MaxPeerMuxCapacity || (message.Version == PeerProtocolVersion && message.MuxCapacity != 0) {
+		return nil, fmt.Errorf("peer runtime message has an invalid MUX capacity")
+	}
 	payload, err := json.Marshal(message)
 	if err != nil {
 		return nil, fmt.Errorf("encode peer runtime message: %w", err)
@@ -243,8 +303,11 @@ func decodePeerMessage(payload []byte) (PeerMessage, error) {
 	if err := decoder.Decode(&trailing); err != io.EOF {
 		return PeerMessage{}, fmt.Errorf("peer runtime message contains trailing data")
 	}
-	if message.Version != PeerProtocolVersion {
+	if message.Version != PeerProtocolVersion && message.Version != PeerProtocolVersionV2 {
 		return PeerMessage{}, fmt.Errorf("unsupported peer runtime protocol version %d", message.Version)
+	}
+	if message.MuxCapacity < 0 || message.MuxCapacity > MaxPeerMuxCapacity || (message.Version == PeerProtocolVersion && message.MuxCapacity != 0) {
+		return PeerMessage{}, fmt.Errorf("peer runtime message has an invalid MUX capacity")
 	}
 	if len(message.ID) != 32 {
 		return PeerMessage{}, fmt.Errorf("peer runtime message has an invalid transaction ID")
@@ -311,9 +374,15 @@ func (c *PeerCoordinator) sendMessage(message PeerMessage) error {
 	}
 	c.mu.Lock()
 	send := c.send
+	version := c.protocolVersion
 	c.mu.Unlock()
 	if send == nil {
 		return ErrPeerUnavailable
+	}
+	message.Version = version
+	payload, err = encodePeerMessage(message)
+	if err != nil {
+		return err
 	}
 	if err := send(payload); err != nil {
 		return fmt.Errorf("send peer runtime message: %w", err)
@@ -332,7 +401,13 @@ func (c *PeerCoordinator) sendMessageForSession(message PeerMessage, session uin
 		return ErrPeerUnavailable
 	}
 	send := c.send
+	version := c.protocolVersion
 	c.mu.Unlock()
+	message.Version = version
+	payload, err = encodePeerMessage(message)
+	if err != nil {
+		return err
+	}
 	if err := send(payload); err != nil {
 		return fmt.Errorf("send peer runtime message: %w", err)
 	}
@@ -493,6 +568,12 @@ func (c *PeerCoordinator) HandleMessage(payload []byte) error {
 	if err != nil {
 		return err
 	}
+	c.mu.Lock()
+	version := c.protocolVersion
+	c.mu.Unlock()
+	if message.Version != version {
+		return fmt.Errorf("peer runtime protocol version mismatch: local=%d remote=%d", version, message.Version)
+	}
 
 	if message.Kind != "hello" && message.Kind != "hello-ack" {
 		c.mu.Lock()
@@ -512,7 +593,15 @@ func (c *PeerCoordinator) HandleMessage(payload []byte) error {
 		if !connected {
 			return ErrPeerUnavailable
 		}
-		if err := c.sendMessageForSession(PeerMessage{Kind: "hello-ack", ID: message.ID}, session); err != nil {
+		c.mu.Lock()
+		version := c.protocolVersion
+		muxCapacity := c.localMuxCapacity
+		c.mu.Unlock()
+		helloAck := PeerMessage{Kind: "hello-ack", ID: message.ID}
+		if version >= PeerProtocolVersionV2 {
+			helloAck.MuxCapacity = muxCapacity
+		}
+		if err := c.sendMessageForSession(helloAck, session); err != nil {
 			return err
 		}
 		c.mu.Lock()
@@ -527,8 +616,11 @@ func (c *PeerCoordinator) HandleMessage(payload []byte) error {
 			c.mu.Unlock()
 			return ErrPeerUnavailable
 		}
+		c.peerMuxCapacity = message.MuxCapacity
 		c.markReadyLocked()
+		peerMuxCapacity := c.peerMuxCapacity
 		c.mu.Unlock()
+		c.manager.Telemetry().SetPeerMuxCapacity(peerMuxCapacity)
 		return nil
 
 	case "prepared", "committed", "finalized", "aborted", "rejected":
