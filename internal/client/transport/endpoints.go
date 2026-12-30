@@ -71,7 +71,7 @@ func (s *EndpointSelector) SelectAttempt() (EndpointAttempt, bool) {
 
 func (s *EndpointSelector) selectAttemptAt(now time.Time) (EndpointAttempt, bool) {
 	if s == nil {
-		return "", false
+		return EndpointAttempt{}, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -141,9 +141,6 @@ func (s *EndpointSelector) CompleteSuccess(attempt EndpointAttempt) bool {
 		endpoint.probingAttempt = 0
 		endpoint.failures = 0
 		endpoint.retryAt = time.Time{}
-		if endpoint.probingAttempt == attempt.ID {
-			endpoint.probingAttempt = 0
-		}
 		return true
 	}
 	return false
@@ -160,7 +157,7 @@ func (s *EndpointSelector) CompleteFailure(attempt EndpointAttempt, now time.Tim
 	defer s.mu.Unlock()
 	for i := range s.endpoints {
 		endpoint := &s.endpoints[i]
-		if endpoint.address != attempt.Address || attempt.ID <= endpoint.completedAttempt {
+		if endpoint.address != attempt.Address || attempt.Generation != endpoint.generation || (endpoint.failures > 0 && endpoint.probingAttempt != attempt.ID) {
 			continue
 		}
 		endpoint.generation++
@@ -174,9 +171,6 @@ func (s *EndpointSelector) CompleteFailure(attempt EndpointAttempt, now time.Tim
 			delay = endpointMaxCooldown
 		}
 		endpoint.retryAt = now.Add(delay)
-		if endpoint.probingAttempt == attempt.ID {
-			endpoint.probingAttempt = 0
-		}
 		return true
 	}
 	return false
@@ -232,10 +226,10 @@ func (s *EndpointSelector) ReleaseAttempt(attempt EndpointAttempt) {
 		if endpoint.address != attempt.Address {
 			continue
 		}
-		if endpoint.probingAttempt == attempt.ID {
+		if endpoint.generation == attempt.Generation {
+			endpoint.generation++
 			endpoint.probingAttempt = 0
 		}
-
 		return
 	}
 }
