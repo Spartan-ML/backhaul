@@ -17,6 +17,7 @@ type EndpointAttempt struct {
 	Address    string
 	ID         uint64
 	Generation uint64
+	Probe      bool
 }
 
 type endpointHealth struct {
@@ -87,10 +88,11 @@ func (s *EndpointSelector) selectAttemptAt(now time.Time) (EndpointAttempt, bool
 		}
 		endpoint.nextAttemptID++
 		attempt := endpoint.nextAttemptID
-		if endpoint.failures > 0 {
+		probe := endpoint.failures > 0
+		if probe {
 			endpoint.probingAttempt = attempt
 		}
-		return EndpointAttempt{Address: endpoint.address, ID: attempt, Generation: endpoint.generation}, true
+		return EndpointAttempt{Address: endpoint.address, ID: attempt, Generation: endpoint.generation, Probe: probe}, true
 	}
 	return "", false
 }
@@ -139,7 +141,7 @@ func (s *EndpointSelector) CompleteSuccess(attempt EndpointAttempt) bool {
 	defer s.mu.Unlock()
 	for i := range s.endpoints {
 		endpoint := &s.endpoints[i]
-		if endpoint.address != attempt.Address || attempt.Generation != endpoint.generation || (endpoint.failures > 0 && endpoint.probingAttempt != attempt.ID) {
+		if endpoint.address != attempt.Address || attempt.Generation != endpoint.generation || (attempt.Probe && endpoint.probingAttempt != attempt.ID) {
 			continue
 		}
 		endpoint.generation++
@@ -162,11 +164,13 @@ func (s *EndpointSelector) CompleteFailure(attempt EndpointAttempt, now time.Tim
 	defer s.mu.Unlock()
 	for i := range s.endpoints {
 		endpoint := &s.endpoints[i]
-		if endpoint.address != attempt.Address || attempt.Generation != endpoint.generation || (endpoint.failures > 0 && endpoint.probingAttempt != attempt.ID) {
+		if endpoint.address != attempt.Address || attempt.Generation != endpoint.generation || (attempt.Probe && endpoint.probingAttempt != attempt.ID) {
 			continue
 		}
-		endpoint.generation++
-		endpoint.probingAttempt = 0
+		if attempt.Probe {
+			endpoint.generation++
+			endpoint.probingAttempt = 0
+		}
 		endpoint.failures++
 		delay := endpointInitialCooldown
 		for n := uint32(1); n < endpoint.failures && delay < endpointMaxCooldown; n++ {
