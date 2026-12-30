@@ -342,23 +342,15 @@ func (c *WsTransport) channelHandler() {
 						c.config.RuntimeSettings.Telemetry().RecordRTT(time.Since(pendingRTT), time.Now())
 					}
 					pendingRTT = time.Time{}
+				} else {
+					// Older peers may still initiate the legacy server-side RTT probe.
+					err := c.controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_RTT})
+					if err != nil {
+						c.logger.Errorf("failed to echo legacy RTT probe: %v", err)
+						c.Restart()
+						return
+					}
 				}
-
-			case utils.SG_HB:
-				c.logger.Debug("heartbeat signal received successfully")
-				// send heartbeat back
-				err := c.controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_HB})
-				if err != nil {
-					c.logger.Errorf("failed to send heartbeat: %v", msg)
-					c.Restart()
-					return
-				}
-				c.logger.Trace("heartbeat signal sent successfully")
-
-			case utils.SG_Closed:
-				c.logger.Warn("control channel has been closed by the server")
-				c.Restart()
-				return
 
 			default:
 				c.logger.Errorf("unexpected response from channel: %v", msg)
