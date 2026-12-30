@@ -478,3 +478,82 @@ func TestControllerRejectsInvalidTelemetry(t *testing.T) {
 		}
 	}
 }
+
+func TestControllerGrowsMUXPoolUsingNegotiatedPeerCapacity(t *testing.T) {
+	manager := controllerManager(t, ProfileBalanced, 8, 0)
+	controller := NewController(manager)
+	sample := healthyTelemetry(0, 2)
+	sample.Multiplexed = true
+	sample.ActiveStreams = 32
+	sample.PeerMuxCapacity = 8
+	now := time.Unix(685, 0)
+
+	for i := 0; i < highLoadSamplesToGrow-1; i++ {
+		if _, changed, err := controller.ObserveAt(sample, now.Add(time.Duration(i)*10*time.Second)); err != nil || changed {
+			t.Fatalf("MUX high-load sample %d changed settings unexpectedly: changed=%v err=%v", i, changed, err)
+		}
+	}
+	updated, changed, err := controller.ObserveAt(sample, now.Add(20*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed || updated.Values.PoolTarget != testValues().PoolTarget+1 {
+		t.Fatalf("MUX high utilization did not grow the pool using negotiated capacity: %#v changed=%v", updated.Values, changed)
+	}
+}
+
+func TestControllerShrinksMUXPoolAfterSustainedLowStreamUtilization(t *testing.T) {
+	manager := controllerManager(t, ProfileBalanced, 8, 0)
+	controller := NewController(manager)
+	sample := healthyTelemetry(0, 0)
+	sample.Multiplexed = true
+	sample.ActiveStreams = 0
+	sample.PeerMuxCapacity = 8
+	now := time.Unix(686, 0)
+
+	for i := 0; i < lowLoadSamplesToShrink-1; i++ {
+		if _, changed, err := controller.ObserveAt(sample, now.Add(time.Duration(i)*10*time.Second)); err != nil || changed {
+			t.Fatalf("MUX low-load sample %d changed settings unexpectedly: changed=%v err=%v", i, changed, err)
+		}
+	}
+	updated, changed, err := controller.ObserveAt(sample, now.Add(time.Duration(lowLoadSamplesToShrink-1)*10*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed || updated.Values.PoolTarget != testValues().PoolTarget-1 {
+		t.Fatalf("MUX low stream utilization did not shrink the pool: %#v changed=%v", updated.Values, changed)
+	}
+}
+
+func TestControllerDoesNotSeverelyShrinkBusyMUXPool(t *testing.T) {
+	policy := testPolicy()
+	policy.Cooldown = 0
+	values := testValues()
+	manager, err := NewManager(policy, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller := NewController(manager)
+	now := time.Unix(687, 0)
+
+	baseline := healthyTelemetry(0, 0)
+	baseline.Multiplexed = true
+	baseline.PeerMuxCapacity = 8
+	if _, _, err := controller.ObserveAt(baseline, now); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := uint64(1); i <= 5; i++ {
+		sample := baseline
+		sample.ActiveStreams = 24
+		sample.DialAttempts = i * 4
+		sample.DialFailures = i * 3
+		updated, _, err := controller.ObserveAt(sample, now.Add(time.Duration(i)*10*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if updated.Values.PoolTarget != values.PoolTarget {
+			t.Fatalf("busy MUX pool was severely shrunk: %#v", updated.Values)
+		}
+	}
+}
