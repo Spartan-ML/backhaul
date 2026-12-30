@@ -97,7 +97,9 @@ A first throughput sample establishes the byte-counter baseline and is not consi
 
 Periodic RTT sampling requires both peers to implement the probe-echo behavior. Mixed older/newer deployments may not produce valid RTT samples until both ends are upgraded; the tunnel data protocol is otherwise unchanged by these control-channel probes.
 
-This telemetry does not yet include per-process CPU, memory pressure, kernel TCP retransmission counters, packet loss, or network-interface capacity. Those host/resource metrics remain separate work and must not be inferred from tunnel byte rate or RTT alone.
+The client sampler also records system-wide CPU utilization and memory usage, plus interval TCP retransmission and network-interface drop ratios where the operating system exposes those counters. The first CPU/counter sample establishes a baseline; counter resets, zero-traffic windows, and unsupported platform APIs remain unknown rather than being reported as zero. TCP retransmission ratio uses the change in `RetransSegs` divided by the change in `OutSegs`; the interface drop ratio uses the change in incoming/outgoing drops divided by the change in packets sent/received. Both network ratios require at least 20 corresponding packets/segments in the interval before the controller uses them.
+
+TCP retransmissions of at least 3% or interface drops of at least 1% count as degraded network health. Rates of at least 10% TCP retransmissions or 5% interface drops count as severe. Host CPU utilization of at least 85% or memory usage of at least 90% suppresses pool growth; host pressure alone does not trigger network retry backoff. The counters are system-wide and include other workloads and interfaces on the VPS, not just Backhaul. They are not process-specific measurements, end-to-end packet-loss measurements, or estimates of network-interface link capacity; those still require separate telemetry.
 
 ## Operational checks
 
