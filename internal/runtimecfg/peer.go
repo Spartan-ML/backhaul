@@ -304,45 +304,6 @@ func rollbackSharedValues(manager *Manager, previous, applied Values) error {
 	return ErrRevisionConflict
 }
 
-func rollbackAllValues(manager *Manager, previous, applied Values) error {
-	for attempt := 0; attempt < 8; attempt++ {
-		current := manager.Snapshot()
-		next := current.Values
-		if next.PoolTarget == applied.PoolTarget {
-			next.PoolTarget = previous.PoolTarget
-		}
-		if next.RetryInterval == applied.RetryInterval {
-			next.RetryInterval = previous.RetryInterval
-		}
-		if next.KeepAlive == applied.KeepAlive {
-			next.KeepAlive = previous.KeepAlive
-		}
-		if next.Heartbeat == applied.Heartbeat {
-			next.Heartbeat = previous.Heartbeat
-		}
-		if next.SocketReceiveBuffer == applied.SocketReceiveBuffer {
-			next.SocketReceiveBuffer = previous.SocketReceiveBuffer
-		}
-		if next.SocketSendBuffer == applied.SocketSendBuffer {
-			next.SocketSendBuffer = previous.SocketSendBuffer
-		}
-		if next.MSS == applied.MSS {
-			next.MSS = previous.MSS
-		}
-		if next == current.Values {
-			return nil
-		}
-		if _, err := manager.UpdateValuesAtRevision(current.Revision, next); err != nil {
-			if errors.Is(err, ErrRevisionConflict) {
-				continue
-			}
-			return err
-		}
-		return nil
-	}
-	return ErrRevisionConflict
-}
-
 func (c *PeerCoordinator) sendMessage(message PeerMessage) error {
 	payload, err := encodePeerMessage(message)
 	if err != nil {
@@ -594,6 +555,10 @@ func (c *PeerCoordinator) handlePrepare(message PeerMessage) error {
 		return c.respond("rejected", message.ID, "transaction already completed: "+outcome)
 	}
 	if existing := c.inbound[message.ID]; existing != nil {
+		if peerValues(existing.next) != message.Values {
+			c.mu.Unlock()
+			return c.respond("rejected", message.ID, "transaction ID was reused with different runtime values")
+		}
 		kind := "prepared"
 		if existing.committed {
 			kind = "committed"
