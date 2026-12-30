@@ -174,8 +174,7 @@ func (c *TcpMuxTransport) channelDialer() {
 				}
 				continue
 			}
-			meteredRawConn := runtimecfg.NewMeteredConn(rawConn, c.config.RuntimeSettings.Telemetry())
-		tunnelConn, err := security.ClientTLSConn(c.ctx, rawConn, c.config.TLSConfig)
+			tunnelConn, err := security.ClientTLSConn(c.ctx, rawConn, c.config.TLSConfig)
 			if err != nil {
 				c.logger.Errorf("secure control channel handshake failed: %v", err)
 				if !network.SleepContext(c.ctx, values.RetryInterval) {
