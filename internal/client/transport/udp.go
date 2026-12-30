@@ -325,6 +325,10 @@ func (c *UdpTransport) poolMaintainer() {
 func (c *UdpTransport) channelHandler() {
 	msgChan := make(chan byte, 1000)
 
+	rttTicker := time.NewTicker(10 * time.Second)
+	defer rttTicker.Stop()
+	var pendingRTT time.Time
+
 	// Goroutine to handle the blocking ReceiveBinaryString
 	c.launch(func() {
 		for {
@@ -354,6 +358,27 @@ func (c *UdpTransport) channelHandler() {
 			_ = utils.SendBinaryByte(c.controlChannel, utils.SG_Closed)
 			return
 
+		case <-rttTicker.C:
+			if !pendingRTT.IsZero() {
+				if time.Since(pendingRTT) < 30*time.Second {
+					continue
+				}
+				if c.config.RuntimeSettings != nil {
+					c.config.RuntimeSettings.Telemetry().RecordRTTProbeFailure()
+				}
+				pendingRTT = time.Time{}
+			}
+			pendingRTT = time.Now()
+			err := utils.SendBinaryByte(c.controlChannel, utils.SG_RTT)
+			if err != nil {
+				if c.config.RuntimeSettings != nil {
+					c.config.RuntimeSettings.Telemetry().RecordRTTProbeFailure()
+				}
+				c.logger.Errorf("failed to send RTT probe: %v", err)
+				c.Restart()
+				return
+			}
+
 		case msg := <-msgChan:
 			switch msg {
 			case utils.SG_Chan:
@@ -376,11 +401,11 @@ func (c *UdpTransport) channelHandler() {
 				return
 
 			case utils.SG_RTT:
-				err := utils.SendBinaryByte(c.controlChannel, utils.SG_RTT)
-				if err != nil {
-					c.logger.Error("failed to send RTT signal, restarting client: ", err)
-					c.Restart()
-					return
+				if !pendingRTT.IsZero() {
+					if c.config.RuntimeSettings != nil {
+						c.config.RuntimeSettings.Telemetry().RecordRTT(time.Since(pendingRTT), time.Now())
+					}
+					pendingRTT = time.Time{}
 				}
 
 			default:
