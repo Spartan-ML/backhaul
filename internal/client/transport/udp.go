@@ -509,7 +509,7 @@ func (c *UdpTransport) channelHandler() {
 }
 
 func (c *UdpTransport) tunnelDialer() {
-	markDialSuccess, recordDialFailure := beginDialTelemetry(c.config.RuntimeSettings)
+	
 	defer recordDialFailure()
 	c.logger.Debugf("initiating new DTLS tunnel connection to %s", c.config.RemoteAddr)
 	endpoint, endpointOK := selectEndpoint(c.config.RemoteAddr, c.config.EndpointSelector)
@@ -517,6 +517,8 @@ func (c *UdpTransport) tunnelDialer() {
 		c.logger.Debug("no healthy remote endpoint is currently eligible")
 		return
 	}
+	markDialSuccess, recordDialFailure := beginDialTelemetry(c.config.RuntimeSettings)
+	defer recordDialFailure()
 	endpointEstablished := false
 	defer func() {
 		if !endpointEstablished && c.config.EndpointSelector != nil {
