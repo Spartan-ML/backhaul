@@ -332,10 +332,16 @@ func (c *TcpTransport) poolMaintainer() {
 
 func (c *TcpTransport) channelHandler() {
 	detachPeer := func() {}
-	if manager := c.config.RuntimeSettings; manager != nil {
-		detachPeer = manager.PeerCoordinator().Attach(func(payload []byte) error {
+	if manager := c.config.RuntimeSettings; manager != nil && c.peerProtocol {
+		coordinator := manager.PeerCoordinator()
+		detachPeer = coordinator.Attach(func(payload []byte) error {
 			return utils.SendControlPayloadLocked(&c.controlWriteMu, c.controlChannel, utils.SG_RuntimeUpdate, payload)
 		})
+		if err := coordinator.StartHandshake(); err != nil {
+			c.logger.Warnf("peer runtime capability handshake failed: %v", err)
+			c.Restart()
+			return
+		}
 	}
 	defer detachPeer()
 
