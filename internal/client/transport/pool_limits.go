@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"sync/atomic"
+	"time"
 
 	"github.com/musix/backhaul/internal/runtimecfg"
 )
@@ -115,4 +116,23 @@ func currentRuntimeValues(manager *runtimecfg.Manager, fallback runtimecfg.Value
 		return fallback
 	}
 	return manager.Snapshot().Values
+}
+
+ // replenishPoolWithRecovery admits one replacement worker only when the
+ // transport's recovery gate permits it. Unlike initial pool sizing, this path
+ // is rate-limited after repeated dial failures.
+func replenishPoolWithRecovery(target int, inUse *int32, launch func() bool, gate *recoveryGate, manager *runtimecfg.Manager, now time.Time) int {
+	if target < 0 {
+		target = 0
+	}
+	if target > maxDynamicPoolConnections {
+		target = maxDynamicPoolConnections
+	}
+	if target-int(atomic.LoadInt32(inUse)) <= 0 || !gate.allow(now, manager) {
+		return 0
+	}
+	if launch() {
+		return 1
+	}
+	return 0
 }
