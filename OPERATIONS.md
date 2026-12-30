@@ -62,6 +62,24 @@ Configuration reload still replaces the process's transport instance for structu
 
 The current transport integration applies pool-target changes to client pool supervisors, retry-interval changes to subsequent retry waits, and heartbeat changes to active server heartbeat loops. Keepalive and socket buffer/MSS options are applied when supported sockets are created; changing those values does not rewrite options on already-open sockets. Structural settings and options without a live consumer still require a configuration reload.
 
+## Adaptive transport telemetry
+
+Each client runtime settings manager owns an in-memory telemetry collector shared by its transport workers. The pool supervisor samples it on the existing 10-second load interval, including when the adaptive policy is disabled. Counters are reset when the transport manager/process is recreated; they are not persisted or exposed by the HTTP monitoring endpoint.
+
+The collector currently records:
+
+- **Active connections:** established outer Backhaul tunnel sessions in the client pool. For MUX transports this counts MUX sessions, not individual streams.
+- **Connection demand:** new-connection requests received by the pool during the latest 10-second interval. This is kept separate from the active-session gauge and is the signal used for pool-demand calculations.
+- **Dial attempts and failures:** pool tunnel-dial operations and operations that fail before the tunnel handshake/authentication completes.
+- **Throughput:** aggregate inbound plus outbound bytes at the client tunnel boundary, reported in bits per second over the interval between samples. Stream transports meter the underlying tunnel stream; the WebSocket bridge meters forwarded payload; DTLS meters decrypted tunnel data. These boundaries are not a packet-level wire-rate measurement.
+- **RTT and variation:** a client-initiated control-channel probe every 10 seconds. The peer echoes the probe; the client applies an exponentially smoothed RTT and variation estimate. Samples expire after 30 seconds without a successful reply. A missed or failed probe is counted separately from a tunnel-dial failure.
+
+The adaptive controller consumes connection demand, dial-failure rate, valid recent RTT/variation, and throughput when available. A first throughput sample establishes the byte-counter baseline and is not considered a valid rate. Invalid or stale RTT samples are not interpreted as zero latency.
+
+Periodic RTT sampling requires both peers to implement the probe-echo behavior. Mixed older/newer deployments may not produce valid RTT samples until both ends are upgraded; the tunnel data protocol is otherwise unchanged by these control-channel probes.
+
+This telemetry does not yet include per-process CPU, memory pressure, kernel TCP retransmission counters, packet loss, or network-interface capacity. Those host/resource metrics remain separate work and must not be inferred from tunnel byte rate or RTT alone.
+
 ## Operational checks
 
 Run the test suite with the race detector and validate the static build before updating a deployed service:
