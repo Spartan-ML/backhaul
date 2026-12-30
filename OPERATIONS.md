@@ -68,6 +68,20 @@ Fresh authenticated peer host-network metrics are considered alongside local cou
 
 The congestion multiplier doubles the base endpoint cooldown or pool recovery backoff, bounded by the relevant cap. Endpoint cooldown remains capped at 60 seconds; pool replacement backoff remains capped at 60 seconds (with a 30-second uncongested exponential base). Recovery is process-local. It does not coordinate separate VPS combinations or modify 3x-ui/Xray.
 
+## Recovery diagnostics
+
+Client transports expose a read-only `GET /recovery` endpoint through the existing monitoring listener. The listener is bound to `127.0.0.1`; the endpoint is available when the client monitoring HTTP interface is enabled (`web_port > 0`). Query it locally, for example:
+
+```sh
+curl --fail --silent http://127.0.0.1:2060/recovery
+```
+
+The JSON response reports the transport type, control-channel connectivity, configured endpoint count and priority indexes, endpoint health states, cooldown time remaining, half-open probe state, in-flight dial count, pool-recovery backoff, runtime revision, adaptive profile, and validity-marked telemetry. Endpoint addresses, remote hostnames, ports, tokens, certificates, peer identifiers, and traffic payloads are intentionally excluded. Missing or stale measurements are represented by validity flags rather than being presented as zero.
+
+The endpoint is diagnostic only: it does not trigger probes, change retry timers, alter runtime settings, or restart connections. It returns HTTP 503 until a transport has installed its diagnostics provider and HTTP 405 for methods other than GET. Responses use `Cache-Control: no-store`.
+
+Keep the monitoring listener loopback-only. Do not expose it through a public reverse proxy or bind it to a public interface without adding an authenticated access layer at the deployment boundary. The endpoint has no independent authentication because the transport monitoring listener is intentionally local-only.
+
 ## Endpoint health and concurrent dial attempts
 
 Each configured remote endpoint has independent cooldown and half-open recovery state. A failed endpoint is temporarily skipped while eligible backups remain available; cooldown grows exponentially from one second to a one-minute ceiling. After cooldown, only one worker may hold the half-open probe at a time. A successful probe restores preference for the configured endpoint without interrupting already-established sessions.
