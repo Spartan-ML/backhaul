@@ -39,6 +39,7 @@ func sampleTransportTelemetry(manager *runtimecfg.Manager, demand float64) runti
 	}
 	collector := manager.Telemetry()
 	collector.SetConnectionDemand(demand)
+	collector.SampleHostMetrics()
 	return collector.Snapshot(time.Now())
 }
 
