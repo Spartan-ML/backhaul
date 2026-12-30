@@ -144,6 +144,12 @@ func (c *TcpMuxTransport) Start() {
 		c.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", c.config.WebPort), cycleCtx, c.config.SnifferLog, c.config.Sniffer, c.config.TunnelStatus, c.logger)
 		c.config.TunnelStatus = "Disconnected (TCPMUX)"
 		c.usageMonitor.SetTunnelStatus("Disconnected (TCPMUX)")
+		c.usageMonitor.SetRecoveryDiagnosticsProvider(func() any {
+			c.controlReconnectMu.Lock()
+			connected := c.controlChannel != nil
+			c.controlReconnectMu.Unlock()
+			return buildRecoveryDiagnostics("TCPMUX", connected, c.config.EndpointSelector, &c.recovery, c.config.RuntimeSettings, time.Now())
+		})
 
 		if c.config.WebPort > 0 || c.config.Sniffer {
 			c.launch(c.usageMonitor.Monitor)
