@@ -377,11 +377,6 @@ func (c *PeerCoordinator) Apply(ctx context.Context, values Values) error {
 	ctx, cancel := context.WithTimeout(ctx, PeerOperationTimeout*6)
 	defer cancel()
 
-	if !c.Connected() {
-		if err := c.StartHandshake(); err != nil {
-			return err
-		}
-	}
 	if err := c.waitReady(ctx); err != nil {
 		return err
 	}
