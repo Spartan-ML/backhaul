@@ -44,7 +44,7 @@ Additional transport protections include:
 
 - Dynamic client connection pools cannot grow beyond 128 connections. Pool maintenance never blocks while signaling a decrease.
 - Server-side TCP, TCPMUX, and DTLS handshakes run in bounded workers (64 simultaneous tunnel handshakes). The UDP control listener permits up to eight simultaneous application handshakes.
-- WebSocket control messages are limited to one byte. Tunnel messages are limited to 2 MiB.
+- Legacy WebSocket control commands are one byte; versioned peer runtime payloads may carry up to 16 KiB after the command byte. Tunnel messages are limited to 2 MiB.
 - Configuration validation caps `channel_size` at 65,536, connection pools at 128, MUX session/concurrency counts at 64, MUX frames at 65,535 bytes, MUX buffers at 64 MiB, socket buffers at 64 MiB, keepalive at 24 hours, heartbeat/retry at one hour, and client dial timeout at five minutes. MUX frame size must be at least 512 bytes; MUX buffers must be at least 1 KiB.
 - Unknown TOML keys are rejected, so misspelled or obsolete options cannot silently fall back to defaults.
 
