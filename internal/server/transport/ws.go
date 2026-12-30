@@ -186,6 +186,12 @@ func (s *WsTransport) Restart() {
 }
 
 func (s *WsTransport) channelHandler() {
+	controlChannel := s.getControlChannel()
+	if controlChannel == nil {
+		s.Restart()
+		return
+	}
+
 	detachPeer := func() {}
 	if manager := s.config.RuntimeSettings; manager != nil {
 		detachPeer = manager.PeerCoordinator().Attach(func(payload []byte) error {
@@ -193,12 +199,6 @@ func (s *WsTransport) channelHandler() {
 		})
 	}
 	defer detachPeer()
-
-	controlChannel := s.getControlChannel()
-	if controlChannel == nil {
-		s.Restart()
-		return
-	}
 	heartbeatInterval := effectiveHeartbeatInterval(s.config.Heartbeat)
 	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
