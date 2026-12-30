@@ -183,10 +183,10 @@ func (c *WsTransport) startPoolMaintainer() {
 }
 
 func (c *WsTransport) channelDialer() {
-	var selectedEndpoint string
+	var selectedEndpoint EndpointAttempt
 	defer func() {
 		if c.ctx.Err() != nil && c.config.EndpointSelector != nil && selectedEndpoint != "" {
-			c.config.EndpointSelector.ReleaseProbe(selectedEndpoint)
+			c.config.EndpointSelector.ReleaseAttempt(selectedEndpoint)
 		}
 	}()
 
@@ -201,8 +201,9 @@ func (c *WsTransport) channelDialer() {
 				RetryInterval: c.config.RetryInterval, KeepAlive: c.config.KeepAlive,
 				SocketReceiveBuffer: c.config.SO_RCVBUF, SocketSendBuffer: c.config.SO_SNDBUF, MSS: c.config.MSS,
 			})
-			endpoint, endpointOK := selectEndpoint(c.config.RemoteAddr, c.config.EndpointSelector)
-			selectedEndpoint = endpoint
+			endpointAttempt, endpointOK := selectEndpointAttempt(c.config.RemoteAddr, c.config.EndpointSelector)
+	endpoint := endpointAttempt.Address
+			selectedEndpoint = endpointAttempt
 			if !endpointOK {
 				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
 					return
@@ -212,7 +213,7 @@ func (c *WsTransport) channelDialer() {
 			tunnelWSConn, response, err := network.WebSocketDialerWithResponse(c.ctx, endpoint, c.config.EdgeIP, "/channel", c.config.DialTimeOut, values.KeepAlive, true, c.config.Token, c.config.Mode, 3, values.SocketReceiveBuffer, values.SocketSendBuffer, values.MSS, c.config.TLSConfig)
 			if err != nil {
 				if c.config.EndpointSelector != nil {
-					c.config.EndpointSelector.MarkFailure(endpoint)
+					c.config.EndpointSelector.CompleteFailure(endpointAttempt, time.Now())
 				}
 				c.logger.Errorf("control channel dialer: %v", err)
 				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
@@ -221,7 +222,7 @@ func (c *WsTransport) channelDialer() {
 				continue
 			}
 			if c.config.EndpointSelector != nil {
-				c.config.EndpointSelector.MarkSuccess(endpoint)
+				c.config.EndpointSelector.CompleteSuccess(endpointAttempt)
 			}
 			c.peerProtocolVersion = 0
 			if response != nil {
@@ -492,7 +493,8 @@ func (c *WsTransport) tunnelDialer() {
 		sendBuf = values.SocketSendBuffer
 	}
 	// Dial to the tunnel server
-	endpoint, endpointOK := selectEndpoint(c.config.RemoteAddr, c.config.EndpointSelector)
+	endpointAttempt, endpointOK := selectEndpointAttempt(c.config.RemoteAddr, c.config.EndpointSelector)
+	endpoint := endpointAttempt.Address
 	if !endpointOK {
 		c.logger.Debug("no healthy remote endpoint is currently eligible")
 		return
@@ -503,9 +505,9 @@ func (c *WsTransport) tunnelDialer() {
 	defer func() {
 		if !endpointEstablished && c.config.EndpointSelector != nil {
 			if c.ctx.Err() == nil {
-				c.config.EndpointSelector.MarkFailure(endpoint)
+				c.config.EndpointSelector.CompleteFailure(endpointAttempt, time.Now())
 			} else {
-				c.config.EndpointSelector.ReleaseProbe(endpoint)
+				c.config.EndpointSelector.ReleaseAttempt(endpointAttempt)
 			}
 		}
 	}()
@@ -517,7 +519,7 @@ func (c *WsTransport) tunnelDialer() {
 	markDialSuccess()
 	endpointEstablished = true
 	if c.config.EndpointSelector != nil {
-		c.config.EndpointSelector.MarkSuccess(endpoint)
+		c.config.EndpointSelector.CompleteSuccess(endpointAttempt)
 	}
 	stopClose := context.AfterFunc(c.ctx, func() { _ = tunnelConn.Close() })
 	defer stopClose()
