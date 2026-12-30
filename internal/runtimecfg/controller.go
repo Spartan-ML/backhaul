@@ -212,10 +212,6 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 
 		if c.degradedSamples >= degradedSamplesToBackoff && c.cooldownElapsed(current.Policy, now) {
 			next.RetryInterval = increaseDuration(next.RetryInterval, current.Policy.MaxRetryInterval)
-			if heartbeatTarget, valid := adaptiveHeartbeatTarget(current, sample); valid &&
-				heartbeatTarget > next.Heartbeat {
-				next.Heartbeat = increaseDurationToward(next.Heartbeat, heartbeatTarget)
-			}
 			changed = next != current.Values
 		}
 
@@ -295,10 +291,6 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 
 		if c.cooldownElapsed(current.Policy, now) && c.healthySamples >= healthySamplesToRecover {
 			next.RetryInterval = decreaseDuration(next.RetryInterval, current.Policy.MinRetryInterval)
-			if heartbeatTarget, valid := adaptiveHeartbeatTarget(current, sample); valid &&
-				next.Heartbeat > heartbeatTarget {
-				next.Heartbeat = decreaseDuration(next.Heartbeat, heartbeatTarget)
-			}
 			changed = changed || next != current.Values
 		}
 	}
@@ -429,38 +421,6 @@ const (
 	minSocketBufferStep           = 64 << 10
 	socketBufferSampleInterval    = 5 * time.Second
 )
-
-// adaptiveHeartbeatTarget keeps the configured startup heartbeat as a floor
-// and stretches the interval only when measured RTT and variation warrant it.
-// This avoids making healthy links noisier while reducing false timeouts on
-// links whose measured round-trip delay has increased.
-func adaptiveHeartbeatTarget(current Snapshot, sample Telemetry) (time.Duration, bool) {
-	if !sample.RTTValid || sample.RTT <= 0 {
-		return 0, false
-	}
-	requiredSeconds := sample.RTT.Seconds()*4 + sample.RTTVariation.Seconds()*2
-	target := current.BaseValues.Heartbeat
-	if target < current.Policy.MinHeartbeat {
-		target = current.Policy.MinHeartbeat
-	}
-	if requiredSeconds >= current.Policy.MaxHeartbeat.Seconds() {
-		target = current.Policy.MaxHeartbeat
-	} else if requiredSeconds > float64(target)/float64(time.Second) {
-		target = time.Duration(requiredSeconds * float64(time.Second))
-	}
-	if target > current.Policy.MaxHeartbeat {
-		target = current.Policy.MaxHeartbeat
-	}
-	return target, true
-}
-
-func increaseDurationToward(value, target time.Duration) time.Duration {
-	next := increaseDuration(value, target)
-	if next > target {
-		return target
-	}
-	return next
-}
 
 // adaptSocketBuffers estimates a conservative target from twice the directional
 // bandwidth-delay product. It requires a fresh RTT and a meaningful throughput
