@@ -475,7 +475,18 @@ func (c *UdpTransport) tunnelDialer() {
 	markDialSuccess, recordDialFailure := beginDialTelemetry(c.config.RuntimeSettings)
 	defer recordDialFailure()
 	c.logger.Debugf("initiating new DTLS tunnel connection to %s", c.config.RemoteAddr)
-	remoteAddrs, err := network.ResolveUDPAddrCandidatesContext(c.ctx, c.config.RemoteAddr)
+	endpoint, endpointOK := selectEndpoint(c.config.RemoteAddr, c.config.EndpointSelector)
+	if !endpointOK {
+		c.logger.Debug("no healthy remote endpoint is currently eligible")
+		return
+	}
+	endpointEstablished := false
+	defer func() {
+		if !endpointEstablished && c.ctx.Err() == nil && c.config.EndpointSelector != nil {
+			c.config.EndpointSelector.MarkFailure(endpoint)
+		}
+	}()
+	remoteAddrs, err := network.ResolveUDPAddrCandidatesContext(c.ctx, endpoint)
 	if err != nil {
 		if c.ctx.Err() == nil {
 			c.logger.Errorf("failed to resolve DTLS tunnel address: %v", err)
@@ -526,6 +537,10 @@ func (c *UdpTransport) tunnelDialer() {
 		return
 	}
 	markDialSuccess()
+	endpointEstablished = true
+	if c.config.EndpointSelector != nil {
+		c.config.EndpointSelector.MarkSuccess(endpoint)
+	}
 	c.handleTunnelConn(runtimecfg.NewMeteredConn(tunConn, c.config.RuntimeSettings.Telemetry()))
 }
 
