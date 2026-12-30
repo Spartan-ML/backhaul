@@ -499,9 +499,13 @@ func adaptSocketBufferValue(current, target, minimum, maximum int, growSamples, 
 
 	switch {
 	case target > growThreshold:
-		*growSamples = *growSamples + 1
 		*shrinkSamples = 0
-		if !canGrow || *growSamples < bufferGrowthSamplesToApply {
+		if !canGrow {
+			*growSamples = 0
+			return current, false
+		}
+		*growSamples = *growSamples + 1
+		if *growSamples < bufferGrowthSamplesToApply {
 			return current, false
 		}
 		step := effective + maxAdaptiveInt(effective/4, minSocketBufferStep)
@@ -517,9 +521,13 @@ func adaptSocketBufferValue(current, target, minimum, maximum int, growSamples, 
 		*growSamples = 0
 		return step, step != current
 	case current > 0 && target < shrinkThreshold:
-		*shrinkSamples = *shrinkSamples + 1
 		*growSamples = 0
-		if !canShrink || *shrinkSamples < bufferReductionSamplesToApply {
+		if !canShrink {
+			*shrinkSamples = 0
+			return current, false
+		}
+		*shrinkSamples = *shrinkSamples + 1
+		if *shrinkSamples < bufferReductionSamplesToApply {
 			return current, false
 		}
 		step := effective - maxAdaptiveInt(effective/10, minSocketBufferStep)
