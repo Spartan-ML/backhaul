@@ -30,6 +30,7 @@ type UdpTransport struct {
 	cancel          context.CancelFunc
 	logger          *logrus.Logger
 	controlChannel  net.Conn
+	peerProtocol   bool
 	controlWriteMu sync.Mutex
 	usageMonitor    *web.Usage
 	restartMutex    sync.Mutex
@@ -191,7 +192,7 @@ func (c *UdpTransport) channelDialer() {
 			}
 
 			// Receive response
-			message, _, err := utils.ReceiveBinaryTransportString(tunnelTCPConn)
+			message, responseCode, err := utils.ReceiveBinaryTransportString(tunnelTCPConn)
 			if err != nil {
 				if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 					c.logger.Warn("timeout while waiting for control channel response")
@@ -215,6 +216,7 @@ func (c *UdpTransport) channelDialer() {
 			}
 
 			if security.TokenMatches(c.config.Token, message) {
+				c.peerProtocol = responseCode == utils.SG_RuntimeUpdate
 				c.controlChannel = tunnelTCPConn
 				context.AfterFunc(c.ctx, func() { _ = tunnelTCPConn.Close() })
 				c.logger.Info("control channel established successfully")
