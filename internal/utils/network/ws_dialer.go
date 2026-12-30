@@ -29,7 +29,7 @@ func WebSocketDialer(
 	soSndBuf int,
 	tlsConfig *tls.Config,
 ) (*websocket.Conn, error) {
-	conn, _, err := WebSocketDialerWithResponse(ctx, addr, edgeIP, path, timeout, keepalive, nodelay, token, mode, retry, soRcvBuf, soSndBuf, tlsConfig)
+	conn, _, err := WebSocketDialerWithResponse(ctx, addr, edgeIP, path, timeout, keepalive, nodelay, token, mode, retry, soRcvBuf, soSndBuf, 0, tlsConfig)
 	return conn, err
 }
 
@@ -48,6 +48,7 @@ func WebSocketDialerWithResponse(
 	retry int,
 	soRcvBuf int,
 	soSndBuf int,
+	mss int,
 	tlsConfig *tls.Config,
 ) (*websocket.Conn, *http.Response, error) {
 	_ = mode // WS and WSS are both TLS-only transports.
@@ -84,7 +85,7 @@ func WebSocketDialerWithResponse(
 				if network != "tcp" {
 					return nil, fmt.Errorf("unsupported WebSocket network %q", network)
 				}
-				return TcpDialer(dialCtx, dialAddress, "", timeout, keepalive, nodelay, 1, soRcvBuf, soSndBuf, 0)
+				return TcpDialer(dialCtx, dialAddress, "", timeout, keepalive, nodelay, 1, soRcvBuf, soSndBuf, mss)
 			},
 		}
 		conn, response, err := dialer.DialContext(ctx, wsURL, headers)
