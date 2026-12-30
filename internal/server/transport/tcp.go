@@ -311,7 +311,7 @@ func (s *TcpTransport) channelHandler() {
 				return
 			}
 			if updated, err := s.liveSockets.ApplyRuntimeOptions(snapshot.Values.KeepAlive, snapshot.Values.SocketReceiveBuffer, snapshot.Values.SocketSendBuffer); err != nil {
-				s.logger.Warnf("applied runtime socket buffers to %d live tunnel sockets with errors: %v", updated, err)
+				s.logger.Warnf("applied runtime TCP options to %d live tunnel sockets with errors: %v", updated, err)
 			} else {
 				s.logger.Debugf("applied runtime socket buffers to %d live tunnel sockets", updated)
 			}
