@@ -45,6 +45,28 @@ func TestWaitRetryIntervalAppliesRuntimeUpdateDuringWait(t *testing.T) {
 	}
 }
 
+func TestWaitRetryIntervalAppliesLongerRuntimeUpdate(t *testing.T) {
+	manager := retryTestManager(t, 100*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		values := manager.Snapshot().Values
+		values.RetryInterval = 300 * time.Millisecond
+		_, _ = manager.UpdateValues(values)
+	}()
+
+	start := time.Now()
+	if !waitRetryInterval(ctx, manager, 100*time.Millisecond) {
+		t.Fatal("retry wait ended without timer expiry")
+	}
+	elapsed := time.Since(start)
+	if elapsed < 250*time.Millisecond || elapsed > time.Second {
+		t.Fatalf("longer runtime retry interval was not applied: elapsed %s", elapsed)
+	}
+}
+
 func TestWaitRetryIntervalUsesCurrentRuntimeValue(t *testing.T) {
 	manager := retryTestManager(t, 25*time.Millisecond)
 	ctx, cancel := context.WithCancel(context.Background())
