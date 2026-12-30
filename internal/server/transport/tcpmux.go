@@ -491,11 +491,11 @@ func (s *TcpMuxTransport) handleTunnelConn(conn net.Conn) {
 	if err := tcpConn.SetNoDelay(s.config.Nodelay); err != nil {
 		s.logger.Warnf("failed to set TCP_NODELAY for %s: %v", tcpConn.RemoteAddr(), err)
 	}
-	if err := tcpConn.SetKeepAlive(true); err != nil {
-		s.logger.Warnf("failed to enable TCP keep-alive for %s: %v", tcpConn.RemoteAddr(), err)
-	}
-	if err := tcpConn.SetKeepAlivePeriod(s.config.KeepAlive); err != nil {
-		s.logger.Warnf("failed to set TCP keep-alive period for %s: %v", tcpConn.RemoteAddr(), err)
+	if err := applyRuntimeTCPOptions(tcpConn, s.config.RuntimeSettings, runtimecfg.Values{
+		KeepAlive: s.config.KeepAlive, SocketReceiveBuffer: s.config.SO_RCVBUF,
+		SocketSendBuffer: s.config.SO_SNDBUF, MSS: s.config.MSS,
+	}); err != nil {
+		s.logger.Warnf("failed to apply runtime TCP options for %s: %v", tcpConn.RemoteAddr(), err)
 	}
 
 	secureConn, handshakeErr := completeServerTLSHandshake(s.ctx, conn, s.config.TLSConfig)
