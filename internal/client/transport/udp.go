@@ -427,11 +427,12 @@ func (c *UdpTransport) channelHandler() {
 	if controlChannel == nil {
 		return
 	}
+	peerSession := uint64(0)
 	detachPeer := func() {}
 	defer func() { detachPeer() }()
 	if manager := c.config.RuntimeSettings; manager != nil && c.peerProtocolVersion > 0 {
 		coordinator := manager.PeerCoordinator()
-		detachPeer = coordinator.AttachWithCapabilities(func(payload []byte) error {
+		peerSession, detachPeer = coordinator.AttachWithCapabilitiesSession(func(payload []byte) error {
 			return utils.SendControlPayloadLocked(&c.controlWriteMu, controlChannel, utils.SG_RuntimeUpdate, payload)
 		}, runtimecfg.PeerCapabilities{ProtocolVersion: c.peerProtocolVersion})
 		if err := coordinator.StartHandshake(); err != nil {
@@ -508,7 +509,7 @@ func (c *UdpTransport) channelHandler() {
 			case utils.SG_RuntimeUpdate:
 				if c.config.RuntimeSettings == nil {
 					c.logger.Warn("received peer runtime update without runtime settings")
-				} else if err := c.config.RuntimeSettings.PeerCoordinator().HandleMessage(msg.Payload); err != nil {
+				} else if err := c.config.RuntimeSettings.PeerCoordinator().HandleMessageForSession(msg.Payload, peerSession); err != nil {
 					c.logger.Warnf("peer runtime update rejected: %v", err)
 				}
 
