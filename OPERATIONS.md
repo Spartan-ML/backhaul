@@ -69,7 +69,7 @@ Each client runtime settings manager owns an in-memory telemetry collector share
 The collector currently records:
 
 - **Active connections:** established outer Backhaul tunnel sessions in the client pool. For MUX transports this counts MUX sessions, not individual streams.
-- **Connection demand:** new-connection requests received by the pool during the latest 10-second interval. This is kept separate from the active-session gauge and is the signal used for pool-demand calculations.
+- **Connection demand:** new-connection requests received by the pool, normalized to an average request rate (requests per second) over the latest 10-second interval. This is kept separate from the active-session gauge and is the signal used for pool-demand calculations.
 - **Dial attempts and failures:** pool tunnel-dial operations and operations that fail before the tunnel handshake/authentication completes.
 - **Throughput:** aggregate inbound plus outbound bytes at the client tunnel boundary, reported in bits per second over the interval between samples. Stream transports meter the underlying tunnel stream; the WebSocket bridge meters forwarded payload; DTLS meters decrypted tunnel data. These boundaries are not a packet-level wire-rate measurement.
 - **RTT and variation:** a client-initiated control-channel probe every 10 seconds. The peer echoes the probe; the client applies an exponentially smoothed RTT and variation estimate. Samples expire after 30 seconds without a successful reply. A missed or failed probe is counted separately from a tunnel-dial failure.
