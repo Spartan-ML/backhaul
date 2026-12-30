@@ -22,6 +22,7 @@ import (
 )
 
 type WsMuxTransport struct {
+	controlEndpoint string
 	config          *WsMuxConfig
 	smuxConfig      *smux.Config
 	parentctx       context.Context
@@ -158,6 +159,10 @@ func (c *WsMuxTransport) Start() {
 }
 
 func (c *WsMuxTransport) Restart() {
+	if c.ctx.Err() == nil && c.config.EndpointSelector != nil && c.controlEndpoint != "" {
+		c.config.EndpointSelector.MarkFailure(c.controlEndpoint)
+	}
+
 	c.restartMutex.Lock()
 	cancel := c.cancel
 	c.restartMutex.Unlock()
@@ -213,6 +218,7 @@ func (c *WsMuxTransport) channelDialer() {
 			}
 			network.SetWebSocketReadLimit(tunnelWSConn, "/channel")
 			c.controlChannel = tunnelWSConn
+			c.controlEndpoint = endpoint
 			// Keep the callback active for the full lifetime of the control channel.
 			closeWhenContextDone(c.ctx, tunnelWSConn)
 			c.logger.Info("control channel established successfully")
