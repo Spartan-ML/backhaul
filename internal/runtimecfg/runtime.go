@@ -42,10 +42,11 @@ type Policy struct {
 
 // Values are the effective runtime settings consumed by transport workers.
 // PoolTarget updates active client pool supervisors. RetryInterval can reset an
-// in-progress client reconnect wait. Heartbeat updates active server control
-// heartbeat and supported per-tunnel ping loops. KeepAlive and the socket tuning
-// fields are applied when a new socket is created; changing them does not mutate
-// options on sockets that are already open.
+// in-progress client reconnect wait. Heartbeat updates the active server control
+// heartbeat ticker. KeepAlive and socket-buffer changes are applied to tracked
+// established TCP tunnel sockets as well as newly created sockets. MSS remains
+// a connection-creation option because it cannot be safely changed on all
+// operating systems after a connection is established.
 type Values struct {
 	PoolTarget          int
 	RetryInterval       time.Duration
