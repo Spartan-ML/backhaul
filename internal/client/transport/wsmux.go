@@ -250,8 +250,11 @@ func (c *WsMuxTransport) poolMaintainer() {
 			poolConnectionsAvg := (int(atomic.LoadInt32(&poolConnectionsSum)) + 9) / 10
 			atomic.StoreInt32(&poolConnectionsSum, 0)
 
+			var telemetry runtimecfg.Telemetry
+			if manager != nil {
+				telemetry = sampleTransportTelemetry(manager, loadConnections)
+			}
 			if manager != nil && manager.Snapshot().Policy.Enabled {
-				telemetry := sampleTransportTelemetry(manager, loadConnections)
 				if _, changed, err := controller.Observe(telemetry); err != nil {
 					c.logger.Warnf("adaptive runtime controller rejected telemetry: %v", err)
 				} else if changed {
