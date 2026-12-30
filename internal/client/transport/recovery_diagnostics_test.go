@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/musix/backhaul/internal/runtimecfg"
 )
 
 func TestRecoveryDiagnosticsSanitizesEndpointIdentity(t *testing.T) {
@@ -66,4 +65,3 @@ func TestRecoveryGateDiagnosticsIsReadOnly(t *testing.T) {
 	}
 }
 
-var _ = runtimecfg.ProfileBalanced
