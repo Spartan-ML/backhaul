@@ -301,11 +301,11 @@ func (c *TcpTransport) channelDialer() {
 				default:
 					c.peerProtocolVersion = 0
 				}
-				c.controlChannel = tunnelTCPConn
-			c.controlReconnectMu.Lock()
+				c.controlReconnectMu.Lock()
+			c.controlChannel = tunnelTCPConn
+			c.controlEndpoint = endpoint
 			c.controlReconnectPending = false
 			c.controlReconnectMu.Unlock()
-			c.controlEndpoint = endpoint
 				context.AfterFunc(c.ctx, func() { _ = tunnelTCPConn.Close() })
 				c.logger.Info("control channel established successfully")
 
