@@ -223,6 +223,8 @@ func (c *UdpTransport) channelDialer() {
 
 			if security.TokenMatches(c.config.Token, message) {
 				switch responseCode {
+				case utils.SG_RuntimeUpdateV3:
+					c.peerProtocolVersion = runtimecfg.PeerProtocolVersionV3
 				case utils.SG_RuntimeUpdateV2:
 					c.peerProtocolVersion = runtimecfg.PeerProtocolVersionV2
 				case utils.SG_RuntimeUpdate:
