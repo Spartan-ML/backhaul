@@ -89,9 +89,9 @@ func (r *TCPConnRegistry) Register(conn net.Conn) func() {
 	}
 }
 
-// ApplyBuffers updates receive/send buffers on every currently registered
-// socket. Errors are returned with a count so one closed socket cannot prevent
-// updates to the remaining live connections.
+// ApplyRuntimeOptions updates keepalive and receive/send buffers on every
+// currently registered socket. Errors are returned with a count so one closed
+// socket cannot prevent updates to the remaining live connections.
 func (r *TCPConnRegistry) ApplyRuntimeOptions(keepAlive time.Duration, receiveBuffer, sendBuffer int) (int, error) {
 	if r == nil {
 		return 0, nil
