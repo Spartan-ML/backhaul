@@ -56,6 +56,7 @@ type PeerCoordinator struct {
 	manager *Manager
 	mu      sync.Mutex
 	send    func([]byte) error
+	ready   bool
 	session uint64
 	waiting map[string]chan PeerMessage
 	inbound map[string]*peerTransaction
@@ -82,11 +83,13 @@ func (c *PeerCoordinator) Attach(send func([]byte) error) func() {
 	c.session++
 	session := c.session
 	c.send = send
+	c.ready = false
 	c.mu.Unlock()
 	return func() {
 		c.mu.Lock()
 		if c.session == session {
 			c.send = nil
+			c.ready = false
 		}
 		c.mu.Unlock()
 	}
@@ -98,7 +101,22 @@ func (c *PeerCoordinator) Connected() bool {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.send != nil
+	return c.send != nil && c.ready
+}
+
+// StartHandshake advertises peer protocol support over the authenticated
+// control channel. Updates remain disabled until the remote endpoint replies.
+func (c *PeerCoordinator) StartHandshake() error {
+	if c == nil {
+		return ErrPeerUnavailable
+	}
+	c.mu.Lock()
+	connected := c.send != nil
+	c.mu.Unlock()
+	if !connected {
+		return ErrPeerUnavailable
+	}
+	return c.sendMessage(PeerMessage{Kind: "hello", ID: "00000000000000000000000000000000"})
 }
 
 func peerValues(values Values) PeerValues {
@@ -232,7 +250,7 @@ func (c *PeerCoordinator) Apply(ctx context.Context, values Values) error {
 	responses := make(chan PeerMessage, 4)
 
 	c.mu.Lock()
-	if c.send == nil {
+	if c.send == nil || !c.ready {
 		c.mu.Unlock()
 		return ErrPeerUnavailable
 	}
@@ -312,6 +330,27 @@ func (c *PeerCoordinator) HandleMessage(payload []byte) error {
 	}
 
 	switch message.Kind {
+	case "hello":
+		c.mu.Lock()
+		ready := c.send != nil
+		if ready {
+			c.ready = true
+		}
+		c.mu.Unlock()
+		if !ready {
+			return ErrPeerUnavailable
+		}
+		return c.respond("hello-ack", message.ID, "")
+	case "hello-ack":
+		c.mu.Lock()
+		if c.send == nil {
+			c.mu.Unlock()
+			return ErrPeerUnavailable
+		}
+		c.ready = true
+		c.mu.Unlock()
+		return nil
+
 	case "prepared", "committed", "finalized", "aborted", "rejected":
 		c.mu.Lock()
 		responses := c.waiting[message.ID]
