@@ -476,6 +476,7 @@ func (c *PeerCoordinator) handleConfirm(message PeerMessage) error {
 func (c *PeerCoordinator) handleAbort(message PeerMessage) error {
 	c.mu.Lock()
 	transaction := c.inbound[message.ID]
+	response := "aborted"
 	if transaction != nil {
 		transaction.timer.Stop()
 		if transaction.committed {
@@ -486,11 +487,15 @@ func (c *PeerCoordinator) handleAbort(message PeerMessage) error {
 		}
 		delete(c.inbound, message.ID)
 		c.rememberDoneLocked(message.ID, "aborted")
-	} else if _, completed := c.done[message.ID]; !completed {
+	} else if outcome, completed := c.done[message.ID]; completed {
+		if outcome == "finalized" {
+			response = "finalized"
+		}
+	} else {
 		c.rememberDoneLocked(message.ID, "aborted")
 	}
 	c.mu.Unlock()
-	return c.respond("aborted", message.ID, "")
+	return c.respond(response, message.ID, "")
 }
 
 func (c *PeerCoordinator) scheduleExpiryLocked(id string, transaction *peerTransaction) {
