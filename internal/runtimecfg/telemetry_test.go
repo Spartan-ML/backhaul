@@ -58,12 +58,12 @@ func TestTelemetryCollectorTracksCountersAndThroughput(t *testing.T) {
 	collector.RecordRTTProbeAttempt()
 	collector.RecordRTTProbeAttempt()
 	collector.RecordRTTProbeFailure()
-	collector.SetConnectionDemand(7)
+	collector.SetConnectionDemand(0.7)
 	collector.AddActiveConnections(3)
 
 	start := time.Unix(100, 0)
 	first := collector.Snapshot(start)
-	if first.ActiveConnections != 3 || first.ConnectionDemand != 7 || !first.DemandValid {
+	if first.ActiveConnections != 3 || first.ConnectionDemand != 0.7 || !first.DemandValid {
 		t.Fatalf("first connection telemetry = %#v", first)
 	}
 	if first.DialAttempts != 2 || first.DialFailures != 1 {
@@ -84,6 +84,16 @@ func TestTelemetryCollectorTracksCountersAndThroughput(t *testing.T) {
 	}
 	if second.SampleInterval != 2*time.Second {
 		t.Fatalf("sample interval = %s, want 2s", second.SampleInterval)
+	}
+}
+
+func TestTelemetryCollectorPreservesFractionalConnectionDemand(t *testing.T) {
+	collector := NewTelemetryCollector()
+	collector.SetConnectionDemand(0.1)
+
+	sample := collector.Snapshot(time.Unix(150, 0))
+	if !sample.DemandValid || sample.ConnectionDemand != 0.1 {
+		t.Fatalf("connection demand = %v (valid=%v), want 0.1 requests/s", sample.ConnectionDemand, sample.DemandValid)
 	}
 }
 
