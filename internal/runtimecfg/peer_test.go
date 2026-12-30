@@ -487,3 +487,81 @@ func TestDecodePeerMessageRejectsInvalidMuxCapacity(t *testing.T) {
 		t.Fatal("expected decoder to reject an out-of-range MUX capacity")
 	}
 }
+
+func TestPeerCoordinatorProtocolV3PublishesAndClearsRemoteHostMetrics(t *testing.T) {
+	client := peerTestManager(t, 4, 3*time.Second, 30*time.Second, 30*time.Second)
+	server := peerTestManager(t, 4, 3*time.Second, 30*time.Second, 30*time.Second)
+	clientPeer := client.PeerCoordinator()
+	serverPeer := server.PeerCoordinator()
+
+	detachClient := clientPeer.AttachWithCapabilities(
+		func(payload []byte) error { return serverPeer.HandleMessage(payload) },
+		PeerCapabilities{ProtocolVersion: PeerProtocolVersionV3},
+	)
+	detachServer := serverPeer.AttachWithCapabilities(
+		func(payload []byte) error { return clientPeer.HandleMessage(payload) },
+		PeerCapabilities{ProtocolVersion: PeerProtocolVersionV3, MuxCapacity: 12},
+	)
+	defer detachServer()
+
+	if err := clientPeer.StartHandshake(); err != nil {
+		t.Fatalf("start protocol v3 handshake: %v", err)
+	}
+	if !clientPeer.Connected() || !serverPeer.Connected() {
+		t.Fatal("protocol v3 handshake did not establish both peer sessions")
+	}
+	if got := clientPeer.PeerMuxCapacity(); got != 12 {
+		t.Fatalf("protocol v3 MUX capacity = %d, want 12", got)
+	}
+
+	metrics := HostMetrics{
+		HostCPUPercent:        91,
+		HostCPUValid:          true,
+		HostMemoryUsedPercent: 84,
+		HostMemoryValid:       true,
+		TCPRetransmitRate:     0.08,
+		TCPRetransmitValid:    true,
+		TCPOutSegments:        100,
+		InterfaceDropRate:     0.02,
+		InterfaceDropValid:    true,
+		InterfacePackets:      200,
+	}
+	if err := serverPeer.PublishHostMetrics(metrics); err != nil {
+		t.Fatalf("publish peer host metrics: %v", err)
+	}
+	sample := client.Telemetry().Snapshot(time.Now())
+	if !sample.PeerHostMetricsValid || sample.PeerHostMetrics != metrics {
+		t.Fatalf("received peer host metrics = %#v (fresh=%v), want %#v", sample.PeerHostMetrics, sample.PeerHostMetricsValid, metrics)
+	}
+
+	detachClient()
+	afterDisconnect := client.Telemetry().Snapshot(time.Now())
+	if afterDisconnect.PeerHostMetricsValid || afterDisconnect.PeerHostMetrics != (HostMetrics{}) {
+		t.Fatalf("peer host metrics survived disconnect: %#v", afterDisconnect)
+	}
+}
+
+func TestPeerProtocolV2RejectsHostMetricsExtension(t *testing.T) {
+	metrics := &HostMetrics{HostCPUPercent: 50, HostCPUValid: true}
+	if _, err := encodePeerMessage(PeerMessage{
+		Version:     PeerProtocolVersionV2,
+		Kind:        "host-metrics",
+		ID:          peerHostMetricsMessageID,
+		HostMetrics: metrics,
+	}); err == nil {
+		t.Fatal("protocol v2 unexpectedly accepted the v3 host metrics extension")
+	}
+}
+
+func TestPeerProtocolV3RejectsInvalidHostMetrics(t *testing.T) {
+	metrics := &HostMetrics{HostCPUPercent: 101, HostCPUValid: true}
+	if _, err := encodePeerMessage(PeerMessage{
+		Version:     PeerProtocolVersionV3,
+		Kind:        "host-metrics",
+		ID:          peerHostMetricsMessageID,
+		HostMetrics: metrics,
+	}); err == nil {
+		t.Fatal("protocol v3 accepted an out-of-range host CPU metric")
+	}
+}
+
