@@ -170,6 +170,8 @@ func (c *WsTransport) channelDialer() {
 			c.peerProtocolVersion = 0
 			if response != nil {
 				switch response.Header.Get("X-Backhaul-Runtime-Protocol") {
+				case "3":
+					c.peerProtocolVersion = runtimecfg.PeerProtocolVersionV3
 				case "2":
 					c.peerProtocolVersion = runtimecfg.PeerProtocolVersionV2
 				case "1":
