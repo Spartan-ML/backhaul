@@ -68,6 +68,7 @@ type Manager struct {
 	current     Snapshot
 	nextID      uint64
 	subscribers map[uint64]chan Snapshot
+	telemetry   *TelemetryCollector
 }
 
 func NewManager(policy Policy, values Values) (*Manager, error) {
@@ -83,7 +84,23 @@ func NewManager(policy Policy, values Values) (*Manager, error) {
 	return &Manager{
 		current:     Snapshot{Revision: 1, Policy: policy, BaseValues: values, Values: values},
 		subscribers: make(map[uint64]chan Snapshot),
+		telemetry:   NewTelemetryCollector(),
 	}, nil
+}
+
+// Telemetry returns the manager-scoped transport collector. The collector is
+// intentionally independent of configuration revisions and remains stable for
+// the manager lifetime.
+func (m *Manager) Telemetry() *TelemetryCollector {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.telemetry == nil {
+		m.telemetry = NewTelemetryCollector()
+	}
+	return m.telemetry
 }
 
 func (m *Manager) Snapshot() Snapshot {
