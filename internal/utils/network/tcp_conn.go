@@ -92,7 +92,7 @@ func (r *TCPConnRegistry) Register(conn net.Conn) func() {
 // ApplyBuffers updates receive/send buffers on every currently registered
 // socket. Errors are returned with a count so one closed socket cannot prevent
 // updates to the remaining live connections.
-func (r *TCPConnRegistry) ApplyBuffers(receiveBuffer, sendBuffer int) (int, error) {
+func (r *TCPConnRegistry) ApplyRuntimeOptions(keepAlive time.Duration, receiveBuffer, sendBuffer int) (int, error) {
 	if r == nil {
 		return 0, nil
 	}
@@ -110,7 +110,12 @@ func (r *TCPConnRegistry) ApplyBuffers(receiveBuffer, sendBuffer int) (int, erro
 			continue
 		}
 		var err error
-		if receiveBuffer > 0 {
+		if keepAlive > 0 {
+			if err = conn.SetKeepAlive(true); err == nil {
+				err = conn.SetKeepAlivePeriod(keepAlive)
+			}
+		}
+		if err == nil && receiveBuffer > 0 {
 			err = conn.SetReadBuffer(receiveBuffer)
 		}
 		if err == nil && sendBuffer > 0 {
