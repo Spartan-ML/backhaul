@@ -289,14 +289,6 @@ func (s *TcpTransport) channelHandler() {
 		}
 	})
 
-	// RTT measurment
-	rtt := time.Now()
-	err := utils.SendBinaryByte(s.controlChannel, utils.SG_RTT)
-	if err != nil {
-		s.logger.Error("failed to send RTT signal, attempting to restart server...")
-		s.Restart()
-		return
-	}
 
 	for {
 		select {
@@ -343,9 +335,11 @@ func (s *TcpTransport) channelHandler() {
 				return
 
 			} else if message == utils.SG_RTT {
-				measureRTT := time.Since(rtt)
-				s.rtt.Store(measureRTT.Milliseconds())
-				s.logger.Infof("Round Trip Time (RTT): %d ms", s.rtt.Load())
+				if err := utils.SendBinaryByte(s.controlChannel, utils.SG_RTT); err != nil {
+					s.logger.Errorf("failed to reply to RTT probe: %v", err)
+					s.Restart()
+					return
+				}
 			}
 		}
 	}
