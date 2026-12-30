@@ -143,11 +143,10 @@ func (c *PeerCoordinator) AttachWithCapabilitiesSession(send func([]byte) error,
 	if capabilities.ProtocolVersion < PeerProtocolVersionV2 {
 		capabilities.MuxCapacity = 0
 	}
-	c.manager.Telemetry().SetPeerMuxCapacity(0)
-	c.manager.Telemetry().ClearPeerHostMetrics()
-
 	c.messageMu.Lock()
 	defer c.messageMu.Unlock()
+	c.manager.Telemetry().SetPeerMuxCapacity(0)
+	c.manager.Telemetry().ClearPeerHostMetrics()
 	c.mu.Lock()
 	c.failWaitingLocked("peer control channel changed")
 	c.abortInboundLocked()
