@@ -371,6 +371,7 @@ func (c *UdpTransport) channelHandler() {
 				}
 				pendingRTT = time.Time{}
 			}
+			c.config.RuntimeSettings.Telemetry().RecordRTTProbeAttempt()
 			pendingRTT = time.Now()
 			err := utils.SendBinaryByte(c.controlChannel, utils.SG_RTT)
 			if err != nil {
