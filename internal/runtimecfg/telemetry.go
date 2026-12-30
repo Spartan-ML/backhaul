@@ -16,6 +16,7 @@ type TelemetryCollector struct {
 	demandValid        atomic.Bool
 	dialAttempts       atomic.Uint64
 	dialFailures       atomic.Uint64
+	probeAttempts      atomic.Uint64
 	probeFailures      atomic.Uint64
 	bytesReceived      atomic.Uint64
 	bytesSent          atomic.Uint64
@@ -45,6 +46,12 @@ func (c *TelemetryCollector) RecordDialAttempt() {
 func (c *TelemetryCollector) RecordDialFailure() {
 	if c != nil {
 		c.dialFailures.Add(1)
+	}
+}
+
+func (c *TelemetryCollector) RecordRTTProbeAttempt() {
+	if c != nil {
+		c.probeAttempts.Add(1)
 	}
 }
 
@@ -136,17 +143,21 @@ func (c *TelemetryCollector) Snapshot(at time.Time) Telemetry {
 		at = time.Now()
 	}
 
+receivedBytes := c.bytesReceived.Load()
+	sentBytes := c.bytesSent.Load()
 	sample := Telemetry{
 		ActiveConnections: int(c.activeConnections.Load()),
 		ConnectionDemand:  int(c.connectionDemand.Load()),
 		DemandValid:       c.demandValid.Load(),
 		DialAttempts:      c.dialAttempts.Load(),
 		DialFailures:      c.dialFailures.Load(),
+		RTTProbeAttempts:  c.probeAttempts.Load(),
 		RTTProbeFailures:  c.probeFailures.Load(),
+		BytesReceived:     receivedBytes,
+		BytesSent:         sentBytes,
 	}
 
-	totalBytes := c.bytesReceived.Load()
-	sentBytes := c.bytesSent.Load()
+	totalBytes := receivedBytes
 	if ^uint64(0)-totalBytes < sentBytes {
 		totalBytes = ^uint64(0)
 	} else {
