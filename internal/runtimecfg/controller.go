@@ -10,8 +10,14 @@ import (
 type Telemetry struct {
 	RTT               time.Duration
 	RTTVariation      time.Duration
+	RTTValid          bool
+	RTTProbeFailures  uint64
 	ThroughputBPS     uint64
+	ThroughputValid   bool
+	SampleInterval    time.Duration
 	ActiveConnections int
+	ConnectionDemand  int
+	DemandValid       bool
 	DialAttempts      uint64
 	DialFailures      uint64
 }
@@ -43,7 +49,7 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 	if c == nil || c.manager == nil {
 		return Snapshot{}, false, fmt.Errorf("adaptive controller requires a runtime settings manager")
 	}
-	if sample.ActiveConnections < 0 || sample.RTT < 0 || sample.RTTVariation < 0 || sample.DialFailures > sample.DialAttempts {
+	if sample.ActiveConnections < 0 || sample.ConnectionDemand < 0 || sample.RTT < 0 || sample.RTTVariation < 0 || sample.SampleInterval < 0 || sample.DialFailures > sample.DialAttempts {
 		return Snapshot{}, false, fmt.Errorf("invalid transport telemetry")
 	}
 
@@ -76,7 +82,8 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 		target = current.Policy.MaxPoolTarget
 	}
 
-	unstable := failureRate >= 0.25 || sample.RTT >= 500*time.Millisecond || sample.RTTVariation >= 200*time.Millisecond
+	rttAvailable := sample.RTTValid || sample.RTT > 0
+	unstable := failureRate >= 0.25 || (rttAvailable && (sample.RTT >= 500*time.Millisecond || sample.RTTVariation >= 200*time.Millisecond))
 	if unstable {
 		c.unstableSamples++
 		c.stableSamples = 0
@@ -98,13 +105,17 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 		next.PoolTarget = target
 		changed = next != current.Values
 	} else if !unstable {
-		utilization := float64(sample.ActiveConnections) / float64(target)
+		poolDemand := sample.ActiveConnections
+		if sample.DemandValid {
+			poolDemand = sample.ConnectionDemand
+		}
+		utilization := float64(poolDemand) / float64(target)
 		highThreshold := 0.80
 		if current.Policy.Profile == ProfileLatency {
 			highThreshold = 0.90
 		} else if current.Policy.Profile == ProfileThroughput {
 			highThreshold = 0.70
-			if sample.ThroughputBPS >= 10<<20 {
+			if (sample.ThroughputValid || sample.ThroughputBPS > 0) && sample.ThroughputBPS >= 10<<20 {
 				highThreshold = 0.60
 			}
 		}
