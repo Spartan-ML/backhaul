@@ -773,3 +773,116 @@ func TestControllerRejectsInvalidPeerHostTelemetry(t *testing.T) {
 	}
 }
 
+
+
+func TestAdaptiveHeartbeatTargetPreservesBaselineAndAccountsForRTT(t *testing.T) {
+	manager := controllerManager(t, ProfileBalanced, 8, 0)
+	current := manager.Snapshot()
+
+	target, valid := adaptiveHeartbeatTarget(current, Telemetry{
+		RTT:      100 * time.Millisecond,
+		RTTValid: true,
+	})
+	if !valid || target != current.BaseValues.Heartbeat {
+		t.Fatalf("healthy-link heartbeat target = %s, valid=%v; want startup baseline %s", target, valid, current.BaseValues.Heartbeat)
+	}
+
+	target, valid = adaptiveHeartbeatTarget(current, Telemetry{
+		RTT:          8 * time.Second,
+		RTTVariation: time.Second,
+		RTTValid:     true,
+	})
+	if !valid || target != 34*time.Second {
+		t.Fatalf("high-latency heartbeat target = %s, valid=%v; want 34s", target, valid)
+	}
+
+	target, valid = adaptiveHeartbeatTarget(current, Telemetry{})
+	if valid || target != 0 {
+		t.Fatalf("heartbeat target without a valid RTT = %s, valid=%v; want unavailable", target, valid)
+	}
+}
+
+func TestAdaptiveSocketBufferTargetUsesDirectionalBDPAndBounds(t *testing.T) {
+	policy := controllerManager(t, ProfileBalanced, 8, 0).Snapshot().Policy
+	sample := Telemetry{
+		RTT:                 100 * time.Millisecond,
+		RTTValid:            true,
+		ThroughputValid:     true,
+		SampleInterval:      10 * time.Second,
+		ReceiveThroughputBPS: 10 << 20,
+		SendThroughputBPS:    5 << 20,
+	}
+	target, valid := adaptiveSocketBufferTarget(policy, sample)
+	if !valid {
+		t.Fatal("valid RTT and throughput did not produce a socket-buffer target")
+	}
+	// 10 Mbit/s x 100 ms is 125,000 bytes of BDP; the target is
+	// twice that amount, rounded up to a 4 KiB boundary.
+	if target != 253952 {
+		t.Fatalf("socket-buffer target = %d bytes; want 253952", target)
+	}
+
+	sample.SendThroughputBPS = 100 << 20
+	target, valid = adaptiveSocketBufferTarget(policy, sample)
+	if !valid || target != policy.MaxSocketBufferSize {
+		t.Fatalf("socket-buffer target did not respect maximum: %d, valid=%v", target, valid)
+	}
+}
+
+func TestAdaptiveSocketBufferGrowthAndReductionUseHysteresis(t *testing.T) {
+	policy := controllerManager(t, ProfileBalanced, 8, 0).Snapshot().Policy
+	current := 1 << 20
+	target := 4 << 20
+	var growSamples, shrinkSamples int
+
+	for i := 0; i < bufferGrowthSamplesToApply-1; i++ {
+		next, changed := adaptSocketBufferValue(
+			current, target, policy.MinSocketBufferSize, policy.MaxSocketBufferSize,
+			&growSamples, &shrinkSamples, true, true,
+		)
+		if changed || next != current {
+			t.Fatalf("socket buffer grew before hysteresis completed: next=%d changed=%v", next, changed)
+		}
+	}
+	next, changed := adaptSocketBufferValue(
+		current, target, policy.MinSocketBufferSize, policy.MaxSocketBufferSize,
+		&growSamples, &shrinkSamples, true, true,
+	)
+	if !changed || next != current+current/4 {
+		t.Fatalf("socket buffer growth step = %d, changed=%v; want 25%% increase", next, changed)
+	}
+
+	current = next
+	growSamples, shrinkSamples = 0, 0
+	for i := 0; i < bufferReductionSamplesToApply-1; i++ {
+		next, changed = adaptSocketBufferValue(
+			current, 64<<10, policy.MinSocketBufferSize, policy.MaxSocketBufferSize,
+			&growSamples, &shrinkSamples, true, true,
+		)
+		if changed || next != current {
+			t.Fatalf("socket buffer shrank before hysteresis completed: next=%d changed=%v", next, changed)
+		}
+	}
+	next, changed = adaptSocketBufferValue(
+		current, 64<<10, policy.MinSocketBufferSize, policy.MaxSocketBufferSize,
+		&growSamples, &shrinkSamples, true, true,
+	)
+	if !changed || next >= current || next < policy.MinSocketBufferSize {
+		t.Fatalf("socket buffer reduction = %d, changed=%v; current=%d minimum=%d", next, changed, current, policy.MinSocketBufferSize)
+	}
+}
+
+func TestAdaptiveSocketBufferDoesNotOverrideOSManagedDefaultForLowTarget(t *testing.T) {
+	policy := controllerManager(t, ProfileBalanced, 8, 0).Snapshot().Policy
+	current := 0
+	var growSamples, shrinkSamples int
+	for i := 0; i < bufferReductionSamplesToApply+2; i++ {
+		next, changed := adaptSocketBufferValue(
+			current, 128<<10, policy.MinSocketBufferSize, policy.MaxSocketBufferSize,
+			&growSamples, &shrinkSamples, true, true,
+		)
+		if changed || next != 0 {
+			t.Fatalf("OS-managed socket buffer was overridden by a low target: next=%d changed=%v", next, changed)
+		}
+	}
+}
