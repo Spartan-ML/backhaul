@@ -166,7 +166,10 @@ func (c *WsMuxTransport) Start() {
 }
 
 func (c *WsMuxTransport) Restart() {
-	c.restartControlChannel(c.controlChannel)
+	c.controlReconnectMu.Lock()
+	current := c.controlChannel
+	c.controlReconnectMu.Unlock()
+	c.restartControlChannel(current)
 }
 
 func (c *WsMuxTransport) restartControlChannel(expected *websocket.Conn) {
