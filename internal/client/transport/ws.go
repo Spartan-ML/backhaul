@@ -154,7 +154,7 @@ func (c *WsTransport) channelDialer() {
 			tunnelWSConn, err := network.WebSocketDialer(c.ctx, c.config.RemoteAddr, c.config.EdgeIP, "/channel", c.config.DialTimeOut, values.KeepAlive, true, c.config.Token, c.config.Mode, 3, 0, 0, c.config.TLSConfig)
 			if err != nil {
 				c.logger.Errorf("control channel dialer: %v", err)
-				if !network.SleepContext(c.ctx, values.RetryInterval) {
+				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
 					return
 				}
 				continue
