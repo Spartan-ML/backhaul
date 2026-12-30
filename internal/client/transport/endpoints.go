@@ -25,6 +25,7 @@ type endpointHealth struct {
 	probingAttempt   uint64
 	nextAttemptID    uint64
 	completedAttempt uint64
+	latestAttemptID  uint64
 }
 
 const (
@@ -86,6 +87,7 @@ func (s *EndpointSelector) selectAttemptAt(now time.Time) (EndpointAttempt, bool
 		}
 		endpoint.nextAttemptID++
 		attempt := endpoint.nextAttemptID
+		endpoint.latestAttemptID = attempt
 		if endpoint.failures > 0 {
 			endpoint.probingAttempt = attempt
 		}
@@ -114,6 +116,7 @@ func (s *EndpointSelector) beginAttempt(address string) EndpointAttempt {
 		endpoint := &s.endpoints[i]
 		if endpoint.address == address {
 			endpoint.nextAttemptID++
+			endpoint.latestAttemptID = endpoint.nextAttemptID
 			return EndpointAttempt{Address: address, ID: endpoint.nextAttemptID}
 		}
 	}
@@ -131,7 +134,7 @@ func (s *EndpointSelector) CompleteSuccess(attempt EndpointAttempt) bool {
 	defer s.mu.Unlock()
 	for i := range s.endpoints {
 		endpoint := &s.endpoints[i]
-		if endpoint.address != attempt.Address || attempt.ID <= endpoint.completedAttempt {
+		if endpoint.address != attempt.Address || attempt.ID != endpoint.latestAttemptID || attempt.ID <= endpoint.completedAttempt {
 			continue
 		}
 		endpoint.completedAttempt = attempt.ID
