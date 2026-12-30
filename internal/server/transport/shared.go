@@ -11,6 +11,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/musix/backhaul/internal/runtimecfg"
 	"github.com/musix/backhaul/internal/utils"
+	"github.com/musix/backhaul/internal/utils/network"
 )
 
 const serverTLSHandshakeTimeout = 15 * time.Second
@@ -205,4 +206,22 @@ func controlHandshakeCapability(manager *runtimecfg.Manager) byte {
 		return utils.SG_RuntimeUpdate
 	}
 	return utils.SG_Chan
+}
+
+func applyRuntimeTCPOptions(conn net.Conn, manager *runtimecfg.Manager, fallback runtimecfg.Values) error {
+	tcpConn := network.UnderlyingTCPConn(conn)
+	if tcpConn == nil {
+		return fmt.Errorf("connection %T does not expose a TCP socket", conn)
+	}
+	values := fallback
+	if manager != nil {
+		values = manager.Snapshot().Values
+	}
+	return network.ApplyTCPOptions(
+		tcpConn,
+		values.KeepAlive,
+		values.SocketReceiveBuffer,
+		values.SocketSendBuffer,
+		values.MSS,
+	)
 }
