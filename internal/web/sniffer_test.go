@@ -254,3 +254,42 @@ func TestIndependentUsageStoresSerializePersistence(t *testing.T) {
 		t.Fatalf("shared usage totals = %#v, want port 443 usage 4600", got)
 	}
 }
+
+
+func TestRecoveryDiagnosticsHandlerAndMethodRestrictions(t *testing.T) {
+	usage := newTestUsage(filepath.Join(t.TempDir(), "usage.json"))
+	usage.SetRecoveryDiagnosticsProvider(func() any {
+		return map[string]any{"transport": "TCP", "endpointCount": 2}
+	})
+
+	response := httptest.NewRecorder()
+	usage.recoveryHandler(response, httptest.NewRequest(http.MethodGet, "/recovery", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET /recovery status = %d, want 200", response.Code)
+	}
+	if response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", response.Header().Get("Cache-Control"))
+	}
+	var body map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode recovery response: %v", err)
+	}
+	if body["transport"] != "TCP" || body["endpointCount"] != float64(2) {
+		t.Fatalf("recovery response = %#v", body)
+	}
+
+	response = httptest.NewRecorder()
+	usage.recoveryHandler(response, httptest.NewRequest(http.MethodPost, "/recovery", nil))
+	if response.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /recovery status = %d, want 405", response.Code)
+	}
+}
+
+func TestRecoveryDiagnosticsHandlerUnavailableWithoutProvider(t *testing.T) {
+	usage := newTestUsage(filepath.Join(t.TempDir(), "usage.json"))
+	response := httptest.NewRecorder()
+	usage.recoveryHandler(response, httptest.NewRequest(http.MethodGet, "/recovery", nil))
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("GET /recovery without provider = %d, want 503", response.Code)
+	}
+}
