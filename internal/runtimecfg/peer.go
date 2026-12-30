@@ -376,7 +376,7 @@ func (c *PeerCoordinator) sendMessage(message PeerMessage) error {
 		return ErrPeerUnavailable
 	}
 	message.Version = version
-	payload, err = encodePeerMessage(message)
+	payload, err := encodePeerMessage(message)
 	if err != nil {
 		return err
 	}
@@ -396,7 +396,7 @@ func (c *PeerCoordinator) sendMessageForSession(message PeerMessage, session uin
 	version := c.protocolVersion
 	c.mu.Unlock()
 	message.Version = version
-	payload, err = encodePeerMessage(message)
+	payload, err := encodePeerMessage(message)
 	if err != nil {
 		return err
 	}
