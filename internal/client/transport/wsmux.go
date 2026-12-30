@@ -50,6 +50,9 @@ type WsMuxConfig struct {
 	Nodelay          bool
 	Sniffer          bool
 	KeepAlive        time.Duration
+	SO_RCVBUF        int
+	SO_SNDBUF        int
+	MSS              int
 	RetryInterval    time.Duration
 	DialTimeOut      time.Duration
 	MuxVersion       int
@@ -169,9 +172,12 @@ func (c *WsMuxTransport) channelDialer() {
 		case <-c.ctx.Done():
 			return
 		default:
-			values := currentRuntimeValues(c.config.RuntimeSettings, runtimecfg.Values{RetryInterval: c.config.RetryInterval, KeepAlive: c.config.KeepAlive})
+			values := currentRuntimeValues(c.config.RuntimeSettings, runtimecfg.Values{
+				RetryInterval: c.config.RetryInterval, KeepAlive: c.config.KeepAlive,
+				SocketReceiveBuffer: c.config.SO_RCVBUF, SocketSendBuffer: c.config.SO_SNDBUF, MSS: c.config.MSS,
+			})
 
-			tunnelWSConn, response, err := network.WebSocketDialerWithResponse(c.ctx, c.config.RemoteAddr, c.config.EdgeIP, "/channel", c.config.DialTimeOut, values.KeepAlive, true, c.config.Token, c.config.Mode, 3, 0, 0, c.config.TLSConfig)
+			tunnelWSConn, response, err := network.WebSocketDialerWithResponse(c.ctx, c.config.RemoteAddr, c.config.EdgeIP, "/channel", c.config.DialTimeOut, values.KeepAlive, true, c.config.Token, c.config.Mode, 3, values.SocketReceiveBuffer, values.SocketSendBuffer, values.MSS, c.config.TLSConfig)
 			if err != nil {
 				c.logger.Errorf("control channel dialer: %v", err)
 				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
@@ -413,9 +419,19 @@ func (c *WsMuxTransport) tunnelDialer() {
 	defer recordDialFailure()
 	c.logger.Debugf("initiating new %s tunnel connection to address %s", c.config.Mode, c.config.RemoteAddr)
 
-	values := currentRuntimeValues(c.config.RuntimeSettings, runtimecfg.Values{KeepAlive: c.config.KeepAlive})
+	values := currentRuntimeValues(c.config.RuntimeSettings, runtimecfg.Values{
+		KeepAlive: c.config.KeepAlive, SocketReceiveBuffer: c.config.SO_RCVBUF,
+		SocketSendBuffer: c.config.SO_SNDBUF, MSS: c.config.MSS,
+	})
+	recvBuf, sendBuf := 2*1024*1024, 2*1024*1024
+	if values.SocketReceiveBuffer > 0 {
+		recvBuf = values.SocketReceiveBuffer
+	}
+	if values.SocketSendBuffer > 0 {
+		sendBuf = values.SocketSendBuffer
+	}
 	// Dial to the tunnel server
-	tunnelWSConn, err := network.WebSocketDialer(c.ctx, c.config.RemoteAddr, c.config.EdgeIP, "/tunnel", c.config.DialTimeOut, values.KeepAlive, c.config.Nodelay, c.config.Token, c.config.Mode, 3, 2*1024*1024, 2*1024*1024, c.config.TLSConfig)
+	tunnelWSConn, _, err := network.WebSocketDialerWithResponse(c.ctx, c.config.RemoteAddr, c.config.EdgeIP, "/tunnel", c.config.DialTimeOut, values.KeepAlive, c.config.Nodelay, c.config.Token, c.config.Mode, 3, recvBuf, sendBuf, values.MSS, c.config.TLSConfig)
 	if err != nil {
 		c.logger.Errorf("tunnel server dialer: %v", err)
 		return
