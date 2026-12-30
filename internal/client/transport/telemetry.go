@@ -34,7 +34,7 @@ func beginDialTelemetry(manager *runtimecfg.Manager) (markSuccess func(), record
 
 func sampleTransportTelemetry(manager *runtimecfg.Manager, demand float64) runtimecfg.Telemetry {
 	if manager == nil {
-		return runtimecfg.Telemetry{ActiveConnections: demand}
+		return runtimecfg.Telemetry{}
 	}
 	collector := manager.Telemetry()
 	collector.SetConnectionDemand(demand)
