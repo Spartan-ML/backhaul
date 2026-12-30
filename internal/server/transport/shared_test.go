@@ -116,7 +116,7 @@ func TestCompleteServerTLSHandshakeRejectsNonTLSConnection(t *testing.T) {
 	}
 }
 
-func TestControlHandshakeAdvertisesRuntimeProtocolV2(t *testing.T) {
+func TestControlHandshakeAdvertisesRuntimeProtocolV3(t *testing.T) {
 	if got := controlHandshakeCapability(nil); got != utils.SG_Chan {
 		t.Fatalf("legacy control handshake capability = %d, want %d", got, utils.SG_Chan)
 	}
@@ -130,7 +130,7 @@ func TestControlHandshakeAdvertisesRuntimeProtocolV2(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := controlHandshakeCapability(manager); got != utils.SG_RuntimeUpdateV2 {
-		t.Fatalf("runtime control handshake capability = %d, want %d", got, utils.SG_RuntimeUpdateV2)
+	if got := controlHandshakeCapability(manager); got != utils.SG_RuntimeUpdateV3 {
+		t.Fatalf("runtime control handshake capability = %d, want %d", got, utils.SG_RuntimeUpdateV3)
 	}
 }
