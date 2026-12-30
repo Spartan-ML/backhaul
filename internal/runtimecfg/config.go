@@ -16,9 +16,11 @@ func DefaultPolicy() Policy {
 		MaxRetryInterval: time.Hour,
 		MinKeepAlive:     time.Second,
 		MaxKeepAlive:     24 * time.Hour,
-		MinHeartbeat:    time.Second,
-		MaxHeartbeat:    time.Hour,
-		Cooldown:        15 * time.Second,
+		MinHeartbeat:        time.Second,
+		MaxHeartbeat:        time.Hour,
+		MinSocketBufferSize: DefaultMinAdaptiveSocketBuffer,
+		MaxSocketBufferSize: DefaultMaxAdaptiveSocketBuffer,
+		Cooldown:            15 * time.Second,
 	}
 }
 
