@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/musix/backhaul/internal/runtimecfg"
+	"github.com/musix/backhaul/internal/utils"
 )
 
 func testServerCertificate(t *testing.T) tls.Certificate {
