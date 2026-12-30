@@ -7,17 +7,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"fmt"
+	"io"
 	"sync"
 	"time"
 )
 
 const (
-	PeerProtocolVersion = 1
-	PeerOperationTimeout = 4 * time.Second
-	peerTransactionTimeout = 30 * time.Second
-	maxPeerTransactions = 4
+	PeerProtocolVersion       = 1
+	PeerOperationTimeout      = 4 * time.Second
+	peerTransactionTimeout    = 30 * time.Second
+	maxPeerTransactions       = 4
 )
 
 var (
@@ -43,13 +43,13 @@ type PeerMessage struct {
 }
 
 type peerTransaction struct {
-	baseRevision     uint64
-	previous         Values
-	next             Values
+	baseRevision      uint64
+	previous          Values
+	next              Values
 	committedRevision uint64
-	committed        bool
-	timerGeneration  uint64
-	timer            *time.Timer
+	committed         bool
+	timerGeneration   uint64
+	timer             *time.Timer
 }
 
 type PeerCoordinator struct {
