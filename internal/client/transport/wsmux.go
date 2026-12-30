@@ -63,6 +63,10 @@ type WsMuxConfig struct {
 }
 
 func NewWSMuxClient(parentCtx context.Context, config *WsMuxConfig, logger *logrus.Logger) *WsMuxTransport {
+	if config.RuntimeSettings != nil {
+		config.RuntimeSettings.Telemetry().SetMultiplexed(true)
+	}
+
 	// Create a derived context from the parent context
 	ctx, cancel := context.WithCancel(parentCtx)
 
