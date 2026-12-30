@@ -515,18 +515,6 @@ func (s *TcpMuxTransport) handleTunnelConn(conn net.Conn) {
 		return
 	}
 
-	// Drop tunnel sessions from a different peer than the authenticated control channel.
-	controlChannel := s.getControlChannel()
-	if controlChannel != nil {
-		expectedAddr, expectedOK := controlChannel.RemoteAddr().(*net.TCPAddr)
-		actualAddr, actualOK := tcpConn.RemoteAddr().(*net.TCPAddr)
-		if !expectedOK || !actualOK || !expectedAddr.IP.Equal(actualAddr.IP) {
-			s.logger.Debugf("suspicious tunnel connection from %s; authenticated control peer is %s", tcpConn.RemoteAddr(), controlChannel.RemoteAddr())
-			_ = conn.Close()
-			return
-		}
-	}
-
 	if err := tcpConn.SetNoDelay(s.config.Nodelay); err != nil {
 		s.logger.Warnf("failed to set TCP_NODELAY for %s: %v", tcpConn.RemoteAddr(), err)
 	}
@@ -553,6 +541,16 @@ func (s *TcpMuxTransport) handleTunnelConn(conn net.Conn) {
 		return
 	}
 	conn = routedConn
+	controlChannel := s.getControlChannel()
+	if controlChannel != nil {
+		expectedAddr, expectedOK := controlChannel.RemoteAddr().(*net.TCPAddr)
+		actualAddr, actualOK := tcpConn.RemoteAddr().(*net.TCPAddr)
+		if !expectedOK || !actualOK || !expectedAddr.IP.Equal(actualAddr.IP) {
+			s.logger.Debugf("suspicious tunnel connection from %s; authenticated control peer is %s", tcpConn.RemoteAddr(), controlChannel.RemoteAddr())
+			_ = conn.Close()
+			return
+		}
+	}
 	if controlHandshake {
 		s.logger.Debugf("routing authenticated TCPMUX connection from %s to control handshake", conn.RemoteAddr())
 		select {
