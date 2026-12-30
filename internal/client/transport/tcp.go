@@ -44,6 +44,7 @@ type TcpTransport struct {
 	liveSockets     network.TCPConnRegistry
 }
 type TcpConfig struct {
+	EndpointSelector *EndpointSelector
 	RemoteAddr     string
 	TLSConfig      *tls.Config
 	Token          string
