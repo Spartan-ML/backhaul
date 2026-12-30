@@ -511,6 +511,8 @@ func (c *TcpMuxTransport) handleSession(tunnelConn net.Conn) {
 }
 
 func (c *TcpMuxTransport) localDialer(stream *smux.Stream, remoteAddr string) {
+	updateActiveStreams(c.config.RuntimeSettings, 1)
+	defer updateActiveStreams(c.config.RuntimeSettings, -1)
 	// Extract the port from the received address
 	port, resolvedAddr, err := network.ResolveRemoteAddr(remoteAddr)
 	if err != nil {
