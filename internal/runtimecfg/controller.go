@@ -38,7 +38,7 @@ const (
 	severeSamplesToShrink    = 3
 	highLoadSamplesToGrow    = 3
 	lowLoadSamplesToShrink   = 6
-	healthySamplesToRecover  = 5
+	healthySamplesToRecover  = 6
 
 	minDemandRequestsPerSec = 0.5
 	maxIdleDemandPerSec     = 0.2
