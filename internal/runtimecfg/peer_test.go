@@ -417,3 +417,63 @@ func TestPeerCoordinatorAbortRollsBackProvisionalCommit(t *testing.T) {
 		t.Fatalf("rollback values = %+v, want %+v", manager.Snapshot().Values, before)
 	}
 }
+
+func TestPeerCoordinatorNegotiatesMUXCapacityWithProtocolV2(t *testing.T) {
+	client := peerTestManager(t, 4, 3*time.Second, 30*time.Second, 30*time.Second)
+	server := peerTestManager(t, 4, 3*time.Second, 30*time.Second, 30*time.Second)
+	clientPeer := client.PeerCoordinator()
+	serverPeer := server.PeerCoordinator()
+
+	clientPeer.AttachWithCapabilities(
+		func(payload []byte) error { return serverPeer.HandleMessage(payload) },
+		PeerCapabilities{ProtocolVersion: PeerProtocolVersionV2},
+	)
+	serverPeer.AttachWithCapabilities(
+		func(payload []byte) error { return clientPeer.HandleMessage(payload) },
+		PeerCapabilities{ProtocolVersion: PeerProtocolVersionV2, MuxCapacity: 12},
+	)
+	if err := clientPeer.StartHandshake(); err != nil {
+		t.Fatalf("start protocol v2 handshake: %v", err)
+	}
+
+	if !clientPeer.Connected() || !serverPeer.Connected() {
+		t.Fatal("protocol v2 handshake did not establish peer readiness")
+	}
+	if got := clientPeer.PeerMuxCapacity(); got != 12 {
+		t.Fatalf("negotiated peer MUX capacity = %d, want 12", got)
+	}
+	if got := client.Telemetry().Snapshot(time.Now()).PeerMuxCapacity; got != 12 {
+		t.Fatalf("telemetry peer MUX capacity = %d, want 12", got)
+	}
+	if got := serverPeer.PeerMuxCapacity(); got != 0 {
+		t.Fatalf("server unexpectedly learned a client MUX capacity: %d", got)
+	}
+}
+
+func TestPeerCoordinatorProtocolV1DoesNotInventMUXCapacity(t *testing.T) {
+	client := peerTestManager(t, 4, 3*time.Second, 30*time.Second, 30*time.Second)
+	server := peerTestManager(t, 4, 3*time.Second, 30*time.Second, 30*time.Second)
+	connectPeerCoordinators(t, client, server)
+
+	if got := client.PeerCoordinator().PeerMuxCapacity(); got != 0 {
+		t.Fatalf("protocol v1 peer capacity = %d, want unknown (zero)", got)
+	}
+	if got := client.Telemetry().Snapshot(time.Now()).PeerMuxCapacity; got != 0 {
+		t.Fatalf("protocol v1 telemetry capacity = %d, want unknown (zero)", got)
+	}
+}
+
+func TestDecodePeerMessageRejectsInvalidMuxCapacity(t *testing.T) {
+	payload, err := encodePeerMessage(PeerMessage{
+		Version: PeerProtocolVersionV2,
+		Kind: "hello-ack",
+		ID: "00000000000000000000000000000000",
+		MuxCapacity: MaxPeerMuxCapacity + 1,
+	})
+	if err == nil {
+		t.Fatal("expected encoder to reject an out-of-range MUX capacity")
+	}
+	if len(payload) != 0 {
+		t.Fatal("invalid message unexpectedly produced a payload")
+	}
+}
