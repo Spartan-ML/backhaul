@@ -54,6 +54,12 @@ func PolicyFromConfig(cfg config.RuntimeConfig) Policy {
 	if cfg.MaxHeartbeat > 0 {
 		policy.MaxHeartbeat = time.Duration(cfg.MaxHeartbeat) * time.Second
 	}
+	if cfg.MinSocketBufferSize > 0 {
+		policy.MinSocketBufferSize = cfg.MinSocketBufferSize
+	}
+	if cfg.MaxSocketBufferSize > 0 {
+		policy.MaxSocketBufferSize = cfg.MaxSocketBufferSize
+	}
 	if cfg.Cooldown > 0 {
 		policy.Cooldown = time.Duration(cfg.Cooldown) * time.Second
 	}
