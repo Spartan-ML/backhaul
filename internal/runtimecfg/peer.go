@@ -65,6 +65,7 @@ type peerTransaction struct {
 type PeerCoordinator struct {
 	manager         *Manager
 	mu              sync.Mutex
+	messageMu       sync.Mutex
 	send            func([]byte) error
 	ready           bool
 	readyCh         chan struct{}
@@ -123,8 +124,15 @@ func (c *PeerCoordinator) Attach(send func([]byte) error) func() {
 // channel and the local protocol/capacity advertised to the remote endpoint.
 // The returned function detaches only the session it was created for.
 func (c *PeerCoordinator) AttachWithCapabilities(send func([]byte) error, capabilities PeerCapabilities) func() {
+	_, detach := c.AttachWithCapabilitiesSession(send, capabilities)
+	return detach
+}
+
+// AttachWithCapabilitiesSession returns the generation assigned to this control
+// session. Inbound messages must present that generation before they are applied.
+func (c *PeerCoordinator) AttachWithCapabilitiesSession(send func([]byte) error, capabilities PeerCapabilities) (uint64, func()) {
 	if c == nil || send == nil {
-		return func() {}
+		return 0, func() {}
 	}
 	if capabilities.ProtocolVersion != PeerProtocolVersionV2 && capabilities.ProtocolVersion != PeerProtocolVersionV3 {
 		capabilities.ProtocolVersion = PeerProtocolVersion
@@ -138,6 +146,8 @@ func (c *PeerCoordinator) AttachWithCapabilities(send func([]byte) error, capabi
 	c.manager.Telemetry().SetPeerMuxCapacity(0)
 	c.manager.Telemetry().ClearPeerHostMetrics()
 
+	c.messageMu.Lock()
+	defer c.messageMu.Unlock()
 	c.mu.Lock()
 	c.failWaitingLocked("peer control channel changed")
 	c.abortInboundLocked()
@@ -153,8 +163,10 @@ func (c *PeerCoordinator) AttachWithCapabilities(send func([]byte) error, capabi
 	c.peerMuxCapacity = 0
 	c.readyCh = make(chan struct{})
 	c.mu.Unlock()
-	return func() {
+	return session, func() {
 		detached := false
+		c.messageMu.Lock()
+		defer c.messageMu.Unlock()
 		c.mu.Lock()
 		if c.session == session {
 			c.failWaitingLocked("peer control channel disconnected")
@@ -631,7 +643,27 @@ func (c *PeerCoordinator) Apply(ctx context.Context, values Values) error {
 // HandleMessage processes a peer message received on an authenticated control
 // channel. It is called by the transport's serialized control-message loop.
 func (c *PeerCoordinator) HandleMessage(payload []byte) error {
+	if c == nil {
+		return ErrPeerUnavailable
+	}
+	c.mu.Lock()
+	session := c.session
+	c.mu.Unlock()
+	return c.HandleMessageForSession(payload, session)
+}
+
+// HandleMessageForSession serializes inbound processing with session replacement,
+// rejecting frames queued by an obsolete control connection.
+func (c *PeerCoordinator) HandleMessageForSession(payload []byte, session uint64) error {
 	if c == nil || c.manager == nil {
+		return ErrPeerUnavailable
+	}
+	c.messageMu.Lock()
+	defer c.messageMu.Unlock()
+	c.mu.Lock()
+	current := c.session == session && c.send != nil
+	c.mu.Unlock()
+	if !current {
 		return ErrPeerUnavailable
 	}
 	message, err := decodePeerMessage(payload)
