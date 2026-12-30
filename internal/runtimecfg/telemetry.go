@@ -165,7 +165,11 @@ receivedBytes := c.bytesReceived.Load()
 			seconds := elapsed.Seconds()
 			sample.ReceiveThroughputBPS = uint64(float64(receivedBytes-c.lastSampleReceived) * 8 / seconds)
 			sample.SendThroughputBPS = uint64(float64(sentBytes-c.lastSampleSent) * 8 / seconds)
-			sample.ThroughputBPS = sample.ReceiveThroughputBPS + sample.SendThroughputBPS
+			if ^uint64(0)-sample.ReceiveThroughputBPS < sample.SendThroughputBPS {
+				sample.ThroughputBPS = ^uint64(0)
+			} else {
+				sample.ThroughputBPS = sample.ReceiveThroughputBPS + sample.SendThroughputBPS
+			}
 			sample.ThroughputValid = true
 			sample.SampleInterval = elapsed
 		}
