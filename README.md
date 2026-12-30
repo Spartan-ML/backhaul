@@ -46,6 +46,7 @@ This project offers a robust reverse tunneling solution to overcome NAT and fire
 * **Web Interface**: Real-time monitoring through a lightweight web interface.
 * **Hot Reload Configuration**: Supports dynamic configuration reloading without server restarts.
 * **Adaptive Runtime Tuning**: Adjusts client pool size and retry cadence, and coordinates bounded socket-buffer updates from live tunnel and host telemetry.
+* **Client Endpoint Failover**: Supports an ordered list of remote endpoints, quarantines failed endpoints with bounded cooldowns, probes recovery, and preserves already-established tunnel connections when only new pool dials need to move.
 
 
 ## Mandatory secure transport
