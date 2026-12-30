@@ -506,15 +506,21 @@ func (c *PeerCoordinator) HandleMessage(payload []byte) error {
 	switch message.Kind {
 	case "hello":
 		c.mu.Lock()
-		ready := c.send != nil
-		if ready {
+		connected := c.send != nil
+		session := c.session
+		c.mu.Unlock()
+		if !connected {
+			return ErrPeerUnavailable
+		}
+		if err := c.sendMessageForSession(PeerMessage{Kind: "hello-ack", ID: message.ID}, session); err != nil {
+			return err
+		}
+		c.mu.Lock()
+		if c.session == session && c.send != nil {
 			c.markReadyLocked()
 		}
 		c.mu.Unlock()
-		if !ready {
-			return ErrPeerUnavailable
-		}
-		return c.respond("hello-ack", message.ID, "")
+		return nil
 	case "hello-ack":
 		c.mu.Lock()
 		if c.send == nil {
