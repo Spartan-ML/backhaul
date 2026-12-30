@@ -1,0 +1,148 @@
+package runtimecfg
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+)
+
+func peerTestManager(t *testing.T, pool int, retry, keepAlive, heartbeat time.Duration) *Manager {
+	t.Helper()
+	policy := DefaultPolicy()
+	values := Values{
+		PoolTarget:    pool,
+		RetryInterval: retry,
+		KeepAlive:     keepAlive,
+		Heartbeat:     heartbeat,
+	}
+	manager, err := NewManager(policy, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return manager
+}
+
+func connectPeerCoordinators(left, right *Manager) {
+	leftPeer := left.PeerCoordinator()
+	rightPeer := right.PeerCoordinator()
+	leftPeer.Attach(func(payload []byte) error { return rightPeer.HandleMessage(payload) })
+	rightPeer.Attach(func(payload []byte) error { return leftPeer.HandleMessage(payload) })
+}
+
+func TestPeerCoordinatorAppliesSharedValuesAndPreservesLocalValues(t *testing.T) {
+	client := peerTestManager(t, 8, 3*time.Second, 30*time.Second, 1*time.Second)
+	server := peerTestManager(t, 2, 5*time.Second, 45*time.Second, 30*time.Second)
+	connectPeerCoordinators(client, server)
+
+	next := client.Snapshot().Values
+	next.PoolTarget = 12
+	next.RetryInterval = 7 * time.Second
+	next.KeepAlive = 60 * time.Second
+	next.Heartbeat = 20 * time.Second
+	next.SocketReceiveBuffer = 1 << 20
+	next.SocketSendBuffer = 2 << 20
+	next.MSS = 1400
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := client.ApplyPeerValues(ctx, next); err != nil {
+		t.Fatalf("apply peer values: %v", err)
+	}
+
+	clientValues := client.Snapshot().Values
+	serverValues := server.Snapshot().Values
+	if clientValues != next {
+		t.Fatalf("client values = %+v, want %+v", clientValues, next)
+	}
+	if serverValues.PoolTarget != 2 || serverValues.RetryInterval != 5*time.Second {
+		t.Fatalf("peer update overwrote endpoint-local settings: %+v", serverValues)
+	}
+	if serverValues.KeepAlive != next.KeepAlive ||
+		serverValues.Heartbeat != next.Heartbeat ||
+		serverValues.SocketReceiveBuffer != next.SocketReceiveBuffer ||
+		serverValues.SocketSendBuffer != next.SocketSendBuffer ||
+		serverValues.MSS != next.MSS {
+		t.Fatalf("shared values were not mirrored to peer: %+v", serverValues)
+	}
+}
+
+func TestPeerCoordinatorRejectsPeerPolicyWithoutChangingEitherSide(t *testing.T) {
+	client := peerTestManager(t, 8, 3*time.Second, 30*time.Second, 1*time.Second)
+	policy := DefaultPolicy()
+	policy.MinKeepAlive = 10 * time.Second
+	policy.MaxKeepAlive = 24 * time.Hour
+	server, err := NewManager(policy, Values{
+		PoolTarget: 2, RetryInterval: 5 * time.Second,
+		KeepAlive: 30 * time.Second, Heartbeat: 30 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	connectPeerCoordinators(client, server)
+
+	next := client.Snapshot().Values
+	next.KeepAlive = 5 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := client.ApplyPeerValues(ctx, next); err == nil {
+		t.Fatal("expected peer policy rejection")
+	}
+	if client.Snapshot().Values.KeepAlive != 30*time.Second {
+		t.Fatal("client applied values despite peer rejection")
+	}
+	if server.Snapshot().Values.KeepAlive != 30*time.Second {
+		t.Fatal("server changed values after rejecting the update")
+	}
+}
+
+func TestPeerCoordinatorRequiresAnAuthenticatedPeerSession(t *testing.T) {
+	manager := peerTestManager(t, 8, 3*time.Second, 30*time.Second, 30*time.Second)
+	next := manager.Snapshot().Values
+	next.KeepAlive = 60 * time.Second
+	err := manager.ApplyPeerValues(context.Background(), next)
+	if !errors.Is(err, ErrPeerUnavailable) {
+		t.Fatalf("error = %v, want %v", err, ErrPeerUnavailable)
+	}
+	if manager.Snapshot().Values.KeepAlive != 30*time.Second {
+		t.Fatal("values changed without a peer session")
+	}
+}
+
+func TestPeerCoordinatorAbortRollsBackProvisionalCommit(t *testing.T) {
+	manager := peerTestManager(t, 2, 5*time.Second, 30*time.Second, 30*time.Second)
+	coordinator := manager.PeerCoordinator()
+	coordinator.Attach(func([]byte) error { return nil })
+
+	id := "0123456789abcdef0123456789abcdef"
+	before := manager.Snapshot().Values
+	next := peerValues(before)
+	next.KeepAlive = int64(90 * time.Second)
+	prepare, err := encodePeerMessage(PeerMessage{Kind: "prepare", ID: id, Values: next})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.HandleMessage(prepare); err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	commit, err := encodePeerMessage(PeerMessage{Kind: "commit", ID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.HandleMessage(commit); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	if manager.Snapshot().Values.KeepAlive != 90*time.Second {
+		t.Fatal("provisional commit was not applied")
+	}
+	abort, err := encodePeerMessage(PeerMessage{Kind: "abort", ID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.HandleMessage(abort); err != nil {
+		t.Fatalf("abort: %v", err)
+	}
+	if manager.Snapshot().Values != before {
+		t.Fatalf("rollback values = %+v, want %+v", manager.Snapshot().Values, before)
+	}
+}
