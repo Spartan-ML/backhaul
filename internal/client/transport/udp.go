@@ -24,6 +24,7 @@ const (
 )
 
 type UdpTransport struct {
+	controlEndpoint string
 	config          *UdpConfig
 	parentctx       context.Context
 	ctx             context.Context
@@ -140,6 +141,10 @@ func (c *UdpTransport) Start() {
 }
 
 func (c *UdpTransport) Restart() {
+	if c.ctx.Err() == nil && c.config.EndpointSelector != nil && c.controlEndpoint != "" {
+		c.config.EndpointSelector.MarkFailure(c.controlEndpoint)
+	}
+
 	c.restartMutex.Lock()
 	cancel := c.cancel
 	c.restartMutex.Unlock()
@@ -256,6 +261,7 @@ func (c *UdpTransport) channelDialer() {
 					c.peerProtocolVersion = 0
 				}
 				c.controlChannel = tunnelTCPConn
+			c.controlEndpoint = endpoint
 				context.AfterFunc(c.ctx, func() { _ = tunnelTCPConn.Close() })
 				c.logger.Info("control channel established successfully")
 
