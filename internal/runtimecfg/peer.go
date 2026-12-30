@@ -481,14 +481,11 @@ func (c *PeerCoordinator) Apply(ctx context.Context, values Values) error {
 
 	// Pool and retry values are endpoint-local. Preserve any newer values the
 	// adaptive controller produced while the peer transaction was in flight.
-	rollbackBase := before.Values
 	nextValues := values
 	if current.Values.PoolTarget != before.Values.PoolTarget {
-		rollbackBase.PoolTarget = current.Values.PoolTarget
 		nextValues.PoolTarget = current.Values.PoolTarget
 	}
 	if current.Values.RetryInterval != before.Values.RetryInterval {
-		rollbackBase.RetryInterval = current.Values.RetryInterval
 		nextValues.RetryInterval = current.Values.RetryInterval
 	}
 	localApplied, err := c.manager.UpdateValuesAtRevision(current.Revision, nextValues)
