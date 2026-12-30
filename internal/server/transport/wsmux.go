@@ -235,9 +235,10 @@ func (s *WsMuxTransport) channelHandler() {
 		return
 	}
 
+	peerSession := uint64(0)
 	detachPeer := func() {}
 	if manager := s.config.RuntimeSettings; manager != nil {
-		detachPeer = manager.PeerCoordinator().AttachWithCapabilities(func(payload []byte) error {
+		peerSession, detachPeer = manager.PeerCoordinator().AttachWithCapabilitiesSession(func(payload []byte) error {
 			return utils.SendWebSocketControlPayloadLocked(&s.controlWriteMu, controlChannel, websocket.BinaryMessage, utils.SG_RuntimeUpdate, payload)
 		}, runtimecfg.PeerCapabilities{ProtocolVersion: runtimecfg.PeerProtocolVersionV3, MuxCapacity: s.config.MuxCon})
 	}
@@ -333,7 +334,7 @@ func (s *WsMuxTransport) channelHandler() {
 			case utils.SG_RuntimeUpdate:
 				if s.config.RuntimeSettings == nil {
 					s.logger.Warn("received peer runtime update without runtime settings")
-				} else if err := s.config.RuntimeSettings.PeerCoordinator().HandleMessage(msg.Payload); err != nil {
+				} else if err := s.config.RuntimeSettings.PeerCoordinator().HandleMessageForSession(msg.Payload, peerSession); err != nil {
 					s.logger.Warnf("peer runtime update rejected: %v", err)
 				}
 
