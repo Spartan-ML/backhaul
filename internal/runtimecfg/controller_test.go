@@ -598,3 +598,118 @@ func TestControllerSeverelyShrinksIdleMUXPoolWithKnownCapacity(t *testing.T) {
 		t.Fatalf("idle MUX pool did not shrink under severe failures with headroom: %#v", updated.Values)
 	}
 }
+
+func TestControllerSuppressesPoolGrowthUnderHostResourcePressure(t *testing.T) {
+	for _, sample := range []Telemetry{
+		{HostCPUPercent: 95, HostCPUValid: true},
+		{HostMemoryUsedPercent: 95, HostMemoryValid: true},
+	} {
+		values := testValues()
+		policy := testPolicy()
+		policy.Cooldown = 0
+		policy.MinRetryInterval = values.RetryInterval
+		manager, err := NewManager(policy, values)
+		if err != nil {
+			t.Fatal(err)
+		}
+		controller := NewController(manager)
+		load := healthyTelemetry(4, 1)
+		load.HostCPUPercent = sample.HostCPUPercent
+		load.HostCPUValid = sample.HostCPUValid
+		load.HostMemoryUsedPercent = sample.HostMemoryUsedPercent
+		load.HostMemoryValid = sample.HostMemoryValid
+		now := time.Unix(900, 0)
+
+		for i := 0; i < highLoadSamplesToGrow+3; i++ {
+			updated, changed, err := controller.ObserveAt(load, now.Add(time.Duration(i)*10*time.Second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if changed || updated.Values.PoolTarget != values.PoolTarget {
+				t.Fatalf("pool grew under host resource pressure: %#v", updated.Values)
+			}
+		}
+	}
+}
+
+func TestControllerTreatsTCPRetransmissionsAsNetworkDegradation(t *testing.T) {
+	manager := controllerManager(t, ProfileBalanced, 8, 0)
+	controller := NewController(manager)
+	sample := healthyTelemetry(2, 1)
+	sample.TCPRetransmitValid = true
+	sample.TCPRetransmitRate = 0.08
+	sample.TCPOutSegments = 100
+	now := time.Unix(910, 0)
+
+	if _, changed, err := controller.ObserveAt(sample, now); err != nil || changed {
+		t.Fatalf("first retransmission sample changed settings: changed=%v err=%v", changed, err)
+	}
+	updated, changed, err := controller.ObserveAt(sample, now.Add(10*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed || updated.Values.RetryInterval <= testValues().RetryInterval {
+		t.Fatalf("sustained TCP retransmissions did not trigger retry backoff: %#v", updated.Values)
+	}
+}
+
+func TestControllerTreatsInterfaceDropsAsNetworkDegradation(t *testing.T) {
+	manager := controllerManager(t, ProfileBalanced, 8, 0)
+	controller := NewController(manager)
+	sample := healthyTelemetry(2, 1)
+	sample.InterfaceDropValid = true
+	sample.InterfaceDropRate = 0.02
+	sample.InterfacePackets = 100
+	now := time.Unix(920, 0)
+
+	if _, changed, err := controller.ObserveAt(sample, now); err != nil || changed {
+		t.Fatalf("first interface drop sample changed settings: changed=%v err=%v", changed, err)
+	}
+	updated, changed, err := controller.ObserveAt(sample, now.Add(10*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed || updated.Values.RetryInterval <= testValues().RetryInterval {
+		t.Fatalf("sustained interface drops did not trigger retry backoff: %#v", updated.Values)
+	}
+}
+
+func TestControllerDoesNotInferNetworkHealthFromHostPressureAlone(t *testing.T) {
+	manager := controllerManager(t, ProfileBalanced, 8, 0)
+	controller := NewController(manager)
+	sample := Telemetry{
+		HostCPUPercent: 95,
+		HostCPUValid: true,
+		HostMemoryUsedPercent: 95,
+		HostMemoryValid: true,
+	}
+	now := time.Unix(930, 0)
+
+	for i := 0; i < 8; i++ {
+		updated, changed, err := controller.ObserveAt(sample, now.Add(time.Duration(i)*10*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if changed || updated.Values != testValues() {
+			t.Fatalf("controller adapted from host pressure without network health: %#v", updated.Values)
+		}
+	}
+}
+
+func TestControllerRejectsInvalidHostMetricValues(t *testing.T) {
+	manager := controllerManager(t, ProfileBalanced, 8, 0)
+	controller := NewController(manager)
+	sample := healthyTelemetry(1, 1)
+	sample.HostCPUValid = true
+	sample.HostCPUPercent = 101
+	if _, _, err := controller.Observe(sample); err == nil {
+		t.Fatal("controller accepted host CPU utilization above 100 percent")
+	}
+
+	sample = healthyTelemetry(1, 1)
+	sample.TCPRetransmitValid = true
+	sample.TCPRetransmitRate = math.NaN()
+	if _, _, err := controller.Observe(sample); err == nil {
+		t.Fatal("controller accepted a non-finite TCP retransmission rate")
+	}
+}
