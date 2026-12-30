@@ -594,6 +594,12 @@ func TestPeerCoordinatorRejectsMessagesFromReplacedControlSession(t *testing.T) 
 	if coordinator.Connected() {
 		t.Fatal("stale hello acknowledgement marked the replacement session ready")
 	}
+	if err := coordinator.StartHandshakeForSession(oldSession); !errors.Is(err, ErrPeerUnavailable) {
+		t.Fatalf("stale session handshake error = %v, want ErrPeerUnavailable", err)
+	}
+	if err := coordinator.StartHandshakeForSession(newSession); err != nil {
+		t.Fatalf("current session handshake rejected: %v", err)
+	}
 	if err := coordinator.HandleMessageForSession(helloAck, newSession); err != nil {
 		t.Fatalf("current session hello acknowledgement rejected: %v", err)
 	}
