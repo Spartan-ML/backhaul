@@ -859,3 +859,37 @@ func TestAdaptiveSocketBufferDoesNotOverrideOSManagedDefaultForLowTarget(t *test
 		}
 	}
 }
+
+func TestAdaptiveSocketBufferGrowthRequiresEligibleSamples(t *testing.T) {
+	policy := controllerManager(t, ProfileBalanced, 8, 0).Snapshot().Policy
+	current := 1 << 20
+	target := 4 << 20
+	var growSamples, shrinkSamples int
+
+	for i := 0; i < 6; i++ {
+		next, changed := adaptSocketBufferValue(
+			current, target, policy.MinSocketBufferSize, policy.MaxSocketBufferSize,
+			&growSamples, &shrinkSamples, false, true,
+		)
+		if changed || next != current || growSamples != 0 {
+			t.Fatalf("ineligible observation contributed to buffer growth: next=%d changed=%v samples=%d", next, changed, growSamples)
+		}
+	}
+
+	for i := 0; i < bufferGrowthSamplesToApply-1; i++ {
+		next, changed := adaptSocketBufferValue(
+			current, target, policy.MinSocketBufferSize, policy.MaxSocketBufferSize,
+			&growSamples, &shrinkSamples, true, true,
+		)
+		if changed || next != current {
+			t.Fatalf("buffer grew before three eligible observations: next=%d changed=%v", next, changed)
+		}
+	}
+	next, changed := adaptSocketBufferValue(
+		current, target, policy.MinSocketBufferSize, policy.MaxSocketBufferSize,
+		&growSamples, &shrinkSamples, true, true,
+	)
+	if !changed || next != current+current/4 {
+		t.Fatalf("buffer did not grow after three eligible observations: next=%d changed=%v", next, changed)
+	}
+}
