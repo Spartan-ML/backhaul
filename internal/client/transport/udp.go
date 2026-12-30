@@ -43,6 +43,7 @@ type UdpTransport struct {
 	controlFlow     chan struct{}
 }
 type UdpConfig struct {
+	EndpointSelector *EndpointSelector
 	RemoteAddr     string
 	KeepAlive      time.Duration
 	SO_RCVBUF      int
