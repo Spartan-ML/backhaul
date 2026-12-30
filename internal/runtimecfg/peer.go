@@ -288,7 +288,7 @@ func (c *PeerCoordinator) Apply(ctx context.Context, values Values) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(ctx, PeerOperationTimeout*5)
+	ctx, cancel := context.WithTimeout(ctx, PeerOperationTimeout*6)
 	defer cancel()
 
 	if err := c.waitReady(ctx); err != nil {
