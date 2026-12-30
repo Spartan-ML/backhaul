@@ -402,3 +402,35 @@ func TestValidateServerRuntimeHeartbeatBounds(t *testing.T) {
 		t.Fatal("server heartbeat outside runtime bounds was accepted")
 	}
 }
+
+func TestValidateClientRemoteEndpoints(t *testing.T) {
+	cfg := validClientConfig()
+	cfg.Client.RemoteAddrs = []string{"backup.example.test:3080", "third.example.test:3080"}
+	cfg.Client.TLSServerName = "tunnel.example.test"
+	if err := validateConfig(cfg); err != nil {
+		t.Fatalf("valid multi-endpoint client configuration rejected: %v", err)
+	}
+
+	cfg = validClientConfig()
+	cfg.Client.RemoteAddrs = []string{"backup.example.test:3080"}
+	if err := validateConfig(cfg); err == nil {
+		t.Fatal("different endpoint hostnames without tls_server_name were accepted")
+	}
+
+	cfg = validClientConfig()
+	cfg.Client.RemoteAddrs = []string{"tunnel.example.test:3080"}
+	if err := validateConfig(cfg); err == nil {
+		t.Fatal("duplicate remote endpoint was accepted")
+	}
+
+	cfg = validClientConfig()
+	cfg.Client.RemoteAddr = ""
+	cfg.Client.RemoteAddrs = []string{"backup.example.test:3080"}
+	cfg.Client.TLSServerName = "backup.example.test"
+	if err := validateConfig(cfg); err != nil {
+		t.Fatalf("remote_addrs-only client configuration rejected: %v", err)
+	}
+	if cfg.Client.RemoteAddr != "backup.example.test:3080" {
+		t.Fatalf("primary endpoint = %q, want first remote_addrs entry", cfg.Client.RemoteAddr)
+	}
+}
