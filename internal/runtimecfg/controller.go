@@ -518,7 +518,9 @@ func adaptTimerValue(current, target, baseline time.Duration, canApply bool, gro
 }
 
 func maxDuration(left, right time.Duration) time.Duration {
-	if left > right { return left }
+	if left > right {
+		return left
+	}
 	return right
 }
 
