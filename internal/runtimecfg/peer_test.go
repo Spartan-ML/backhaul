@@ -100,6 +100,25 @@ func TestPeerCoordinatorRejectsPeerPolicyWithoutChangingEitherSide(t *testing.T)
 	}
 }
 
+func TestPeerCoordinatorRequiresCapabilityHandshakeBeforeApplying(t *testing.T) {
+	left := peerTestManager(t, 4, 3*time.Second, 30*time.Second, 30*time.Second)
+	right := peerTestManager(t, 4, 3*time.Second, 30*time.Second, 30*time.Second)
+	leftPeer := left.PeerCoordinator()
+	rightPeer := right.PeerCoordinator()
+	leftPeer.Attach(func(payload []byte) error { return rightPeer.HandleMessage(payload) })
+	rightPeer.Attach(func(payload []byte) error { return leftPeer.HandleMessage(payload) })
+
+	if leftPeer.Connected() || rightPeer.Connected() {
+		t.Fatal("peer coordinators became ready before capability negotiation")
+	}
+	if err := leftPeer.StartHandshake(); err != nil {
+		t.Fatalf("start capability handshake: %v", err)
+	}
+	if !leftPeer.Connected() || !rightPeer.Connected() {
+		t.Fatal("peer coordinators did not become ready after reciprocal capability acknowledgement")
+	}
+}
+
 func TestPeerCoordinatorRequiresAnAuthenticatedPeerSession(t *testing.T) {
 	manager := peerTestManager(t, 8, 3*time.Second, 30*time.Second, 30*time.Second)
 	next := manager.Snapshot().Values
