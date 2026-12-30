@@ -463,8 +463,12 @@ func (c *WsMuxTransport) tunnelDialer() {
 	}
 	endpointEstablished := false
 	defer func() {
-		if !endpointEstablished && c.ctx.Err() == nil && c.config.EndpointSelector != nil {
-			c.config.EndpointSelector.MarkFailure(endpoint)
+		if !endpointEstablished && c.config.EndpointSelector != nil {
+			if c.ctx.Err() == nil {
+				c.config.EndpointSelector.MarkFailure(endpoint)
+			} else {
+				c.config.EndpointSelector.ReleaseProbe(endpoint)
+			}
 		}
 	}()
 	tunnelWSConn, _, err := network.WebSocketDialerWithResponse(c.ctx, endpoint, c.config.EdgeIP, "/tunnel", c.config.DialTimeOut, values.KeepAlive, c.config.Nodelay, c.config.Token, c.config.Mode, 3, recvBuf, sendBuf, values.MSS, c.config.TLSConfig)
