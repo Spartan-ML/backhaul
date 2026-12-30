@@ -34,6 +34,28 @@ func beginDialTelemetry(manager *runtimecfg.Manager) (markSuccess func(), record
 	}
 }
 
+// adaptiveDialTimeout uses a fresh measured RTT to extend slow-path
+// connection establishment, but never beyond four times the configured
+// timeout. A missing or stale RTT leaves the operator's timeout unchanged.
+func adaptiveDialTimeout(base time.Duration, manager *runtimecfg.Manager) time.Duration {
+	if base <= 0 || manager == nil {
+		return base
+	}
+	sample := manager.Telemetry().Snapshot(time.Now())
+	if !sample.RTTValid || sample.RTT <= 0 {
+		return base
+	}
+	target := sample.RTT*3 + sample.RTTVariation*2
+	maximum := base * 4
+	if target > maximum {
+		target = maximum
+	}
+	if target < base {
+		return base
+	}
+	return target
+}
+
 func sampleTransportTelemetry(manager *runtimecfg.Manager, demand float64) runtimecfg.Telemetry {
 	if manager == nil {
 		return runtimecfg.Telemetry{}
