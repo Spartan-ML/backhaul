@@ -1,6 +1,7 @@
 package runtimecfg
 
 import (
+	"math"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -12,7 +13,7 @@ import (
 // Snapshot is intended to be called by one periodic sampler.
 type TelemetryCollector struct {
 	activeConnections atomic.Int64
-	connectionDemand   atomic.Int64
+	connectionDemand   atomic.Uint64
 	demandValid        atomic.Bool
 	dialAttempts       atomic.Uint64
 	dialFailures       atomic.Uint64
@@ -83,14 +84,14 @@ func (c *TelemetryCollector) AddActiveConnections(delta int) {
 // SetConnectionDemand records the normalized remote connection-request demand
 // observed by the pool supervisor during its latest sampling window. Callers
 // provide the average request rate (requests per second), not a user count.
-func (c *TelemetryCollector) SetConnectionDemand(demand int) {
+func (c *TelemetryCollector) SetConnectionDemand(demand float64) {
 	if c == nil {
 		return
 	}
-	if demand < 0 {
+	if math.IsNaN(demand) || math.IsInf(demand, 0) || demand < 0 {
 		demand = 0
 	}
-	c.connectionDemand.Store(int64(demand))
+	c.connectionDemand.Store(math.Float64bits(demand))
 	c.demandValid.Store(true)
 }
 
@@ -148,7 +149,7 @@ receivedBytes := c.bytesReceived.Load()
 	sentBytes := c.bytesSent.Load()
 	sample := Telemetry{
 		ActiveConnections: int(c.activeConnections.Load()),
-		ConnectionDemand:  int(c.connectionDemand.Load()),
+		ConnectionDemand:  math.Float64frombits(c.connectionDemand.Load()),
 		DemandValid:       c.demandValid.Load(),
 		DialAttempts:      c.dialAttempts.Load(),
 		DialFailures:      c.dialFailures.Load(),
