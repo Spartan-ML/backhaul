@@ -37,10 +37,11 @@ type Policy struct {
 }
 
 // Values are the effective runtime settings consumed by transport workers.
-// PoolTarget and RetryInterval are consumed by client-side pool/retry loops.
-// Heartbeat is observed by active server heartbeat loops. KeepAlive and the
-// socket tuning fields are applied when a new socket is created; changing them
-// does not mutate options on sockets that are already open.
+// PoolTarget updates active client pool supervisors. RetryInterval can reset an
+// in-progress client reconnect wait. Heartbeat updates active server control
+// heartbeat and supported per-tunnel ping loops. KeepAlive and the socket tuning
+// fields are applied when a new socket is created; changing them does not mutate
+// options on sockets that are already open.
 type Values struct {
 	PoolTarget          int
 	RetryInterval       time.Duration
