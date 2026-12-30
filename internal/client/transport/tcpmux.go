@@ -447,7 +447,8 @@ func (c *TcpMuxTransport) tunnelDialer() {
 		c.logger.Errorf("tunnel server dialer: %v", err)
 		return
 	}
-	tunnelConn, err := security.ClientTLSConn(c.ctx, rawConn, c.config.TLSConfig)
+	meteredRawConn := runtimecfg.NewMeteredConn(rawConn, c.config.RuntimeSettings.Telemetry())
+	tunnelConn, err := security.ClientTLSConn(c.ctx, meteredRawConn, c.config.TLSConfig)
 	if err != nil {
 		c.logger.Errorf("secure tunnel handshake failed: %v", err)
 		return
