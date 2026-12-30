@@ -93,9 +93,11 @@ type RuntimeConfig struct {
 	MaxRetryInterval int    `toml:"max_retry_interval"`
 	MinKeepAlive     int    `toml:"min_keepalive"`
 	MaxKeepAlive     int    `toml:"max_keepalive"`
-	MinHeartbeat     int    `toml:"min_heartbeat"`
-	MaxHeartbeat     int    `toml:"max_heartbeat"`
-	Cooldown         int    `toml:"cooldown"`
+	MinHeartbeat        int `toml:"min_heartbeat"`
+	MaxHeartbeat        int `toml:"max_heartbeat"`
+	MinSocketBufferSize int `toml:"min_socket_buffer_size"`
+	MaxSocketBufferSize int `toml:"max_socket_buffer_size"`
+	Cooldown            int `toml:"cooldown"`
 }
 
 // Config represents the complete configuration, including both server and client settings.
