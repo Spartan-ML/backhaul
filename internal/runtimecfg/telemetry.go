@@ -15,6 +15,7 @@ type TelemetryCollector struct {
 	activeConnections atomic.Int64
 	activeStreams     atomic.Int64
 	multiplexed       atomic.Bool
+	peerMuxCapacity   atomic.Int64
 	connectionDemand   atomic.Uint64
 	demandValid        atomic.Bool
 	dialAttempts       atomic.Uint64
@@ -109,6 +110,20 @@ func (c *TelemetryCollector) SetMultiplexed(enabled bool) {
 	}
 }
 
+const MaxPeerMuxCapacity = 64
+
+// SetPeerMuxCapacity records the authenticated peer's per-session stream limit.
+// A zero value means that the peer has not advertised a usable MUX capacity.
+func (c *TelemetryCollector) SetPeerMuxCapacity(capacity int) {
+	if c == nil {
+		return
+	}
+	if capacity < 0 || capacity > MaxPeerMuxCapacity {
+		capacity = 0
+	}
+	c.peerMuxCapacity.Store(int64(capacity))
+}
+
 // SetConnectionDemand records the normalized remote connection-request demand
 // observed by the pool supervisor during its latest sampling window. Callers
 // provide the average request rate (requests per second), not a user count.
@@ -179,6 +194,7 @@ func (c *TelemetryCollector) Snapshot(at time.Time) Telemetry {
 		ActiveConnections: int(c.activeConnections.Load()),
 		ActiveStreams:     int(c.activeStreams.Load()),
 		Multiplexed:       c.multiplexed.Load(),
+		PeerMuxCapacity:   int(c.peerMuxCapacity.Load()),
 		ConnectionDemand:  math.Float64frombits(c.connectionDemand.Load()),
 		DemandValid:       c.demandValid.Load(),
 		DialAttempts:      c.dialAttempts.Load(),
