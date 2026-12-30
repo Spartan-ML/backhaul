@@ -203,7 +203,7 @@ func (c *TunnelUDPConn) Close() {
 
 func controlHandshakeCapability(manager *runtimecfg.Manager) byte {
 	if manager != nil {
-		return utils.SG_RuntimeUpdate
+		return utils.SG_RuntimeUpdateV2
 	}
 	return utils.SG_Chan
 }
