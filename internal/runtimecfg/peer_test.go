@@ -190,6 +190,9 @@ func TestPeerCoordinatorRetriesLostCapabilityAcknowledgement(t *testing.T) {
 	if clientPeer.Connected() {
 		t.Fatal("client became ready despite the dropped acknowledgement")
 	}
+	if err := clientPeer.StartHandshake(); err != nil {
+		t.Fatalf("retry capability handshake: %v", err)
+	}
 
 	next := client.Snapshot().Values
 	next.KeepAlive = 60 * time.Second
@@ -254,6 +257,9 @@ func TestPeerCoordinatorRequiresCapabilityHandshakeBeforeApplying(t *testing.T) 
 
 	if leftPeer.Connected() || rightPeer.Connected() {
 		t.Fatal("peer coordinators became ready before capability negotiation")
+	}
+	if err := leftPeer.StartHandshake(); err != nil {
+		t.Fatalf("start capability handshake: %v", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
