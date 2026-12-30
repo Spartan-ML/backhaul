@@ -60,7 +60,9 @@ Configuration reload still replaces the process's transport instance for structu
 - **Adaptive policy:** the enabled flag, profile, bounds, and cooldown that constrain automatic changes.
 - **Effective runtime values:** the current revisioned values consumed by transport workers. Updates are published to subscribers without replacing the transport instance. The manager can restore the effective values to the startup baseline using a revision-guarded reset.
 
-The current transport integration applies pool-target changes to client pool supervisors, retry-interval changes to subsequent retry waits, and heartbeat changes to active server heartbeat loops. Keepalive and socket buffer/MSS options are applied when supported sockets are created; changing those values does not rewrite options on already-open sockets. Structural settings and options without a live consumer still require a configuration reload.
+The current transport integration applies pool-target changes to client pool supervisors and resets an in-progress client reconnect wait when the retry interval changes. Heartbeat changes reset active server control-channel tickers and per-tunnel WebSocket/DTLS ping loops. These updates are local to the runtime settings manager; they do not currently negotiate the new interval with the remote peer.
+
+Keepalive and socket buffer/MSS options are read when supported sockets are created; changing these values affects subsequent sockets, not sockets that are already open. Transport mode, listener addresses, TLS credentials, port mappings, and other structural settings still require a configuration reload. Runtime updates are revisioned and published to subscribers; slow consumers receive the latest snapshot rather than a backlog of obsolete revisions.
 
 ## Adaptive transport telemetry
 
