@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/musix/backhaul/internal/utils"
 	"github.com/sirupsen/logrus"
 )
 
@@ -131,5 +133,56 @@ func TestWSMuxControlReconnectDoesNotCancelTransport(t *testing.T) {
 	}
 	if server.getControlChannel() != newServer {
 		t.Fatal("replacement control connection was not retained")
+	}
+}
+
+func TestInspectControlHandshakeReplaysHandshakeFrame(t *testing.T) {
+	serverConn, peerConn := net.Pipe()
+	defer serverConn.Close()
+	defer peerConn.Close()
+	go func() {
+		_ = utils.SendBinaryTransportString(peerConn, "shared-token", utils.SG_Chan)
+	}()
+
+	isControl, replayed, err := inspectControlHandshake(serverConn)
+	if err != nil {
+		t.Fatalf("inspect control preamble: %v", err)
+	}
+	if !isControl {
+		t.Fatal("control handshake was not identified")
+	}
+	message, transport, err := utils.ReceiveBinaryTransportString(replayed)
+	if err != nil {
+		t.Fatalf("read replayed control handshake: %v", err)
+	}
+	if message != "shared-token" || transport != utils.SG_Chan {
+		t.Fatalf("replayed handshake = (%q, %d), want shared token and SG_Chan", message, transport)
+	}
+}
+
+func TestInspectDataConnectionPreservesPrefetchedBytes(t *testing.T) {
+	serverConn, peerConn := net.Pipe()
+	defer serverConn.Close()
+	defer peerConn.Close()
+	want := []byte{0x53, 0x4d, 0x55, 0x58, 0x01, 0x02}
+	go func() {
+		_, _ = peerConn.Write(want)
+	}()
+
+	isControl, replayed, err := inspectControlHandshake(serverConn)
+	if err != nil {
+		t.Fatalf("inspect data preamble: %v", err)
+	}
+	if isControl {
+		t.Fatal("ordinary data preamble was classified as a control handshake")
+	}
+	got := make([]byte, len(want))
+	if _, err := io.ReadFull(replayed, got); err != nil {
+		t.Fatalf("read replayed data preamble: %v", err)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("replayed data preamble = %v, want %v", got, want)
+		}
 	}
 }
