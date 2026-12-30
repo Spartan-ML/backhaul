@@ -22,7 +22,7 @@ type recoveryGate struct {
 	failures    uint32
 }
 
-func (g *recoveryGate) recordFailure(now time.Time) {
+func (g *recoveryGate) recordFailure(now time.Time, manager *runtimecfg.Manager) {
 	if g == nil {
 		return
 	}
@@ -41,7 +41,14 @@ func (g *recoveryGate) recordFailure(now time.Time) {
 		}
 	}
 	g.failures++
-	g.nextAttempt = now.Add(g.backoff)
+	delay := g.backoff
+	if recoveryNetworkDegraded(manager, now) {
+		delay *= 2
+		if delay > congestedRecoveryCap {
+			delay = congestedRecoveryCap
+		}
+	}
+	g.nextAttempt = now.Add(delay)
 }
 
 func (g *recoveryGate) recordSuccess() {
@@ -55,35 +62,19 @@ func (g *recoveryGate) recordSuccess() {
 	g.mu.Unlock()
 }
 
-// allow admits at most one replacement attempt per backoff window. Degraded
-// network telemetry lengthens the wait but never suppresses recovery forever.
-func (g *recoveryGate) allow(now time.Time, manager *runtimecfg.Manager) bool {
+// allow admits one replacement attempt after the backoff recorded by the
+// previous failure. The pool maintainer is the sole caller, so a successful
+// check cannot fan out a burst of recovery workers.
+func (g *recoveryGate) allow(now time.Time, _ *runtimecfg.Manager) bool {
 	if g == nil {
 		return true
 	}
 	if now.IsZero() {
 		now = time.Now()
 	}
-
 	g.mu.Lock()
 	defer g.mu.Unlock()
-
-	if !g.nextAttempt.IsZero() && now.Before(g.nextAttempt) {
-		return false
-	}
-
-	delay := g.backoff
-	if delay <= 0 {
-		return true
-	}
-	if recoveryNetworkDegraded(manager, now) {
-		delay *= 2
-		if delay > congestedRecoveryCap {
-			delay = congestedRecoveryCap
-		}
-	}
-	g.nextAttempt = now.Add(delay)
-	return true
+	return g.nextAttempt.IsZero() || !now.Before(g.nextAttempt)
 }
 
 func recoveryNetworkDegraded(manager *runtimecfg.Manager, now time.Time) bool {
