@@ -147,7 +147,7 @@ func (c *TelemetryCollector) Snapshot(at time.Time) Telemetry {
 	totalBytes := c.bytesReceived.Load()
 	sentBytes := c.bytesSent.Load()
 	if ^uint64(0)-totalBytes < sentBytes {
-		totalBytes = math.MaxUint64
+		totalBytes = ^uint64(0)
 	} else {
 		totalBytes += sentBytes
 	}
