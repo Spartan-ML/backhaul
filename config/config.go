@@ -62,6 +62,7 @@ type ClientConfig struct {
 	RetryInterval    int           `toml:"retry_interval"`
 	Nodelay          bool          `toml:"nodelay"`
 	Keepalive        int           `toml:"keepalive_period"`
+	Heartbeat        int           `toml:"heartbeat"`
 	LogLevel         string        `toml:"log_level"`
 	PPROF            bool          `toml:"pprof"`
 	// MuxSession is retained for configuration compatibility; it is deprecated and ignored.
