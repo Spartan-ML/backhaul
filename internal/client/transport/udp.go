@@ -435,7 +435,7 @@ func (c *UdpTransport) channelHandler() {
 		peerSession, detachPeer = coordinator.AttachWithCapabilitiesSession(func(payload []byte) error {
 			return utils.SendControlPayloadLocked(&c.controlWriteMu, controlChannel, utils.SG_RuntimeUpdate, payload)
 		}, runtimecfg.PeerCapabilities{ProtocolVersion: c.peerProtocolVersion})
-		if err := coordinator.StartHandshake(); err != nil {
+		if err := coordinator.StartHandshakeForSession(peerSession); err != nil {
 			c.logger.Warnf("peer runtime capability handshake failed: %v", err)
 			c.restartControlChannel(controlChannel)
 			return
