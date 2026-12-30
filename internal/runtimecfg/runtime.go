@@ -132,7 +132,7 @@ func (m *Manager) ResetValuesAtRevision(expectedRevision uint64) (Snapshot, erro
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.current.Revision != expectedRevision {
-		return m.current, ErrRevisionConflict
+		return Snapshot{}, ErrRevisionConflict
 	}
 	if err := validateValues(m.current.Policy, m.current.BaseValues); err != nil {
 		return Snapshot{}, fmt.Errorf("startup baseline is outside current policy: %w", err)
