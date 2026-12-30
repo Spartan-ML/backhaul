@@ -114,6 +114,55 @@ func TestPeerCoordinatorRejectsPeerPolicyWithoutChangingEitherSide(t *testing.T)
 	}
 }
 
+func TestPeerCoordinatorPreservesAdaptiveLocalChangesDuringApply(t *testing.T) {
+	client := peerTestManager(t, 4, 3*time.Second, 30*time.Second, 30*time.Second)
+	server := peerTestManager(t, 2, 5*time.Second, 45*time.Second, 30*time.Second)
+	clientPeer := client.PeerCoordinator()
+	serverPeer := server.PeerCoordinator()
+
+	clientPeer.Attach(func(payload []byte) error {
+		return serverPeer.HandleMessage(payload)
+	})
+	serverPeer.Attach(func(payload []byte) error {
+		message, err := decodePeerMessage(payload)
+		if err != nil {
+			return err
+		}
+		if message.Kind == "committed" {
+			// Simulate a local adaptive-controller update while the peer's
+			// commit acknowledgement is in flight.
+			local := client.Snapshot().Values
+			local.PoolTarget = 9
+			local.RetryInterval = 12 * time.Second
+			if _, err := client.UpdateValues(local); err != nil {
+				return err
+			}
+		}
+		return clientPeer.HandleMessage(payload)
+	})
+	if err := clientPeer.StartHandshake(); err != nil {
+		t.Fatalf("start peer capability handshake: %v", err)
+	}
+
+	next := client.Snapshot().Values
+	next.KeepAlive = 60 * time.Second
+	next.Heartbeat = 15 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := client.ApplyPeerValues(ctx, next); err != nil {
+		t.Fatalf("apply peer values: %v", err)
+	}
+
+	clientValues := client.Snapshot().Values
+	if clientValues.PoolTarget != 9 || clientValues.RetryInterval != 12*time.Second {
+		t.Fatalf("peer commit overwrote adaptive local values: %+v", clientValues)
+	}
+	if server.Snapshot().Values.KeepAlive != 60*time.Second ||
+		server.Snapshot().Values.Heartbeat != 15*time.Second {
+		t.Fatalf("peer-shared values were not committed: %+v", server.Snapshot().Values)
+	}
+}
+
 func TestPeerCoordinatorRequiresCapabilityHandshakeBeforeApplying(t *testing.T) {
 	left := peerTestManager(t, 4, 3*time.Second, 30*time.Second, 30*time.Second)
 	right := peerTestManager(t, 4, 3*time.Second, 30*time.Second, 30*time.Second)
