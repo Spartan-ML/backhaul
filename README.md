@@ -45,6 +45,7 @@ This project offers a robust reverse tunneling solution to overcome NAT and fire
 * **Mutual TLS 1.3**: All stream transports authenticate both peers and verify certificates.
 * **Web Interface**: Real-time monitoring through a lightweight web interface.
 * **Hot Reload Configuration**: Supports dynamic configuration reloading without server restarts.
+* **Adaptive Runtime Tuning**: Adjusts client pool size and retry cadence, and coordinates bounded socket-buffer updates from live tunnel and host telemetry.
 
 
 ## Mandatory secure transport
