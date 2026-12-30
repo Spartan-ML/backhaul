@@ -30,6 +30,7 @@ type WsMuxTransport struct {
 	logger          *logrus.Logger
 	controlChannel  *websocket.Conn
 	controlWriteMu sync.Mutex
+	peerProtocol   bool
 	usageMonitor    *web.Usage
 	restartMutex    sync.Mutex
 	launchMu        sync.Mutex
@@ -170,7 +171,7 @@ func (c *WsMuxTransport) channelDialer() {
 		default:
 			values := currentRuntimeValues(c.config.RuntimeSettings, runtimecfg.Values{RetryInterval: c.config.RetryInterval, KeepAlive: c.config.KeepAlive})
 
-			tunnelWSConn, err := network.WebSocketDialer(c.ctx, c.config.RemoteAddr, c.config.EdgeIP, "/channel", c.config.DialTimeOut, values.KeepAlive, true, c.config.Token, c.config.Mode, 3, 0, 0, c.config.TLSConfig)
+			tunnelWSConn, response, err := network.WebSocketDialerWithResponse(c.ctx, c.config.RemoteAddr, c.config.EdgeIP, "/channel", c.config.DialTimeOut, values.KeepAlive, true, c.config.Token, c.config.Mode, 3, 0, 0, c.config.TLSConfig)
 			if err != nil {
 				c.logger.Errorf("control channel dialer: %v", err)
 				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
@@ -178,6 +179,7 @@ func (c *WsMuxTransport) channelDialer() {
 				}
 				continue
 			}
+			c.peerProtocol = response != nil && response.Header.Get("X-Backhaul-Runtime-Protocol") == "1"
 			network.SetWebSocketReadLimit(tunnelWSConn, "/channel")
 			c.controlChannel = tunnelWSConn
 			// Keep the callback active for the full lifetime of the control channel.
@@ -286,10 +288,16 @@ func (c *WsMuxTransport) poolMaintainer() {
 
 func (c *WsMuxTransport) channelHandler() {
 	detachPeer := func() {}
-	if manager := c.config.RuntimeSettings; manager != nil {
-		detachPeer = manager.PeerCoordinator().Attach(func(payload []byte) error {
+	if manager := c.config.RuntimeSettings; manager != nil && c.peerProtocol {
+		coordinator := manager.PeerCoordinator()
+		detachPeer = coordinator.Attach(func(payload []byte) error {
 			return utils.SendWebSocketControlPayloadLocked(&c.controlWriteMu, c.controlChannel, websocket.BinaryMessage, utils.SG_RuntimeUpdate, payload)
 		})
+		if err := coordinator.StartHandshake(); err != nil {
+			c.logger.Warnf("peer runtime capability handshake failed: %v", err)
+			c.Restart()
+			return
+		}
 	}
 	defer detachPeer()
 
