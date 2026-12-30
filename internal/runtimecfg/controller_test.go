@@ -337,6 +337,32 @@ func TestControllerRecoversRetryIntervalAfterSustainedHealthySamples(t *testing.
 	}
 }
 
+func TestControllerDoesNotResizeMultiplexedPoolWithoutPeerCapacity(t *testing.T) {
+	policy := testPolicy()
+	policy.MinRetryInterval = testValues().RetryInterval
+	policy.Cooldown = 0
+	values := testValues()
+	manager, err := NewManager(policy, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller := NewController(manager)
+	sample := healthyTelemetry(8, 5)
+	sample.Multiplexed = true
+	sample.ActiveStreams = 32
+	now := time.Unix(675, 0)
+
+	for i := 0; i < 12; i++ {
+		updated, changed, err := controller.ObserveAt(sample, now.Add(time.Duration(i)*10*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if changed || updated.Values.PoolTarget != values.PoolTarget {
+			t.Fatalf("MUX session pool changed without peer capacity information: %#v", updated)
+		}
+	}
+}
+
 func TestControllerTreatsCounterResetAsNewBaseline(t *testing.T) {
 	manager := controllerManager(t, ProfileBalanced, 8, 0)
 	controller := NewController(manager)
