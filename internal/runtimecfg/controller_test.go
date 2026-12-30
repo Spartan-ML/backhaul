@@ -226,7 +226,14 @@ func TestControllerUsesRTTAndProbeLossAsDegradationSignals(t *testing.T) {
 }
 
 func TestControllerDecreasesPoolAfterSustainedLowDemandAndUtilization(t *testing.T) {
-	manager := controllerManager(t, ProfileBalanced, 8, 0)
+	policy := testPolicy()
+	policy.Cooldown = 0
+	values := testValues()
+	policy.MinRetryInterval = values.RetryInterval
+	manager, err := NewManager(policy, values)
+	if err != nil {
+		t.Fatal(err)
+	}
 	controller := NewController(manager)
 	now := time.Unix(400, 0)
 	sample := healthyTelemetry(0, 0)
