@@ -87,6 +87,9 @@ func (s *EndpointSelector) selectAttemptAt(now time.Time) (EndpointAttempt, bool
 		if endpoint.probingAttempt != 0 || (!endpoint.retryAt.IsZero() && now.Before(endpoint.retryAt)) {
 			continue
 		}
+		if endpoint.failures > 0 && len(endpoint.inFlight) > 0 {
+			continue
+		}
 		endpoint.nextAttemptID++
 		attempt := endpoint.nextAttemptID
 		if endpoint.inFlight == nil {
@@ -127,6 +130,7 @@ func (s *EndpointSelector) beginAttempt(address string) EndpointAttempt {
 		endpoint := &s.endpoints[i]
 		if endpoint.address == address {
 			endpoint.generation++
+			endpoint.inFlight = make(map[uint64]struct{})
 			endpoint.probingAttempt = 0
 			endpoint.nextAttemptID++
 			if endpoint.inFlight == nil {
