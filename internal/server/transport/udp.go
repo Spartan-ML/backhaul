@@ -29,6 +29,8 @@ const (
 )
 
 type UdpTransport struct {
+	controlReady chan struct{}
+	controlWorkersOnce sync.Once
 	config            *UdpConfig
 	parentctx         context.Context
 	ctx               context.Context
@@ -131,6 +133,8 @@ func (s *UdpTransport) Start() {
 		s.activeConnections = make(map[string]*TunnelUDPConn)
 		s.activeLocalFlows = make(map[string]struct{})
 		s.activeMu = sync.Mutex{}
+		s.controlReady = make(chan struct{}, 1)
+		s.controlWorkersOnce = sync.Once{}
 		s.setControlChannel(nil)
 		s.config.TunnelStatus = fmt.Sprintf("Disconnected (%s)", "UDP")
 		s.usageMonitor.SetTunnelStatus(fmt.Sprintf("Disconnected (%s)", "UDP"))
@@ -179,52 +183,53 @@ func (s *UdpTransport) channelHandshake() {
 	s.logger.Infof("secure UDP control listener started on %s", listener.Addr())
 	defer listener.Close()
 
-	// Multiple bounded workers prevent a peer that stalls the TLS/application
-	// handshake from monopolizing the control listener.
 	limiter := newHandshakeLimiter(8)
-	for {
-		if s.ctx.Err() != nil {
-			return
-		}
-		conn, err := network.AcceptContext(s.ctx, listener)
-		if err != nil {
-			if s.ctx.Err() != nil {
+	if !s.launch(func() {
+		defer limiter.Close()
+		for {
+			conn, acceptErr := network.AcceptContext(s.ctx, listener)
+			if acceptErr != nil {
+				if s.ctx.Err() != nil {
+					return
+				}
+				s.logger.Debugf("UDP control accept failed: %v", acceptErr)
+				continue
+			}
+			if !limiter.TryAcquire() {
+				s.logger.Warnf("UDP control handshake capacity reached; rejecting %s", conn.RemoteAddr())
+				_ = conn.Close()
+				continue
+			}
+			if !s.launch(func() {
+				defer limiter.Release()
+				s.handleControlConnection(conn)
+			}) {
+				limiter.Release()
+				_ = conn.Close()
 				return
 			}
-			if s.getControlChannel() != nil {
-				break
-			}
-			s.logger.Debugf("failed to accept control connection on %s: %v", listener.Addr(), err)
-			continue
 		}
-
-		if !limiter.TryAcquire() {
-			s.logger.Warnf("UDP control handshake capacity reached; rejecting %s", conn.RemoteAddr())
-			_ = conn.Close()
-			continue
-		}
-		if !s.launch(func() {
-			defer limiter.Release()
-			s.handleControlConnection(conn, listener)
-		}) {
-			limiter.Release()
-			_ = conn.Close()
-			return
-		}
-	}
-
-	if s.ctx.Err() != nil || s.getControlChannel() == nil {
+	}) {
 		return
 	}
-	s.config.TunnelStatus = "Connected (UDP)"
-	s.usageMonitor.SetTunnelStatus(s.config.TunnelStatus)
-	s.launch(s.tunnelListener)
-	s.launch(s.parsePortMappings)
-	s.launch(s.channelHandler)
-	<-s.ctx.Done()
+
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-s.controlReady:
+			s.controlWorkersOnce.Do(func() {
+				s.config.TunnelStatus = "Connected (UDP)"
+				s.usageMonitor.SetTunnelStatus(s.config.TunnelStatus)
+				s.launch(s.tunnelListener)
+				s.launch(s.parsePortMappings)
+			})
+			s.launch(s.channelHandler)
+		}
+	}
 }
 
-func (s *UdpTransport) handleControlConnection(conn net.Conn, listener net.Listener) {
+func (s *UdpTransport) handleControlConnection(conn net.Conn) {
 	stopConnClose := context.AfterFunc(s.ctx, func() { _ = conn.Close() })
 	authenticated := false
 	defer func() {
@@ -269,22 +274,43 @@ func (s *UdpTransport) handleControlConnection(conn net.Conn, listener net.Liste
 	}
 
 	s.controlMu.Lock()
-	if s.controlChannel != nil {
-		s.controlMu.Unlock()
-		s.logger.Warnf("rejecting duplicate UDP control connection from %s", conn.RemoteAddr())
-		return
-	}
+	existingControl := s.controlChannel
 	s.controlChannel = conn
 	s.controlMu.Unlock()
+	if existingControl != nil && existingControl != conn {
+		s.logger.Info("replacing previous UDP control channel")
+		_ = existingControl.Close()
+	}
 
 	authenticated = true
 	s.logger.Info("UDP control channel successfully established")
-	// Closing the listener wakes its accept loop, which then starts the
-	// transport workers exactly once.
-	_ = listener.Close()
+	select {
+	case s.controlReady <- struct{}{}:
+	default:
+	}
+}
+
+
+func (s *UdpTransport) restartControlChannel(expected net.Conn) {
+	if expected == nil || s.ctx.Err() != nil {
+		return
+	}
+	s.controlMu.Lock()
+	if s.controlChannel != expected {
+		s.controlMu.Unlock()
+		return
+	}
+	s.controlChannel = nil
+	s.controlMu.Unlock()
+	_ = expected.Close()
+	s.logger.Warn("control channel lost; awaiting replacement without restarting UDP tunnel listeners")
 }
 
 func (s *UdpTransport) channelHandler() {
+	controlChannel := s.getControlChannel()
+	if controlChannel == nil {
+		return
+	}
 	detachPeer := func() {}
 	if manager := s.config.RuntimeSettings; manager != nil {
 		controlChannel := s.getControlChannel()
@@ -307,17 +333,19 @@ func (s *UdpTransport) channelHandler() {
 
 	// Channel to receive the message or error
 	messageChan := make(chan utils.ControlMessage, 1)
+	controlDone := make(chan struct{})
 
 	s.launch(func() {
+		defer close(controlDone)
 		for {
 			select {
 		case <-s.ctx.Done():
 				return
 			default:
-				message, err := utils.ReceiveControlMessage(s.controlChannel)
+				message, err := utils.ReceiveControlMessage(controlChannel)
 				if err != nil {
 							s.logger.Error("failed to read from channel connection. ", err)
-						s.Restart()
+						s.restartControlChannel(controlChannel)
 					return
 				}
 				select {
@@ -341,23 +369,26 @@ func (s *UdpTransport) channelHandler() {
 				ticker.Reset(heartbeatInterval)
 				s.logger.Infof("runtime heartbeat interval applied: %s", heartbeatInterval)
 			}
+		case <-controlDone:
+			return
+
 		case <-s.ctx.Done():
-			_ = utils.SendControlByteLocked(&s.controlWriteMu, s.controlChannel, utils.SG_Closed)
+			_ = utils.SendControlByteLocked(&s.controlWriteMu, controlChannel, utils.SG_Closed)
 			return
 
 		case <-s.reqNewConnChan:
-			err := utils.SendControlByteLocked(&s.controlWriteMu, s.controlChannel, utils.SG_Chan)
+			err := utils.SendControlByteLocked(&s.controlWriteMu, controlChannel, utils.SG_Chan)
 			if err != nil {
 				s.logger.Error("failed to send request new connection signal. ", err)
-				s.Restart()
+				s.restartControlChannel(controlChannel)
 				return
 			}
 
 		case <-ticker.C:
-			err := utils.SendControlByteLocked(&s.controlWriteMu, s.controlChannel, utils.SG_HB)
+			err := utils.SendControlByteLocked(&s.controlWriteMu, controlChannel, utils.SG_HB)
 			if err != nil {
 				s.logger.Error("failed to send heartbeat signal")
-				s.Restart()
+				s.restartControlChannel(controlChannel)
 				return
 			}
 			s.logger.Trace("heartbeat signal sent successfully")
@@ -377,13 +408,13 @@ func (s *UdpTransport) channelHandler() {
 
 			} else if message.Code == utils.SG_Closed {
 				s.logger.Warn("control channel has been closed by the client")
-				s.Restart()
+				s.restartControlChannel(controlChannel)
 				return
 
 			} else if message.Code == utils.SG_RTT {
-				if err := utils.SendControlByteLocked(&s.controlWriteMu, s.controlChannel, utils.SG_RTT); err != nil {
+				if err := utils.SendControlByteLocked(&s.controlWriteMu, controlChannel, utils.SG_RTT); err != nil {
 					s.logger.Errorf("failed to reply to RTT probe: %v", err)
-					s.Restart()
+					s.restartControlChannel(controlChannel)
 					return
 				}
 			}
