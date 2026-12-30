@@ -231,8 +231,11 @@ func (s *EndpointSelector) ReleaseAttempt(attempt EndpointAttempt) {
 		if endpoint.address != attempt.Address {
 			continue
 		}
-		if endpoint.generation == attempt.Generation && endpoint.probingAttempt == attempt.ID {
-			endpoint.probingAttempt = 0
+		if endpoint.generation == attempt.Generation {
+			endpoint.generation++
+			if endpoint.probingAttempt == attempt.ID {
+				endpoint.probingAttempt = 0
+			}
 		}
 		return
 	}
