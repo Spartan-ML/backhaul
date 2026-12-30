@@ -434,7 +434,7 @@ func (c *TcpTransport) tunnelDialer() {
 		return
 	}
 	meteredRawConn := runtimecfg.NewMeteredConn(rawConn, c.config.RuntimeSettings.Telemetry())
-		tcpConn, err := security.ClientTLSConn(c.ctx, rawConn, c.config.TLSConfig)
+		tcpConn, err := security.ClientTLSConn(c.ctx, meteredRawConn, c.config.TLSConfig)
 	if err != nil {
 		c.logger.Errorf("secure tunnel handshake failed: %v", err)
 		return
