@@ -409,6 +409,14 @@ func (c *UdpTransport) channelHandler() {
 						c.config.RuntimeSettings.Telemetry().RecordRTT(time.Since(pendingRTT), time.Now())
 					}
 					pendingRTT = time.Time{}
+				} else {
+					// Older peers may still initiate the legacy server-side RTT probe.
+					err := utils.SendBinaryByte(c.controlChannel, utils.SG_RTT)
+					if err != nil {
+						c.logger.Errorf("failed to echo legacy RTT probe: %v", err)
+						c.Restart()
+						return
+					}
 				}
 
 			default:
