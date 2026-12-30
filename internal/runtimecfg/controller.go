@@ -15,7 +15,9 @@ type Telemetry struct {
 	RTTProbeFailures  uint64
 	BytesReceived     uint64
 	BytesSent         uint64
-	ThroughputBPS     uint64
+	ThroughputBPS         uint64
+	ReceiveThroughputBPS uint64
+	SendThroughputBPS    uint64
 	ThroughputValid   bool
 	SampleInterval    time.Duration
 	ActiveConnections int
