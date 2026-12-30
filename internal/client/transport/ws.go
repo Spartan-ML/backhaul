@@ -236,10 +236,7 @@ func (c *WsTransport) poolMaintainer() {
 			atomic.StoreInt32(&poolConnectionsSum, 0)
 
 			if manager != nil && manager.Snapshot().Policy.Enabled {
-				telemetry := runtimecfg.Telemetry{
-					// loadConnections is the rolling demand signal; poolSlotsInUse is only a safety reservation count.
-					ActiveConnections: loadConnections,
-				}
+				telemetry := sampleTransportTelemetry(manager, loadConnections)
 				if _, changed, err := controller.Observe(telemetry); err != nil {
 					c.logger.Warnf("adaptive runtime controller rejected telemetry: %v", err)
 				} else if changed {
@@ -338,6 +335,8 @@ func (c *WsTransport) channelHandler() {
 }
 
 func (c *WsTransport) tunnelDialer() {
+	markDialSuccess, recordDialFailure := beginDialTelemetry(c.config.RuntimeSettings)
+	defer recordDialFailure()
 	c.logger.Debugf("initiating new websocket tunnel connection to address %s", c.config.RemoteAddr)
 
 	values := currentRuntimeValues(c.config.RuntimeSettings, runtimecfg.Values{KeepAlive: c.config.KeepAlive})
@@ -347,13 +346,14 @@ func (c *WsTransport) tunnelDialer() {
 		c.logger.Errorf("tunnel server dialer: %v", err)
 		return
 	}
+	markDialSuccess()
 	stopClose := context.AfterFunc(c.ctx, func() { _ = tunnelConn.Close() })
 	defer stopClose()
 
 	// Track the established tunnel for its entire lifetime, including
 	// cancellation and every early-return path.
-	atomic.AddInt32(&c.poolConnections, 1)
-	defer atomic.AddInt32(&c.poolConnections, -1)
+	updatePoolConnection(c.config.RuntimeSettings, &c.poolConnections, 1)
+	defer updatePoolConnection(c.config.RuntimeSettings, &c.poolConnections, -1)
 
 	for {
 		select {
@@ -411,7 +411,7 @@ func (c *WsTransport) localDialer(tunnelCon *websocket.Conn, remoteAddr string, 
 	}
 	c.logger.Debugf("connected to local address %s successfully", remoteAddr)
 
-	handlers.WSConnectionHandler(c.ctx, tunnelCon, localConnection, c.logger, c.usageMonitor, int(port), c.config.Sniffer)
+	handlers.WSConnectionHandler(c.ctx, tunnelCon, localConnection, c.logger, c.usageMonitor, int(port), c.config.Sniffer, c.config.RuntimeSettings.Telemetry())
 }
 
 // launchTunnelDialer reserves one slot across connection establishment and
