@@ -62,6 +62,9 @@ func transferWebSocketToTCP(wsConn *websocket.Conn, tcpConn net.Conn, logger *lo
 			n, writeErr := tcpConn.Write(message[written:])
 			if n > 0 {
 				written += n
+				if telemetry != nil {
+					telemetry.RecordReceivedBytes(uint64(n))
+				}
 			}
 			if writeErr != nil {
 				logger.Trace("unable to write to TCP connection: ", writeErr)
@@ -73,9 +76,6 @@ func transferWebSocketToTCP(wsConn *websocket.Conn, tcpConn net.Conn, logger *lo
 			}
 		}
 		if written > 0 {
-			if telemetry != nil {
-				telemetry.RecordReceivedBytes(uint64(written))
-			}
 			if sniffer {
 				usage.AddOrUpdatePort(remotePort, uint64(written))
 			}
