@@ -438,7 +438,7 @@ func (c *TcpMuxTransport) poolMaintainer() {
 }
 
 func (c *TcpMuxTransport) channelHandler() {
-	controlChannel := controlChannel
+	controlChannel := c.controlChannel
 	if controlChannel == nil {
 		return
 	}
