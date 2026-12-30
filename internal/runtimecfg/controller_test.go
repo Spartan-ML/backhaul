@@ -713,3 +713,63 @@ func TestControllerRejectsInvalidHostMetricValues(t *testing.T) {
 		t.Fatal("controller accepted a non-finite TCP retransmission rate")
 	}
 }
+
+func TestControllerSuppressesPoolGrowthForPeerHostPressure(t *testing.T) {
+	manager := controllerManager(t, ProfileBalanced, 8, 0)
+	controller := NewController(manager)
+	sample := healthyTelemetry(8, 1)
+	sample.PeerHostMetricsValid = true
+	sample.PeerHostMetrics = HostMetrics{
+		HostCPUPercent: 92,
+		HostCPUValid:   true,
+	}
+	now := time.Unix(940, 0)
+
+	for i := 0; i < highLoadSamplesToGrow+2; i++ {
+		updated, changed, err := controller.ObserveAt(sample, now.Add(time.Duration(i)*10*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if changed || updated.Values.PoolTarget != testValues().PoolTarget {
+			t.Fatalf("pool grew while peer host CPU was saturated: %#v", updated.Values)
+		}
+	}
+}
+
+func TestControllerUsesPeerRetransmissionsForNetworkDegradation(t *testing.T) {
+	manager := controllerManager(t, ProfileBalanced, 8, 0)
+	controller := NewController(manager)
+	sample := healthyTelemetry(2, 1)
+	sample.PeerHostMetricsValid = true
+	sample.PeerHostMetrics = HostMetrics{
+		TCPRetransmitRate: 0.08,
+		TCPRetransmitValid: true,
+		TCPOutSegments:    100,
+	}
+	now := time.Unix(950, 0)
+
+	if _, changed, err := controller.ObserveAt(sample, now); err != nil || changed {
+		t.Fatalf("first peer retransmission sample changed settings: changed=%v err=%v", changed, err)
+	}
+	updated, changed, err := controller.ObserveAt(sample, now.Add(10*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed || updated.Values.RetryInterval <= testValues().RetryInterval {
+		t.Fatalf("peer TCP retransmissions did not trigger retry backoff: %#v", updated.Values)
+	}
+}
+
+func TestControllerRejectsInvalidPeerHostTelemetry(t *testing.T) {
+	controller := NewController(controllerManager(t, ProfileBalanced, 8, 0))
+	sample := healthyTelemetry(1, 1)
+	sample.PeerHostMetricsValid = true
+	sample.PeerHostMetrics = HostMetrics{
+		HostMemoryUsedPercent: 101,
+		HostMemoryValid:       true,
+	}
+	if _, _, err := controller.Observe(sample); err == nil {
+		t.Fatal("controller accepted peer memory utilization above 100 percent")
+	}
+}
+
