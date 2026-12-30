@@ -222,6 +222,8 @@ func (s *WsMuxTransport) restartControlChannel(expected *websocket.Conn) {
 	}
 	s.controlChannel = nil
 	s.controlMu.Unlock()
+	s.config.TunnelStatus = fmt.Sprintf("Disconnected (%s)", "WSMUX")
+	s.usageMonitor.SetTunnelStatus(s.config.TunnelStatus)
 	_ = expected.Close()
 	s.logger.Warn("control channel lost; awaiting replacement without restarting tunnel listeners")
 }
