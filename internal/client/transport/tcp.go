@@ -38,6 +38,7 @@ type TcpTransport struct {
 	poolSlotsInUse  int32
 	loadConnections int32
 	controlFlow     chan struct{}
+	liveSockets     network.TCPConnRegistry
 }
 type TcpConfig struct {
 	RemoteAddr     string
@@ -288,6 +289,11 @@ func (c *TcpTransport) poolMaintainer() {
 			if !ok {
 				return
 			}
+			if updated, err := c.liveSockets.ApplyBuffers(snapshot.Values.SocketReceiveBuffer, snapshot.Values.SocketSendBuffer); err != nil {
+				c.logger.Warnf("applied runtime socket buffers to %d live tunnel sockets with errors: %v", updated, err)
+			} else {
+				c.logger.Debugf("applied runtime socket buffers to %d live tunnel sockets", updated)
+			}
 			basePoolSize = snapshot.Values.PoolTarget
 			previous := newPoolSize
 			newPoolSize = resizePool(c.ctx, newPoolSize, basePoolSize, c.controlFlow, c.launchTunnelDialer)
@@ -486,6 +492,8 @@ func (c *TcpTransport) tunnelDialer() {
 		return
 	}
 	markDialSuccess()
+	unregisterSocket := c.liveSockets.Register(tcpConn)
+	defer unregisterSocket()
 	stopClose := context.AfterFunc(c.ctx, func() { _ = tcpConn.Close() })
 	defer stopClose()
 
