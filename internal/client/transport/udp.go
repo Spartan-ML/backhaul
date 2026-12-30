@@ -184,7 +184,7 @@ func (c *UdpTransport) startPoolMaintainer() {
 func (c *UdpTransport) channelDialer() {
 	var selectedEndpoint EndpointAttempt
 	defer func() {
-		if c.ctx.Err() != nil && c.config.EndpointSelector != nil && selectedEndpoint != "" {
+		if c.ctx.Err() != nil && c.config.EndpointSelector != nil && selectedEndpoint.ID != 0 {
 			c.config.EndpointSelector.ReleaseAttempt(selectedEndpoint)
 		}
 	}()
