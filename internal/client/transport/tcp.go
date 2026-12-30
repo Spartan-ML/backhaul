@@ -385,8 +385,8 @@ func (c *TcpTransport) channelHandler() {
 			default:
 				msg, err := utils.ReceiveControlMessage(c.controlChannel)
 				if err != nil {
-						c.logger.Error("failed to read from control channel. ", err)
-						c.Restart()
+					c.logger.Error("failed to read from control channel. ", err)
+					c.Restart()
 					return
 				}
 				select {
@@ -431,7 +431,9 @@ func (c *TcpTransport) channelHandler() {
 					return
 				}
 			}
-			c.config.RuntimeSettings.Telemetry().RecordRTTProbeAttempt()
+			if c.config.RuntimeSettings != nil {
+				c.config.RuntimeSettings.Telemetry().RecordRTTProbeAttempt()
+			}
 			pendingRTT = time.Now()
 			err := utils.SendControlByteLocked(&c.controlWriteMu, c.controlChannel, utils.SG_RTT)
 			if err != nil {
@@ -511,8 +513,12 @@ func (c *TcpTransport) tunnelDialer() {
 		c.logger.Error("tunnel server dialer: ", err)
 		return
 	}
-	meteredRawConn := runtimecfg.NewMeteredConn(rawConn, c.config.RuntimeSettings.Telemetry())
-		tcpConn, err := security.ClientTLSConn(c.ctx, meteredRawConn, c.config.TLSConfig)
+	var collector *runtimecfg.TelemetryCollector
+	if c.config.RuntimeSettings != nil {
+		collector = c.config.RuntimeSettings.Telemetry()
+	}
+	meteredRawConn := runtimecfg.NewMeteredConn(rawConn, collector)
+	tcpConn, err := security.ClientTLSConn(c.ctx, meteredRawConn, c.config.TLSConfig)
 	if err != nil {
 		c.logger.Errorf("secure tunnel handshake failed: %v", err)
 		return
