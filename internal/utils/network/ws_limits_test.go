@@ -31,7 +31,8 @@ func TestSetWebSocketReadLimitRejectsOversizedControlMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.Close()
-	if err := client.WriteMessage(websocket.BinaryMessage, []byte{1, 2}); err != nil {
+	oversized := make([]byte, MaxWebSocketControlSize+1)
+	if err := client.WriteMessage(websocket.BinaryMessage, oversized); err != nil {
 		t.Fatal(err)
 	}
 
