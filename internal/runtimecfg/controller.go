@@ -199,8 +199,8 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 			}
 			lowPressure := sample.DemandValid &&
 				occupancy <= 0.25 &&
-				float64(sample.ConnectionDemand) <= maxIdleDemandPerSec
-	
+				sample.ConnectionDemand <= maxIdleDemandPerSec
+
 			if highPressure {
 				c.highLoadSamples++
 				c.lowLoadSamples = 0
@@ -210,7 +210,7 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 			} else {
 				c.resetLoadSamples()
 			}
-	
+
 			if c.cooldownElapsed(current.Policy, now) {
 				switch {
 				case c.highLoadSamples >= highLoadSamplesToGrow && target < current.Policy.MaxPoolTarget:
@@ -224,16 +224,14 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 					next.PoolTarget = target - 1
 					changed = next != current.Values
 				}
-	
-		}
-
-			if c.healthySamples >= healthySamplesToRecover {
-				next.RetryInterval = decreaseDuration(next.RetryInterval, current.Policy.MinRetryInterval)
-				changed = changed || next != current.Values
 			}
 		}
-	}
 
+		if c.cooldownElapsed(current.Policy, now) && c.healthySamples >= healthySamplesToRecover {
+			next.RetryInterval = decreaseDuration(next.RetryInterval, current.Policy.MinRetryInterval)
+			changed = changed || next != current.Values
+		}
+	}
 	if !changed {
 		return current, false, nil
 	}
