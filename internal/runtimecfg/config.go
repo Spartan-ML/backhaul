@@ -83,6 +83,9 @@ func ClientValues(cfg config.ClientConfig, policy Policy) Values {
 	if heartbeat <= 0 {
 		heartbeat = 40 * time.Second
 	}
+	if heartbeat < policy.MinHeartbeat {
+		heartbeat = policy.MinHeartbeat
+	}
 	return Values{
 		PoolTarget:          poolTarget,
 		RetryInterval:       retryInterval,
