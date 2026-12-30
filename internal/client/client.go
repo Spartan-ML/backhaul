@@ -134,9 +134,6 @@ func (c *Client) Start() {
 			WebPort:        c.config.WebPort,
 			SnifferLog:     c.config.SnifferLog,
 			AggressivePool: c.config.AggressivePool,
-			MSS:            c.config.MSS,
-			SO_RCVBUF:      c.config.SO_RCVBUF,
-			SO_SNDBUF:      c.config.SO_SNDBUF,
 			RuntimeSettings: c.runtimeSettings,
 		}
 		tcpClient := transport.NewTCPClient(c.ctx, tcpConfig, c.logger)
@@ -163,9 +160,6 @@ func (c *Client) Start() {
 			WebPort:          c.config.WebPort,
 			SnifferLog:       c.config.SnifferLog,
 			AggressivePool:   c.config.AggressivePool,
-			MSS:              c.config.MSS,
-			SO_RCVBUF:        c.config.SO_RCVBUF,
-			SO_SNDBUF:        c.config.SO_SNDBUF,
 			RuntimeSettings:  c.runtimeSettings,
 		}
 		tcpMuxClient := transport.NewMuxClient(c.ctx, tcpMuxConfig, c.logger)
@@ -200,6 +194,9 @@ func (c *Client) Start() {
 			RemoteAddr:       c.config.RemoteAddr,
 			Nodelay:          c.config.Nodelay,
 			KeepAlive:        time.Duration(c.config.Keepalive) * time.Second,
+			SO_RCVBUF:        c.config.SO_RCVBUF,
+			SO_SNDBUF:        c.config.SO_SNDBUF,
+			MSS:              c.config.MSS,
 			RetryInterval:    time.Duration(c.config.RetryInterval) * time.Second,
 			DialTimeOut:      time.Duration(c.config.DialTimeout) * time.Second,
 			ConnPoolSize:     c.config.ConnectionPool,
@@ -224,6 +221,9 @@ func (c *Client) Start() {
 		udpConfig := &transport.UdpConfig{
 			RemoteAddr:     c.config.RemoteAddr,
 			KeepAlive:      time.Duration(c.config.Keepalive) * time.Second,
+			SO_RCVBUF:      c.config.SO_RCVBUF,
+			SO_SNDBUF:      c.config.SO_SNDBUF,
+			MSS:            c.config.MSS,
 			RetryInterval:  time.Duration(c.config.RetryInterval) * time.Second,
 			DialTimeOut:    time.Duration(c.config.DialTimeout) * time.Second,
 			ConnPoolSize:   c.config.ConnectionPool,
