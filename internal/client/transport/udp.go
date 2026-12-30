@@ -177,7 +177,7 @@ func (c *UdpTransport) restartControlChannel(expected net.Conn) {
 	c.controlReconnectMu.Unlock()
 
 	_ = current.Close()
-	c.logger.Warn("control channel lost; reconnecting without restarting the tunnel pool")
+	c.logger.WithFields(logrus.Fields{"event":"control_channel_lost","transport":"UDP"}).Warn("control channel lost; reconnecting without restarting the tunnel pool")
 	c.launch(c.channelDialer)
 }
 
@@ -315,7 +315,7 @@ func (c *UdpTransport) channelDialer() {
 			c.controlReconnectPending = false
 			c.controlReconnectMu.Unlock()
 				context.AfterFunc(c.ctx, func() { _ = tunnelTCPConn.Close() })
-				c.logger.Info("control channel established successfully")
+				c.logger.WithFields(logrus.Fields{"event":"control_channel_recovered","transport":"UDP"}).Info("control channel established successfully")
 
 				c.config.TunnelStatus = "Connected (UDP)"
 				c.usageMonitor.SetTunnelStatus("Connected (UDP)")
@@ -410,7 +410,7 @@ func (c *UdpTransport) poolMaintainer() {
 				if _, changed, err := controller.Observe(telemetry); err != nil {
 					c.logger.Warnf("adaptive runtime controller rejected telemetry: %v", err)
 				} else if changed {
-					c.logger.Debug("adaptive runtime controller updated transport settings")
+					c.logger.WithFields(logrus.Fields{"event":"adaptive_settings_updated","transport":"UDP","runtime_revision":c.config.RuntimeSettings.Snapshot().Revision}).Info("adaptive runtime controller updated transport settings")
 				}
 				continue
 			}
@@ -574,7 +574,7 @@ func (c *UdpTransport) tunnelDialer() {
 		c.logger.Debug("no healthy remote endpoint is currently eligible")
 		return
 	}
-	markDialSuccess, recordDialFailure := beginDialTelemetry(c.config.RuntimeSettings)
+	markDialSuccess, recordDialFailure := beginDialTelemetry(c.config.RuntimeSettings, nil, c.logger, "UDP")
 	defer recordDialFailure()
 	endpointEstablished := false
 	defer func() {
