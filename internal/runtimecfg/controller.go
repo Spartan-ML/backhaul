@@ -56,6 +56,14 @@ const (
 
 	minDemandRequestsPerSec = 0.5
 	maxIdleDemandPerSec     = 0.2
+
+	minHostNetworkSamples          = 20
+	tcpRetransmitDegradedRate       = 0.03
+	tcpRetransmitSevereRate         = 0.10
+	interfaceDropDegradedRate       = 0.01
+	interfaceDropSevereRate         = 0.05
+	hostCPUHighWatermark             = 85.0
+	hostMemoryHighWatermark          = 90.0
 )
 
 type counterRates struct {
@@ -224,10 +232,12 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 		if capacityKnown {
 			highThreshold := poolHighWatermark(current.Policy.Profile, sample)
 			demandAllowsGrowth := !sample.DemandValid || sample.ConnectionDemand >= minDemandRequestsPerSec
-			highPressure := occupancy >= highThreshold && demandAllowsGrowth
-			if occupancy >= 0.95 {
+			resourcePressure := hostResourcePressure(sample)
+			highPressure := !resourcePressure && occupancy >= highThreshold && demandAllowsGrowth
+			if occupancy >= 0.95 && !resourcePressure {
 				// A nearly saturated pool is a stronger signal than a low arrival
-				// rate during a short sampling window.
+				// rate during a short sampling window, but host saturation still
+				// prevents adding more workers.
 				highPressure = true
 			}
 			lowPressure := sample.DemandValid &&
@@ -293,8 +303,10 @@ type networkHealth struct {
 
 func evaluateNetworkHealth(profile Profile, sample Telemetry, rates counterRates) networkHealth {
 	rttLimit, variationLimit := rttThresholds(profile)
+	tcpNetworkValid := sample.TCPRetransmitValid && sample.TCPOutSegments >= minHostNetworkSamples
+	interfaceNetworkValid := sample.InterfaceDropValid && sample.InterfacePackets >= minHostNetworkSamples
 	health := networkHealth{
-		known: sample.RTTValid || rates.dialValid || rates.probeValid,
+		known: sample.RTTValid || rates.dialValid || rates.probeValid || tcpNetworkValid || interfaceNetworkValid,
 	}
 
 	if sample.RTTValid && (sample.RTT >= rttLimit || sample.RTTVariation >= variationLimit) {
@@ -306,10 +318,18 @@ func evaluateNetworkHealth(profile Profile, sample Telemetry, rates counterRates
 	if rates.probeValid && rates.probeFailureRate >= 0.5 {
 		health.degraded = true
 	}
+	if tcpNetworkValid && sample.TCPRetransmitRate >= tcpRetransmitDegradedRate {
+		health.degraded = true
+	}
+	if interfaceNetworkValid && sample.InterfaceDropRate >= interfaceDropDegradedRate {
+		health.degraded = true
+	}
 
 	health.severe =
 		(rates.dialValid && rates.dialAttempts >= 3 && rates.dialFailureRate >= 0.5) ||
-			(rates.probeValid && rates.probeAttempts >= 3 && rates.probeFailureRate >= 0.75)
+			(rates.probeValid && rates.probeAttempts >= 3 && rates.probeFailureRate >= 0.75) ||
+			(tcpNetworkValid && sample.TCPRetransmitRate >= tcpRetransmitSevereRate) ||
+			(interfaceNetworkValid && sample.InterfaceDropRate >= interfaceDropSevereRate)
 	return health
 }
 
@@ -322,6 +342,11 @@ func rttThresholds(profile Profile) (time.Duration, time.Duration) {
 	default:
 		return 500 * time.Millisecond, 200 * time.Millisecond
 	}
+}
+
+func hostResourcePressure(sample Telemetry) bool {
+	return (sample.HostCPUValid && sample.HostCPUPercent >= hostCPUHighWatermark) ||
+		(sample.HostMemoryValid && sample.HostMemoryUsedPercent >= hostMemoryHighWatermark)
 }
 
 func poolHighWatermark(profile Profile, sample Telemetry) float64 {
@@ -391,13 +416,25 @@ func validateTelemetry(sample Telemetry) error {
 		sample.RTTVariation < 0 ||
 		sample.SampleInterval < 0 ||
 		sample.DialFailures > sample.DialAttempts ||
-		sample.RTTProbeFailures > sample.RTTProbeAttempts {
+		sample.RTTProbeFailures > sample.RTTProbeAttempts ||
+		(sample.HostCPUValid && (!finitePercent(sample.HostCPUPercent))) ||
+		(sample.HostMemoryValid && (!finitePercent(sample.HostMemoryUsedPercent))) ||
+		(sample.TCPRetransmitValid && (!finiteNonNegative(sample.TCPRetransmitRate))) ||
+		(sample.InterfaceDropValid && (!finiteNonNegative(sample.InterfaceDropRate))) {
 		return fmt.Errorf("invalid transport telemetry")
 	}
 	if sample.ThroughputValid && sample.SampleInterval <= 0 {
 		return fmt.Errorf("valid throughput telemetry requires a positive sample interval")
 	}
 	return nil
+}
+
+func finitePercent(value float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0) && value >= 0 && value <= 100
+}
+
+func finiteNonNegative(value float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0) && value >= 0
 }
 
 func (c *Controller) resetSamples() {
