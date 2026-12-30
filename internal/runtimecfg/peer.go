@@ -281,12 +281,21 @@ func (c *PeerCoordinator) StartHandshake() error {
 		return ErrPeerUnavailable
 	}
 	c.mu.Lock()
-	connected := c.send != nil
+	session := c.session
 	c.mu.Unlock()
-	if !connected {
+	return c.StartHandshakeForSession(session)
+}
+
+// StartHandshakeForSession prevents a delayed handler from initiating a
+// capability handshake on a replacement control connection.
+func (c *PeerCoordinator) StartHandshakeForSession(session uint64) error {
+	if c == nil {
 		return ErrPeerUnavailable
 	}
-	return c.sendMessage(PeerMessage{Kind: "hello", ID: "00000000000000000000000000000000"})
+	return c.sendMessageForSession(PeerMessage{
+		Kind: "hello",
+		ID:   "00000000000000000000000000000000",
+	}, session)
 }
 
 func peerValues(values Values) PeerValues {
