@@ -13,6 +13,8 @@ import (
 // Snapshot is intended to be called by one periodic sampler.
 type TelemetryCollector struct {
 	activeConnections atomic.Int64
+	activeStreams     atomic.Int64
+	multiplexed       atomic.Bool
 	connectionDemand   atomic.Uint64
 	demandValid        atomic.Bool
 	dialAttempts       atomic.Uint64
@@ -84,6 +86,32 @@ func (c *TelemetryCollector) AddActiveConnections(delta int) {
 // SetConnectionDemand records the normalized remote connection-request demand
 // observed by the pool supervisor during its latest sampling window. Callers
 // provide the average request rate (requests per second), not a user count.
+// AddActiveStreams adjusts the number of currently active multiplexed streams.
+// Negative deltas are clamped so duplicate cleanup cannot underflow the gauge.
+func (c *TelemetryCollector) AddActiveStreams(delta int) {
+	if c == nil || delta == 0 {
+		return
+	}
+	for {
+		current := c.activeStreams.Load()
+		next := current + int64(delta)
+		if next < 0 {
+			next = 0
+		}
+		if c.activeStreams.CompareAndSwap(current, next) {
+			return
+		}
+	}
+}
+
+// SetMultiplexed marks the manager as using persistent multiplexed sessions.
+// Such sessions are not equivalent to occupied single-stream tunnel slots.
+func (c *TelemetryCollector) SetMultiplexed(enabled bool) {
+	if c != nil {
+		c.multiplexed.Store(enabled)
+	}
+}
+
 func (c *TelemetryCollector) SetConnectionDemand(demand float64) {
 	if c == nil {
 		return
@@ -149,6 +177,8 @@ receivedBytes := c.bytesReceived.Load()
 	sentBytes := c.bytesSent.Load()
 	sample := Telemetry{
 		ActiveConnections: int(c.activeConnections.Load()),
+		ActiveStreams:     int(c.activeStreams.Load()),
+		Multiplexed:       c.multiplexed.Load(),
 		ConnectionDemand:  math.Float64frombits(c.connectionDemand.Load()),
 		DemandValid:       c.demandValid.Load(),
 		DialAttempts:      c.dialAttempts.Load(),
