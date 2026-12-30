@@ -80,7 +80,15 @@ func recoveryNetworkDegraded(manager *runtimecfg.Manager, now time.Time) bool {
 		return false
 	}
 	sample := manager.Telemetry().Snapshot(now)
-	if sample.RTTValid && (sample.RTT >= 250*time.Millisecond || sample.RTTVariation >= 100*time.Millisecond) {
+	policy := manager.Snapshot().Policy
+	rttLimit, variationLimit := 500*time.Millisecond, 200*time.Millisecond
+	switch policy.Profile {
+	case runtimecfg.ProfileLatency:
+		rttLimit, variationLimit = 300*time.Millisecond, 100*time.Millisecond
+	case runtimecfg.ProfileThroughput:
+		rttLimit, variationLimit = 750*time.Millisecond, 300*time.Millisecond
+	}
+	if sample.RTTValid && (sample.RTT >= rttLimit || sample.RTTVariation >= variationLimit) {
 		return true
 	}
 	tcpRate, tcpValid := runtimecfg.MaxRecoveryHostNetworkRate(
