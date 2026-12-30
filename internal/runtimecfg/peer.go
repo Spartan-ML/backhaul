@@ -368,10 +368,6 @@ func rollbackSharedValues(manager *Manager, previous, applied Values) error {
 }
 
 func (c *PeerCoordinator) sendMessage(message PeerMessage) error {
-	payload, err := encodePeerMessage(message)
-	if err != nil {
-		return err
-	}
 	c.mu.Lock()
 	send := c.send
 	version := c.protocolVersion
@@ -391,10 +387,6 @@ func (c *PeerCoordinator) sendMessage(message PeerMessage) error {
 }
 
 func (c *PeerCoordinator) sendMessageForSession(message PeerMessage, session uint64) error {
-	payload, err := encodePeerMessage(message)
-	if err != nil {
-		return err
-	}
 	c.mu.Lock()
 	if c.session != session || c.send == nil {
 		c.mu.Unlock()
