@@ -36,6 +36,8 @@ type Usage struct {
 	statusMu     sync.RWMutex
 	totalTraffic uint64
 	tunnelStatus string
+	diagnosticsMu sync.RWMutex
+	diagnosticsProvider func() any
 }
 
 type PortUsage struct {
@@ -88,6 +90,7 @@ func (m *Usage) Monitor() {
 	mux.HandleFunc("/", m.handleIndex)
 	mux.HandleFunc("/stats", m.statsHandler)
 	mux.HandleFunc("/healthz", m.healthHandler)
+	mux.HandleFunc("/recovery", m.recoveryHandler)
 	if m.sniffer {
 		mux.HandleFunc("/data", m.handleData)
 	}
@@ -224,6 +227,33 @@ func (m *Usage) statsHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if err := json.NewEncoder(w).Encode(stats); err != nil {
 		m.logger.Error("Error encoding JSON:", err)
+	}
+}
+
+// SetRecoveryDiagnosticsProvider installs a read-only, on-demand diagnostics
+// snapshot. The provider must return sanitized data and must not block.
+func (m *Usage) SetRecoveryDiagnosticsProvider(provider func() any) {
+	m.diagnosticsMu.Lock()
+	m.diagnosticsProvider = provider
+	m.diagnosticsMu.Unlock()
+}
+
+func (m *Usage) recoveryHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	m.diagnosticsMu.RLock()
+	provider := m.diagnosticsProvider
+	m.diagnosticsMu.RUnlock()
+	if provider == nil {
+		http.Error(w, "recovery diagnostics unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if err := json.NewEncoder(w).Encode(provider()); err != nil {
+		m.logger.Errorf("error encoding recovery diagnostics: %v", err)
 	}
 }
 
