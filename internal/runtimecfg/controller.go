@@ -134,6 +134,11 @@ type Controller struct {
 	sendBufferGrowSamples      int
 	sendBufferShrinkSamples    int
 
+	keepAliveGrowSamples  int
+	keepAliveShrinkSamples int
+	heartbeatGrowSamples int
+	heartbeatShrinkSamples int
+
 	peerUpdatePending bool
 	peerUpdateErr     error
 
@@ -295,7 +300,11 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 		}
 	}
 
-	if c.adaptSocketBuffers(current.Policy, sample, health.degraded, &next, c.cooldownElapsed(current.Policy, now), current.Values) {
+	canAdaptTimers := c.cooldownElapsed(current.Policy, now)
+	if c.adaptConnectionTimers(current.Policy, sample, &next, canAdaptTimers, current.Values) {
+		changed = true
+	}
+	if c.adaptSocketBuffers(current.Policy, sample, health.degraded, &next, canAdaptTimers, current.Values) {
 		changed = true
 	}
 	if !changed {
@@ -411,6 +420,111 @@ func poolHighWatermark(profile Profile, sample Telemetry) float64 {
 	default:
 		return 0.80
 	}
+}
+
+const (
+	timerGrowthSamplesToApply = 3
+	timerReductionSamplesToApply = 8
+)
+
+// adaptConnectionTimers only lengthens timers in response to elevated RTT and
+// variation, then cautiously returns them toward their immutable startup
+// baselines after sustained healthy observations. It never shortens below the
+// configured startup values, and invalid RTT samples cannot change timers.
+func (c *Controller) adaptConnectionTimers(policy Policy, sample Telemetry, next *Values, canApply bool, current Values) bool {
+	if !sample.RTTValid || sample.RTT <= 0 {
+		c.resetTimerSamples()
+		return false
+	}
+	keepAliveTarget := current.KeepAlive
+	heartbeatTarget := current.Heartbeat
+	rttBudget := sample.RTT*3 + sample.RTTVariation*2
+	if rttBudget > keepAliveTarget {
+		keepAliveTarget = rttBudget
+	}
+	heartbeatBudget := sample.RTT*4 + sample.RTTVariation*2
+	if heartbeatBudget > heartbeatTarget {
+		heartbeatTarget = heartbeatBudget
+	}
+	keepAliveTarget = clampDuration(keepAliveTarget, current.BaseValues.KeepAlive, policy.MinKeepAlive, policy.MaxKeepAlive)
+	heartbeatTarget = clampDuration(heartbeatTarget, current.BaseValues.Heartbeat, policy.MinHeartbeat, policy.MaxHeartbeat)
+
+	changed := false
+	next.KeepAlive, changed = adaptTimerValue(current.KeepAlive, keepAliveTarget, current.BaseValues.KeepAlive, canApply, &c.keepAliveGrowSamples, &c.keepAliveShrinkSamples)
+	if next.KeepAlive != current.KeepAlive {
+		changed = true
+	}
+	next.Heartbeat, _ = adaptTimerValue(current.Heartbeat, heartbeatTarget, current.BaseValues.Heartbeat, canApply, &c.heartbeatGrowSamples, &c.heartbeatShrinkSamples)
+	if next.Heartbeat != current.Heartbeat {
+		changed = true
+	}
+	return changed
+}
+
+func clampDuration(value, baseline, minimum, maximum time.Duration) time.Duration {
+	if value < baseline {
+		value = baseline
+	}
+	if value < minimum {
+		value = minimum
+	}
+	if value > maximum {
+		value = maximum
+	}
+	return value
+}
+
+func adaptTimerValue(current, target, baseline time.Duration, canApply bool, growSamples, shrinkSamples *int) (time.Duration, bool) {
+	if target > current+current/4 {
+		*shrinkSamples = 0
+		if !canApply {
+			*growSamples = 0
+			return current, false
+		}
+		*growSamples++
+		if *growSamples < timerGrowthSamplesToApply {
+			return current, false
+		}
+		step := current + maxDuration(current/4, time.Second)
+		if step > target {
+			step = target
+		}
+		*growSamples = 0
+		return step, step != current
+	}
+	if current > baseline && target < current-current/4 {
+		*growSamples = 0
+		if !canApply {
+			*shrinkSamples = 0
+			return current, false
+		}
+		*shrinkSamples++
+		if *shrinkSamples < timerReductionSamplesToApply {
+			return current, false
+		}
+		step := current - maxDuration(current/10, time.Second)
+		if step < target {
+			step = target
+		}
+		if step < baseline {
+			step = baseline
+		}
+		*shrinkSamples = 0
+		return step, step != current
+	}
+	*growSamples = 0
+	*shrinkSamples = 0
+	return current, false
+}
+
+func maxDuration(left, right time.Duration) time.Duration {
+	if left > right { return left }
+	return right
+}
+
+func (c *Controller) resetTimerSamples() {
+	c.keepAliveGrowSamples, c.keepAliveShrinkSamples = 0, 0
+	c.heartbeatGrowSamples, c.heartbeatShrinkSamples = 0, 0
 }
 
 const (
@@ -615,6 +729,7 @@ func (c *Controller) applyPeerValuesAsync(values Values) {
 }
 
 func (c *Controller) resetBufferSamples() {
+	c.resetTimerSamples()
 	c.receiveBufferGrowSamples = 0
 	c.receiveBufferShrinkSamples = 0
 	c.sendBufferGrowSamples = 0
