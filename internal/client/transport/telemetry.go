@@ -40,3 +40,9 @@ func sampleTransportTelemetry(manager *runtimecfg.Manager, demand float64) runti
 	collector.SetConnectionDemand(demand)
 	return collector.Snapshot(time.Now())
 }
+
+func updateActiveStreams(manager *runtimecfg.Manager, delta int) {
+	if manager != nil {
+		manager.Telemetry().AddActiveStreams(delta)
+	}
+}
