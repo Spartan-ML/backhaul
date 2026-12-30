@@ -81,3 +81,73 @@ func TestEndpointSelectorDeduplicatesAndCapsAddresses(t *testing.T) {
 		t.Fatalf("endpoint order/deduplication = %#v", got[:2])
 	}
 }
+
+
+func TestEndpointSelectorIgnoresSupersededAttemptResults(t *testing.T) {
+	selector := NewEndpointSelector([]string{"primary:3080", "backup:3080"})
+	now := time.Now()
+
+	first, ok := selector.selectAttemptAt(now)
+	if !ok || first.Address != "primary:3080" {
+		t.Fatalf("first attempt = %#v, %v; want primary", first, ok)
+	}
+	if !selector.CompleteFailure(first, now) {
+		t.Fatal("first attempt failure was not recorded")
+	}
+
+	recovery, ok := selector.selectAttemptAt(now.Add(time.Second))
+	if !ok || recovery.Address != "primary:3080" {
+		t.Fatalf("recovery attempt = %#v, %v; want primary", recovery, ok)
+	}
+	if !selector.CompleteSuccess(recovery) {
+		t.Fatal("recovery success was not recorded")
+	}
+
+	if selector.CompleteFailure(first, now.Add(2*time.Second)) {
+		t.Fatal("superseded failure changed recovered endpoint health")
+	}
+	if selector.CompleteSuccess(first) {
+		t.Fatal("superseded success was accepted")
+	}
+	if got, ok := selector.selectAt(now.Add(2 * time.Second)); !ok || got != "primary:3080" {
+		t.Fatalf("endpoint after stale completions = %q, %v; want recovered primary", got, ok)
+	}
+}
+
+func TestEndpointSelectorIgnoresCancelledAttemptCompletion(t *testing.T) {
+	selector := NewEndpointSelector([]string{"primary:3080", "backup:3080"})
+	attempt, ok := selector.selectAttemptAt(time.Now())
+	if !ok {
+		t.Fatal("expected initial endpoint attempt")
+	}
+	selector.ReleaseAttempt(attempt)
+	if selector.CompleteSuccess(attempt) {
+		t.Fatal("cancelled endpoint attempt success was accepted")
+	}
+	if selector.CompleteFailure(attempt, time.Now()) {
+		t.Fatal("cancelled endpoint attempt failure was accepted")
+	}
+	if got, ok := selector.selectAt(time.Now()); !ok || got != "primary:3080" {
+		t.Fatalf("endpoint after cancelled completion = %q, %v; want primary", got, ok)
+	}
+}
+
+func TestEndpointSelectorRejectsLateHalfOpenProbeResult(t *testing.T) {
+	selector := NewEndpointSelector([]string{"primary:3080", "backup:3080"})
+	now := time.Now()
+	selector.markFailureAt("primary:3080", now)
+
+	probe, ok := selector.selectAttemptAt(now.Add(time.Second))
+	if !ok || probe.Address != "primary:3080" {
+		t.Fatalf("half-open probe = %#v, %v; want primary", probe, ok)
+	}
+	if !selector.CompleteSuccess(probe) {
+		t.Fatal("half-open probe success was not accepted")
+	}
+	if selector.CompleteFailure(probe, now.Add(3*time.Second)) {
+		t.Fatal("late half-open probe failure overrode successful recovery")
+	}
+	if got, ok := selector.selectAt(now.Add(3 * time.Second)); !ok || got != "primary:3080" {
+		t.Fatalf("endpoint after late probe failure = %q, %v; want primary", got, ok)
+	}
+}
