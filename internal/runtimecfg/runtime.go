@@ -70,6 +70,7 @@ type Manager struct {
 	nextID      uint64
 	subscribers map[uint64]chan Snapshot
 	telemetry   *TelemetryCollector
+	peer        *PeerCoordinator
 }
 
 func NewManager(policy Policy, values Values) (*Manager, error) {
@@ -108,6 +109,39 @@ func (m *Manager) Snapshot() Snapshot {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.current
+}
+
+func (m *Manager) ValidateValues(values Values) error {
+	if m == nil {
+		return fmt.Errorf("runtime settings manager is nil")
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return validateValues(m.current.Policy, values)
+}
+
+// PeerCoordinator returns the manager-scoped authenticated peer update
+// coordinator. Transports attach it only after their control channel handshake.
+func (m *Manager) PeerCoordinator() *PeerCoordinator {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.peer == nil {
+		m.peer = newPeerCoordinator(m)
+	}
+	return m.peer
+}
+
+// ApplyPeerValues applies runtime settings only after the authenticated peer
+// accepts the shared settings and the local revision can still be committed.
+func (m *Manager) ApplyPeerValues(ctx context.Context, values Values) error {
+	coordinator := m.PeerCoordinator()
+	if coordinator == nil {
+		return ErrPeerUnavailable
+	}
+	return coordinator.Apply(ctx, values)
 }
 
 func (m *Manager) UpdateValues(values Values) (Snapshot, error) {
