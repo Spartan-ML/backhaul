@@ -20,16 +20,34 @@ func updatePoolConnection(manager *runtimecfg.Manager, counter *int32, delta int
 
 // beginDialTelemetry records one pool dial attempt and returns callbacks for
 // marking establishment successful or recording its failure exactly once.
-func beginDialTelemetry(manager *runtimecfg.Manager) (markSuccess func(), recordFailure func()) {
-	if manager == nil {
-		return func() {}, func() {}
+func beginDialTelemetry(manager *runtimecfg.Manager, gates ...*recoveryGate) (markSuccess func(), recordFailure func()) {
+	var gate *recoveryGate
+	if len(gates) > 0 {
+		gate = gates[0]
 	}
-	collector := manager.Telemetry()
-	collector.RecordDialAttempt()
+	var collector *runtimecfg.TelemetryCollector
+	if manager != nil {
+		collector = manager.Telemetry()
+		collector.RecordDialAttempt()
+	}
 	succeeded := false
-	return func() { succeeded = true }, func() {
+	return func() {
+		if succeeded {
+			return
+		}
+		succeeded = true
+		if gate != nil {
+			gate.recordSuccess()
+		}
+	}, func() {
 		if !succeeded {
-			collector.RecordDialFailure()
+			succeeded = true
+			if collector != nil {
+				collector.RecordDialFailure()
+			}
+			if gate != nil {
+				gate.recordFailure(time.Now())
+			}
 		}
 	}
 }
