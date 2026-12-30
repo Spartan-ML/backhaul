@@ -471,7 +471,7 @@ func (c *PeerCoordinator) Apply(ctx context.Context, values Values) error {
 		// Confirmation may have reached the peer even when its response was
 		// lost. Retry idempotently; do not overwrite concurrent local changes
 		// or guess whether the remote side committed after an ambiguous timeout.
-		if retryErr := c.sendMessage(PeerMessage{Kind: "confirm", ID: id}); retryErr == nil {
+		if retryErr := c.sendMessageForSession(PeerMessage{Kind: "confirm", ID: id}, session); retryErr == nil {
 			if retryErr = c.waitResponse(ctx, responses, "finalized"); retryErr == nil {
 				return nil
 			}
