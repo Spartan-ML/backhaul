@@ -36,6 +36,11 @@ type Policy struct {
 	Cooldown         time.Duration
 }
 
+// Values are the effective runtime settings consumed by transport workers.
+ // PoolTarget and RetryInterval are consumed by client-side pool/retry loops.
+ // Heartbeat is observed by active server heartbeat loops. KeepAlive and the
+ // socket tuning fields are applied when a new socket is created; changing them
+ // does not mutate options on sockets that are already open.
 type Values struct {
 	PoolTarget          int
 	RetryInterval       time.Duration
@@ -46,10 +51,14 @@ type Values struct {
 	MSS                 int
 }
 
+// Snapshot separates the immutable startup baseline from the effective values.
+// Policy bounds changes to Values; adaptive controllers may update Values without
+// changing BaseValues. BaseValues remains fixed for the lifetime of a Manager.
 type Snapshot struct {
-	Revision uint64
-	Policy   Policy
-	Values   Values
+	Revision   uint64
+	Policy     Policy
+	BaseValues Values
+	Values     Values
 }
 
 var ErrRevisionConflict = errors.New("runtime settings revision conflict")
@@ -72,7 +81,7 @@ func NewManager(policy Policy, values Values) (*Manager, error) {
 		return nil, err
 	}
 	return &Manager{
-		current:     Snapshot{Revision: 1, Policy: policy, Values: values},
+		current:     Snapshot{Revision: 1, Policy: policy, BaseValues: values, Values: values},
 		subscribers: make(map[uint64]chan Snapshot),
 	}, nil
 }
@@ -116,6 +125,27 @@ func (m *Manager) UpdateValuesAtRevision(expectedRevision uint64, values Values)
 	return m.current, nil
 }
 
+// ResetValuesAtRevision restores the manager's effective values to the
+// immutable startup baseline. The revision guard prevents a stale recovery or
+// administrative action from overwriting a newer runtime update.
+func (m *Manager) ResetValuesAtRevision(expectedRevision uint64) (Snapshot, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.current.Revision != expectedRevision {
+		return m.current, ErrRevisionConflict
+	}
+	if err := validateValues(m.current.Policy, m.current.BaseValues); err != nil {
+		return Snapshot{}, fmt.Errorf("startup baseline is outside current policy: %w", err)
+	}
+	if m.current.Values == m.current.BaseValues {
+		return m.current, nil
+	}
+	m.current.Revision++
+	m.current.Values = m.current.BaseValues
+	m.publishLocked()
+	return m.current, nil
+}
+
 func (m *Manager) UpdatePolicy(policy Policy) (Snapshot, error) {
 	if policy.Profile == "" {
 		policy.Profile = ProfileBalanced
@@ -125,6 +155,9 @@ func (m *Manager) UpdatePolicy(policy Policy) (Snapshot, error) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := validateValues(policy, m.current.BaseValues); err != nil {
+		return Snapshot{}, fmt.Errorf("new policy excludes startup baseline values: %w", err)
+	}
 	if err := validateValues(policy, m.current.Values); err != nil {
 		return Snapshot{}, fmt.Errorf("new policy excludes current runtime values: %w", err)
 	}
