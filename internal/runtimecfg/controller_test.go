@@ -363,6 +363,82 @@ func TestControllerDoesNotResizeMultiplexedPoolWithoutPeerCapacity(t *testing.T)
 	}
 }
 
+func TestControllerKeepsRetryAdaptationForMUXButDoesNotResizeSessions(t *testing.T) {
+	manager := controllerManager(t, ProfileBalanced, 8, 0)
+	controller := NewController(manager)
+	now := time.Unix(680, 0)
+
+	sample := healthyTelemetry(8, 5)
+	sample.Multiplexed = true
+	sample.ActiveStreams = 32
+	sample.RTT = 600 * time.Millisecond
+
+	if _, changed, err := controller.ObserveAt(sample, now); err != nil || changed {
+		t.Fatalf("first degraded MUX sample changed settings: changed=%v err=%v", changed, err)
+	}
+	updated, changed, err := controller.ObserveAt(sample, now.Add(10*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed || updated.Values.RetryInterval <= testValues().RetryInterval {
+		t.Fatalf("MUX retry interval did not back off: %#v", updated)
+	}
+	if updated.Values.PoolTarget != testValues().PoolTarget {
+		t.Fatalf("MUX session pool changed despite unknown peer stream capacity: %#v", updated.Values)
+	}
+}
+
+func TestControllerHonorsCooldownBeforeSeverePoolReduction(t *testing.T) {
+	policy := testPolicy()
+	policy.Cooldown = 60 * time.Second
+	values := testValues()
+	manager, err := NewManager(policy, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller := NewController(manager)
+	now := time.Unix(690, 0)
+
+	baseline := healthyTelemetry(2, 1)
+	if _, _, err := controller.ObserveAt(baseline, now); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := uint64(1); i <= 5; i++ {
+		sample := healthyTelemetry(2, 1)
+		sample.DialAttempts = i * 4
+		sample.DialFailures = i * 3
+		updated, changed, err := controller.ObserveAt(sample, now.Add(time.Duration(i)*10*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 2 && (!changed || updated.Values.RetryInterval <= values.RetryInterval) {
+			t.Fatalf("initial severe health did not back off retry interval: %#v", updated)
+		}
+		if i >= 3 && updated.Values.PoolTarget != values.PoolTarget {
+			t.Fatalf("pool target changed inside cooldown on observation %d: %#v", i, updated.Values)
+		}
+	}
+	updated, changed, err := controller.ObserveAt(
+		Telemetry{
+			ActiveConnections: 2,
+			ConnectionDemand:  1,
+			DemandValid:       true,
+			DialAttempts:      24,
+			DialFailures:      18,
+			RTT:               80 * time.Millisecond,
+			RTTValid:          true,
+		},
+		now.Add(80*time.Second),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed || updated.Values.PoolTarget != values.PoolTarget-1 {
+		t.Fatalf("severe pool reduction did not resume after cooldown: %#v", updated)
+	}
+}
+
 func TestControllerTreatsCounterResetAsNewBaseline(t *testing.T) {
 	manager := controllerManager(t, ProfileBalanced, 8, 0)
 	controller := NewController(manager)
