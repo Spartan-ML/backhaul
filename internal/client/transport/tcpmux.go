@@ -518,7 +518,7 @@ func (c *TcpMuxTransport) channelHandler() {
 }
 
 func (c *TcpMuxTransport) tunnelDialer() {
-	markDialSuccess, recordDialFailure := beginDialTelemetry(c.config.RuntimeSettings, &c.recovery)
+	
 	defer recordDialFailure()
 	c.logger.Debugf("initiating new tunnel connection to address %s", c.config.RemoteAddr)
 
@@ -529,6 +529,8 @@ func (c *TcpMuxTransport) tunnelDialer() {
 		c.logger.Debug("no healthy remote endpoint is currently eligible")
 		return
 	}
+	markDialSuccess, recordDialFailure := beginDialTelemetry(c.config.RuntimeSettings, &c.recovery)
+	defer recordDialFailure()
 	endpointEstablished := false
 	defer func() {
 		if !endpointEstablished && c.config.EndpointSelector != nil {
