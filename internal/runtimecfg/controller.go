@@ -37,6 +37,8 @@ type Telemetry struct {
 	InterfaceDropRate     float64
 	InterfaceDropValid    bool
 	InterfacePackets      uint64
+	PeerHostMetrics       HostMetrics
+	PeerHostMetricsValid  bool
 	ConnectionDemand      float64
 	DemandValid            bool
 	DialAttempts           uint64
@@ -303,8 +305,16 @@ type networkHealth struct {
 
 func evaluateNetworkHealth(profile Profile, sample Telemetry, rates counterRates) networkHealth {
 	rttLimit, variationLimit := rttThresholds(profile)
-	tcpNetworkValid := sample.TCPRetransmitValid && sample.TCPOutSegments >= minHostNetworkSamples
-	interfaceNetworkValid := sample.InterfaceDropValid && sample.InterfacePackets >= minHostNetworkSamples
+	tcpRetransmitRate, tcpNetworkValid := maxHostNetworkRate(
+		sample.TCPRetransmitRate, sample.TCPRetransmitValid, sample.TCPOutSegments,
+		sample.PeerHostMetrics.TCPRetransmitRate, sample.PeerHostMetrics.TCPRetransmitValid, sample.PeerHostMetrics.TCPOutSegments,
+		sample.PeerHostMetricsValid,
+	)
+	interfaceDropRate, interfaceNetworkValid := maxHostNetworkRate(
+		sample.InterfaceDropRate, sample.InterfaceDropValid, sample.InterfacePackets,
+		sample.PeerHostMetrics.InterfaceDropRate, sample.PeerHostMetrics.InterfaceDropValid, sample.PeerHostMetrics.InterfacePackets,
+		sample.PeerHostMetricsValid,
+	)
 	health := networkHealth{
 		known: sample.RTTValid || rates.dialValid || rates.probeValid || tcpNetworkValid || interfaceNetworkValid,
 	}
@@ -318,18 +328,18 @@ func evaluateNetworkHealth(profile Profile, sample Telemetry, rates counterRates
 	if rates.probeValid && rates.probeFailureRate >= 0.5 {
 		health.degraded = true
 	}
-	if tcpNetworkValid && sample.TCPRetransmitRate >= tcpRetransmitDegradedRate {
+	if tcpNetworkValid && tcpRetransmitRate >= tcpRetransmitDegradedRate {
 		health.degraded = true
 	}
-	if interfaceNetworkValid && sample.InterfaceDropRate >= interfaceDropDegradedRate {
+	if interfaceNetworkValid && interfaceDropRate >= interfaceDropDegradedRate {
 		health.degraded = true
 	}
 
 	health.severe =
 		(rates.dialValid && rates.dialAttempts >= 3 && rates.dialFailureRate >= 0.5) ||
 			(rates.probeValid && rates.probeAttempts >= 3 && rates.probeFailureRate >= 0.75) ||
-			(tcpNetworkValid && sample.TCPRetransmitRate >= tcpRetransmitSevereRate) ||
-			(interfaceNetworkValid && sample.InterfaceDropRate >= interfaceDropSevereRate)
+			(tcpNetworkValid && tcpRetransmitRate >= tcpRetransmitSevereRate) ||
+			(interfaceNetworkValid && interfaceDropRate >= interfaceDropSevereRate)
 	return health
 }
 
@@ -345,8 +355,27 @@ func rttThresholds(profile Profile) (time.Duration, time.Duration) {
 }
 
 func hostResourcePressure(sample Telemetry) bool {
-	return (sample.HostCPUValid && sample.HostCPUPercent >= hostCPUHighWatermark) ||
+	localPressure := (sample.HostCPUValid && sample.HostCPUPercent >= hostCPUHighWatermark) ||
 		(sample.HostMemoryValid && sample.HostMemoryUsedPercent >= hostMemoryHighWatermark)
+	if localPressure {
+		return true
+	}
+	return sample.PeerHostMetricsValid &&
+		((sample.PeerHostMetrics.HostCPUValid && sample.PeerHostMetrics.HostCPUPercent >= hostCPUHighWatermark) ||
+			(sample.PeerHostMetrics.HostMemoryValid && sample.PeerHostMetrics.HostMemoryUsedPercent >= hostMemoryHighWatermark))
+}
+
+func maxHostNetworkRate(localRate float64, localValid bool, localSamples uint64, peerRate float64, peerValid bool, peerSamples uint64, peerFresh bool) (float64, bool) {
+	valid := localValid && localSamples >= minHostNetworkSamples
+	rate := 0.0
+	if valid {
+		rate = localRate
+	}
+	if peerFresh && peerValid && peerSamples >= minHostNetworkSamples && (!valid || peerRate > rate) {
+		rate = peerRate
+		valid = true
+	}
+	return rate, valid
 }
 
 func poolHighWatermark(profile Profile, sample Telemetry) float64 {
@@ -422,6 +451,13 @@ func validateTelemetry(sample Telemetry) error {
 		(sample.TCPRetransmitValid && (!finiteNonNegative(sample.TCPRetransmitRate))) ||
 		(sample.InterfaceDropValid && (!finiteNonNegative(sample.InterfaceDropRate))) {
 		return fmt.Errorf("invalid transport telemetry")
+	}
+	if sample.PeerHostMetricsValid {
+		if err := validateHostMetrics(sample.PeerHostMetrics); err != nil {
+			return fmt.Errorf("invalid peer host telemetry: %w", err)
+		}
+	} else if sample.PeerHostMetrics != (HostMetrics{}) {
+		return fmt.Errorf("peer host telemetry must be fresh before it can be observed")
 	}
 	if sample.ThroughputValid && sample.SampleInterval <= 0 {
 		return fmt.Errorf("valid throughput telemetry requires a positive sample interval")
