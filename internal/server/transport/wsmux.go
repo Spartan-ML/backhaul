@@ -217,9 +217,9 @@ func (s *WsMuxTransport) channelHandler() {
 
 	detachPeer := func() {}
 	if manager := s.config.RuntimeSettings; manager != nil {
-		detachPeer = manager.PeerCoordinator().Attach(func(payload []byte) error {
+		detachPeer = manager.PeerCoordinator().AttachWithCapabilities(func(payload []byte) error {
 			return utils.SendWebSocketControlPayloadLocked(&s.controlWriteMu, controlChannel, websocket.BinaryMessage, utils.SG_RuntimeUpdate, payload)
-		})
+		}, runtimecfg.PeerCapabilities{ProtocolVersion: runtimecfg.PeerProtocolVersionV2, MuxCapacity: s.config.MuxCon})
 	}
 	defer detachPeer()
 	heartbeatInterval := effectiveHeartbeatInterval(s.config.Heartbeat)
@@ -365,7 +365,7 @@ func (s *WsMuxTransport) tunnelListener() {
 
 			responseHeader := http.Header{}
 			if r.URL.Path == "/channel" && s.config.RuntimeSettings != nil {
-				responseHeader.Set("X-Backhaul-Runtime-Protocol", "1")
+				responseHeader.Set("X-Backhaul-Runtime-Protocol", "2")
 			}
 			conn, err := upgrader.Upgrade(w, r, responseHeader)
 			if err != nil {
