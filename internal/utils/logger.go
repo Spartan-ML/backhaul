@@ -3,6 +3,7 @@ package utils
 import (
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/sirupsen/logrus"
@@ -16,8 +17,14 @@ func (f *CustomFormatter) Format(entry *logrus.Entry) ([]byte, error) {
 	level := strings.ToUpper(entry.Level.String())
 	coloredLevel := f.colorize(entry.Level, level)
 
-	logMessage := fmt.Sprintf("%s [%s] %s\n", timestamp, coloredLevel, entry.Message)
-
+	logMessage := fmt.Sprintf("%s [%s] %s", timestamp, coloredLevel, entry.Message)
+	if len(entry.Data) > 0 {
+		keys := make([]string, 0, len(entry.Data))
+		for key := range entry.Data { keys = append(keys, key) }
+		sort.Strings(keys)
+		for _, key := range keys { logMessage += fmt.Sprintf(" %s=%q", key, fmt.Sprint(entry.Data[key])) }
+	}
+	logMessage += "\n"
 	return []byte(logMessage), nil
 }
 
