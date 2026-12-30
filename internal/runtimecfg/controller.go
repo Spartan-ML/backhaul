@@ -120,7 +120,8 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 			highThreshold = 0.90
 		} else if current.Policy.Profile == ProfileThroughput {
 			highThreshold = 0.70
-			if (sample.ThroughputValid || sample.ThroughputBPS > 0) && sample.ThroughputBPS >= 10<<20 {
+			// The profile threshold is 10 MiB/s expressed in bits per second.
+			if (sample.ThroughputValid || sample.ThroughputBPS > 0) && sample.ThroughputBPS >= 80<<20 {
 				highThreshold = 0.60
 			}
 		}
