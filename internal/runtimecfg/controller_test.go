@@ -562,6 +562,10 @@ func TestControllerSeverelyShrinksIdleMUXPoolWithKnownCapacity(t *testing.T) {
 	policy := testPolicy()
 	policy.Cooldown = 0
 	values := testValues()
+	// Prevent retry backoff from changing the runtime revision and resetting
+	// severe-failure hysteresis before the MUX pool reduction can be observed.
+	policy.MinRetryInterval = values.RetryInterval
+	policy.MaxRetryInterval = values.RetryInterval
 	manager, err := NewManager(policy, values)
 	if err != nil {
 		t.Fatal(err)
