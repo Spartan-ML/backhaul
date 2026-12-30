@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/musix/backhaul/internal/runtimecfg"
+	"github.com/sirupsen/logrus"
 )
 
 // updatePoolConnection keeps the legacy local pool gauge and the shared
@@ -20,11 +21,7 @@ func updatePoolConnection(manager *runtimecfg.Manager, counter *int32, delta int
 
 // beginDialTelemetry records one pool dial attempt and returns callbacks for
 // marking establishment successful or recording its failure exactly once.
-func beginDialTelemetry(manager *runtimecfg.Manager, gates ...*recoveryGate) (markSuccess func(), recordFailure func()) {
-	var gate *recoveryGate
-	if len(gates) > 0 {
-		gate = gates[0]
-	}
+func beginDialTelemetry(manager *runtimecfg.Manager, gate *recoveryGate, logger *logrus.Logger, transport string) (markSuccess func(), recordFailure func()) {
 	var collector *runtimecfg.TelemetryCollector
 	if manager != nil {
 		collector = manager.Telemetry()
@@ -37,7 +34,11 @@ func beginDialTelemetry(manager *runtimecfg.Manager, gates ...*recoveryGate) (ma
 		}
 		succeeded = true
 		if gate != nil {
+			previous := gate.diagnostics(time.Now())
 			gate.recordSuccess()
+			if previous.ConsecutiveFailures > 0 && logger != nil {
+				logger.WithFields(logrus.Fields{"event":"pool_recovery_reset","transport":transport,"previous_failures":previous.ConsecutiveFailures}).Info("pool recovery backoff cleared after successful connection")
+			}
 		}
 	}, func() {
 		if !succeeded {
@@ -47,6 +48,16 @@ func beginDialTelemetry(manager *runtimecfg.Manager, gates ...*recoveryGate) (ma
 			}
 			if gate != nil {
 				gate.recordFailure(time.Now(), manager)
+			}
+			if logger != nil {
+				fields := logrus.Fields{"event":"pool_dial_failed","transport":transport}
+				if gate != nil {
+					snapshot := gate.diagnostics(time.Now())
+					fields["consecutive_failures"] = snapshot.ConsecutiveFailures
+					fields["backoff_ms"] = snapshot.BackoffMS
+					fields["next_attempt_in_ms"] = snapshot.NextAttemptInMS
+				}
+				logger.WithFields(fields).Warn("tunnel pool dial failed")
 			}
 		}
 	}
