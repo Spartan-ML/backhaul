@@ -2,6 +2,8 @@ package runtimecfg
 
 import (
 	"context"
+
+	"github.com/musix/backhaul/config"
 	"errors"
 	"testing"
 	"time"
@@ -279,5 +281,27 @@ func TestManagerValidatesAdaptiveSocketBufferBounds(t *testing.T) {
 		if _, err := NewManager(candidate, testValues()); err == nil {
 			t.Fatalf("invalid adaptive socket-buffer bounds case %d was accepted", i)
 		}
+	}
+}
+
+func TestClientValuesPreserveSharedHeartbeatBaseline(t *testing.T) {
+	policy := testPolicy()
+	values := ClientValues(config.ClientConfig{
+		ConnectionPool: 4,
+		RetryInterval:  3,
+		Keepalive:      75,
+	}, policy)
+	if values.Heartbeat != 40*time.Second {
+		t.Fatalf("default client heartbeat = %s, want 40s to match the server default", values.Heartbeat)
+	}
+
+	policy.MinHeartbeat = 60 * time.Second
+	values = ClientValues(config.ClientConfig{
+		ConnectionPool: 4,
+		RetryInterval:  3,
+		Keepalive:      75,
+	}, policy)
+	if values.Heartbeat != policy.MinHeartbeat {
+		t.Fatalf("client heartbeat below runtime policy minimum: got %s, want %s", values.Heartbeat, policy.MinHeartbeat)
 	}
 }
