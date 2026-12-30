@@ -11,6 +11,8 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	"github.com/musix/backhaul/internal/runtimecfg"
 )
 
 func testServerCertificate(t *testing.T) tls.Certificate {
@@ -110,5 +112,24 @@ func TestCompleteServerTLSHandshakeRejectsNonTLSConnection(t *testing.T) {
 
 	if _, err := completeServerTLSHandshake(context.Background(), server); err == nil {
 		t.Fatal("non-TLS connection was accepted as an authenticated tunnel")
+	}
+}
+
+func TestControlHandshakeAdvertisesRuntimeProtocolV2(t *testing.T) {
+	if got := controlHandshakeCapability(nil); got != utils.SG_Chan {
+		t.Fatalf("legacy control handshake capability = %d, want %d", got, utils.SG_Chan)
+	}
+
+	policy := runtimecfg.DefaultPolicy()
+	values := runtimecfg.Values{
+		PoolTarget: 1, RetryInterval: time.Second,
+		KeepAlive: 30 * time.Second, Heartbeat: 30 * time.Second,
+	}
+	manager, err := runtimecfg.NewManager(policy, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := controlHandshakeCapability(manager); got != utils.SG_RuntimeUpdateV2 {
+		t.Fatalf("runtime control handshake capability = %d, want %d", got, utils.SG_RuntimeUpdateV2)
 	}
 }
