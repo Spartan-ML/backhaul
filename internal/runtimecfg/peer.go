@@ -57,6 +57,7 @@ type PeerCoordinator struct {
 	mu      sync.Mutex
 	send    func([]byte) error
 	ready   bool
+	readyCh chan struct{}
 	session uint64
 	waiting map[string]chan PeerMessage
 	inbound map[string]*peerTransaction
@@ -80,16 +81,24 @@ func (c *PeerCoordinator) Attach(send func([]byte) error) func() {
 		return func() {}
 	}
 	c.mu.Lock()
+	if c.readyCh != nil {
+		close(c.readyCh)
+	}
 	c.session++
 	session := c.session
 	c.send = send
 	c.ready = false
+	c.readyCh = make(chan struct{})
 	c.mu.Unlock()
 	return func() {
 		c.mu.Lock()
 		if c.session == session {
 			c.send = nil
 			c.ready = false
+			if c.readyCh != nil {
+				close(c.readyCh)
+				c.readyCh = nil
+			}
 		}
 		c.mu.Unlock()
 	}
@@ -102,6 +111,49 @@ func (c *PeerCoordinator) Connected() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.send != nil && c.ready
+}
+
+func (c *PeerCoordinator) waitReady(ctx context.Context) error {
+	waitCtx, cancel := context.WithTimeout(ctx, PeerOperationTimeout)
+	defer cancel()
+
+	for {
+		c.mu.Lock()
+		if c.send == nil {
+			c.mu.Unlock()
+			return ErrPeerUnavailable
+		}
+		if c.ready {
+			c.mu.Unlock()
+			return nil
+		}
+		readyCh := c.readyCh
+		c.mu.Unlock()
+		if readyCh == nil {
+			return ErrPeerUnavailable
+		}
+
+		select {
+		case <-waitCtx.Done():
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return ErrPeerUnavailable
+		case <-readyCh:
+			// Re-check the current session and readiness under the lock.
+		}
+	}
+}
+
+func (c *PeerCoordinator) markReadyLocked() {
+	if c.ready {
+		return
+	}
+	c.ready = true
+	if c.readyCh != nil {
+		close(c.readyCh)
+		c.readyCh = nil
+	}
 }
 
 // StartHandshake advertises peer protocol support over the authenticated
@@ -239,6 +291,9 @@ func (c *PeerCoordinator) Apply(ctx context.Context, values Values) error {
 	ctx, cancel := context.WithTimeout(ctx, PeerOperationTimeout*5)
 	defer cancel()
 
+	if err := c.waitReady(ctx); err != nil {
+		return err
+	}
 	if err := c.manager.ValidateValues(values); err != nil {
 		return err
 	}
@@ -334,7 +389,7 @@ func (c *PeerCoordinator) HandleMessage(payload []byte) error {
 		c.mu.Lock()
 		ready := c.send != nil
 		if ready {
-			c.ready = true
+			c.markReadyLocked()
 		}
 		c.mu.Unlock()
 		if !ready {
@@ -347,7 +402,7 @@ func (c *PeerCoordinator) HandleMessage(payload []byte) error {
 			c.mu.Unlock()
 			return ErrPeerUnavailable
 		}
-		c.ready = true
+		c.markReadyLocked()
 		c.mu.Unlock()
 		return nil
 
