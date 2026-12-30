@@ -35,11 +35,28 @@ type TelemetryCollector struct {
 	lastSampleAt   time.Time
 	lastSampleReceived uint64
 	lastSampleSent     uint64
+
+	hostMetricsMu sync.RWMutex
+	hostSampler   hostMetricsSampler
+	hostMetrics   HostMetrics
 }
 
 // NewTelemetryCollector creates an empty transport telemetry collector.
 func NewTelemetryCollector() *TelemetryCollector {
 	return &TelemetryCollector{}
+}
+
+// SampleHostMetrics refreshes system-wide CPU, memory, TCP retransmission,
+// and interface-drop counters. Unsupported operating-system counters remain
+// invalid rather than being reported as zero.
+func (c *TelemetryCollector) SampleHostMetrics() {
+	if c == nil {
+		return
+	}
+	metrics := c.hostSampler.sample()
+	c.hostMetricsMu.Lock()
+	c.hostMetrics = metrics
+	c.hostMetricsMu.Unlock()
 }
 
 func (c *TelemetryCollector) RecordDialAttempt() {
@@ -204,6 +221,20 @@ func (c *TelemetryCollector) Snapshot(at time.Time) Telemetry {
 		BytesReceived:     receivedBytes,
 		BytesSent:         sentBytes,
 	}
+
+	c.hostMetricsMu.RLock()
+	hostMetrics := c.hostMetrics
+	c.hostMetricsMu.RUnlock()
+	sample.HostCPUPercent = hostMetrics.HostCPUPercent
+	sample.HostCPUValid = hostMetrics.HostCPUValid
+	sample.HostMemoryUsedPercent = hostMetrics.HostMemoryUsedPercent
+	sample.HostMemoryValid = hostMetrics.HostMemoryValid
+	sample.TCPRetransmitRate = hostMetrics.TCPRetransmitRate
+	sample.TCPRetransmitValid = hostMetrics.TCPRetransmitValid
+	sample.TCPOutSegments = hostMetrics.TCPOutSegments
+	sample.InterfaceDropRate = hostMetrics.InterfaceDropRate
+	sample.InterfaceDropValid = hostMetrics.InterfaceDropValid
+	sample.InterfacePackets = hostMetrics.InterfacePackets
 
 	c.sampleMu.Lock()
 	if !c.lastSampleAt.IsZero() && at.After(c.lastSampleAt) {
