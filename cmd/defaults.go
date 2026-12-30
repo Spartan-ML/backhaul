@@ -63,6 +63,12 @@ func applyDefaults(cfg *config.Config) {
 	if cfg.Runtime.MaxHeartbeat == 0 {
 		cfg.Runtime.MaxHeartbeat = defaultRuntimeMaxHeart
 	}
+	if cfg.Runtime.MinSocketBufferSize == 0 {
+		cfg.Runtime.MinSocketBufferSize = defaultRuntimeMinSocketBuffer
+	}
+	if cfg.Runtime.MaxSocketBufferSize == 0 {
+		cfg.Runtime.MaxSocketBufferSize = defaultRuntimeMaxSocketBuffer
+	}
 	if cfg.Runtime.Cooldown == 0 {
 		cfg.Runtime.Cooldown = defaultRuntimeCooldown
 	}
