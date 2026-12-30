@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/musix/backhaul/internal/runtimecfg"
+	"github.com/musix/backhaul/internal/utils"
 )
 
 const serverTLSHandshakeTimeout = 15 * time.Second
@@ -196,4 +198,11 @@ func (c *TunnelUDPConn) Close() {
 		close(c.done)
 		_ = c.conn.Close()
 	})
+}
+
+func controlHandshakeCapability(manager *runtimecfg.Manager) byte {
+	if manager != nil {
+		return utils.SG_RuntimeUpdate
+	}
+	return utils.SG_Chan
 }
