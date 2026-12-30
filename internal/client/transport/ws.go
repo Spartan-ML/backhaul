@@ -269,6 +269,7 @@ func (c *WsTransport) poolMaintainer() {
 
 func (c *WsTransport) channelHandler() {
 	detachPeer := func() {}
+	defer detachPeer()
 	if manager := c.config.RuntimeSettings; manager != nil && c.peerProtocol {
 		coordinator := manager.PeerCoordinator()
 		detachPeer = coordinator.Attach(func(payload []byte) error {
@@ -280,7 +281,6 @@ func (c *WsTransport) channelHandler() {
 			return
 		}
 	}
-	defer detachPeer()
 
 	msgChan := make(chan utils.ControlMessage, 1000)
 
