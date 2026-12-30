@@ -59,6 +59,7 @@ func TestControllerUsesThroughputThresholdInBitsPerSecond(t *testing.T) {
 	policy.MaxPoolTarget = 12
 	values := testValues()
 	values.PoolTarget = 10
+	policy.MinRetryInterval = values.RetryInterval
 	manager, err := NewManager(policy, values)
 	if err != nil {
 		t.Fatal(err)
