@@ -51,6 +51,7 @@ type ServerConfig struct {
 // ClientConfig represents the configuration for the client.
 type ClientConfig struct {
 	RemoteAddr       string        `toml:"remote_addr"`
+	RemoteAddrs      []string      `toml:"remote_addrs"`
 	Transport        TransportType `toml:"transport"`
 	Token            string        `toml:"token"`
 	TokenEnv         string        `toml:"token_env"`
