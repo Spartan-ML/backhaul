@@ -507,8 +507,12 @@ func (c *UdpTransport) tunnelDialer() {
 	}
 	endpointEstablished := false
 	defer func() {
-		if !endpointEstablished && c.ctx.Err() == nil && c.config.EndpointSelector != nil {
-			c.config.EndpointSelector.MarkFailure(endpoint)
+		if !endpointEstablished && c.config.EndpointSelector != nil {
+			if c.ctx.Err() == nil {
+				c.config.EndpointSelector.MarkFailure(endpoint)
+			} else {
+				c.config.EndpointSelector.ReleaseProbe(endpoint)
+			}
 		}
 	}()
 	remoteAddrs, err := network.ResolveUDPAddrCandidatesContext(c.ctx, endpoint)
