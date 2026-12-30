@@ -99,9 +99,10 @@ func waitRetryInterval(ctx context.Context, manager *runtimecfg.Manager, fallbac
 			// Close the narrow race where a revision is published as the timer
 			// expires but its subscription event has not yet been selected.
 			if manager != nil {
-				resetTimer(manager.Snapshot().Values.RetryInterval)
-				if timer.Stop() {
-					// A changed interval reset the timer; keep waiting for it.
+				latest := manager.Snapshot().Values.RetryInterval
+				if latest > 0 && latest != interval {
+					interval = latest
+					timer.Reset(interval)
 					continue
 				}
 			}
