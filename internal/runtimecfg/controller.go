@@ -179,6 +179,8 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 			changed = next != current.Values
 		}
 
+		// Do not resize a MUX session pool from session occupancy: the remote
+		// per-session stream limit is not yet negotiated to this client.
 		if health.severe && !sample.Multiplexed && c.degradedSamples >= severeSamplesToShrink && target > current.Policy.MinPoolTarget {
 			next.PoolTarget = target - 1
 			changed = changed || next != current.Values
@@ -187,6 +189,10 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 		c.degradedSamples = 0
 		c.healthySamples++
 
+		// Non-MUX tunnels use one pool slot per active flow. MUX sessions are
+		// persistent and multiplex streams, so their session count is not a
+		// busy-slot ratio; keep their pool target unchanged until peer capacity
+		// is known.
 		if !sample.Multiplexed {
 			occupancy := float64(sample.ActiveConnections) / float64(target)
 			highThreshold := poolHighWatermark(current.Policy.Profile, sample)
@@ -294,7 +300,7 @@ func poolHighWatermark(profile Profile, sample Telemetry) float64 {
 	case ProfileLatency:
 		return 0.90
 	case ProfileThroughput:
-		// Ten MiB/s in either aggregate direction is a high-throughput signal.
+		// An aggregate throughput of ten MiB/s is a high-throughput signal.
 		if sample.ThroughputValid && sample.ThroughputBPS >= 80<<20 {
 			return 0.60
 		}
