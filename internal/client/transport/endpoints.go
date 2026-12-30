@@ -89,6 +89,10 @@ func (s *EndpointSelector) MarkSuccess(address string) {
 }
 
 func (s *EndpointSelector) MarkFailure(address string) {
+	s.markFailureAt(address, time.Now())
+}
+
+func (s *EndpointSelector) markFailureAt(address string, now time.Time) {
 	if s == nil {
 		return
 	}
@@ -107,7 +111,7 @@ func (s *EndpointSelector) MarkFailure(address string) {
 		if delay > endpointMaxCooldown {
 			delay = endpointMaxCooldown
 		}
-		endpoint.retryAt = time.Now().Add(delay)
+		endpoint.retryAt = now.Add(delay)
 		endpoint.probing = false
 		return
 	}
@@ -131,4 +135,18 @@ func selectEndpoint(primary string, selector *EndpointSelector) (string, bool) {
 		return primary, primary != ""
 	}
 	return selector.Select()
+}
+
+func (s *EndpointSelector) ReleaseProbe(address string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.endpoints {
+		if s.endpoints[i].address == address {
+			s.endpoints[i].probing = false
+			return
+		}
+	}
 }
