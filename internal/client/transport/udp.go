@@ -293,14 +293,16 @@ func (c *UdpTransport) poolMaintainer() {
 			}
 			atomic.AddInt32(&poolConnectionsSum, atomic.LoadInt32(&c.poolConnections))
 		case <-tickerLoad.C:
-			loadConnections := (int(atomic.LoadInt32(&c.loadConnections)) + 9) / 10
+			loadRequests := int(atomic.LoadInt32(&c.loadConnections))
+			loadConnections := (loadRequests + 9) / 10
+			demandRate := float64(loadRequests) / 10
 			atomic.StoreInt32(&c.loadConnections, 0)
 			poolConnectionsAvg := (int(atomic.LoadInt32(&poolConnectionsSum)) + 9) / 10
 			atomic.StoreInt32(&poolConnectionsSum, 0)
 
 			var telemetry runtimecfg.Telemetry
 			if manager != nil {
-				telemetry = sampleTransportTelemetry(manager, loadConnections)
+				telemetry = sampleTransportTelemetry(manager, demandRate)
 			}
 			if manager != nil && manager.Snapshot().Policy.Enabled {
 				if _, changed, err := controller.Observe(telemetry); err != nil {
