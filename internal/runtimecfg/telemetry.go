@@ -29,7 +29,8 @@ type TelemetryCollector struct {
 
 	sampleMu       sync.Mutex
 	lastSampleAt   time.Time
-	lastSampleByte uint64
+	lastSampleReceived uint64
+	lastSampleSent     uint64
 }
 
 // NewTelemetryCollector creates an empty transport telemetry collector.
@@ -157,28 +158,22 @@ receivedBytes := c.bytesReceived.Load()
 		BytesSent:         sentBytes,
 	}
 
-	totalBytes := receivedBytes
-	if ^uint64(0)-totalBytes < sentBytes {
-		totalBytes = ^uint64(0)
-	} else {
-		totalBytes += sentBytes
-	}
-
 	c.sampleMu.Lock()
 	if !c.lastSampleAt.IsZero() && at.After(c.lastSampleAt) {
 		elapsed := at.Sub(c.lastSampleAt)
-		if totalBytes >= c.lastSampleByte {
-			delta := totalBytes - c.lastSampleByte
-			if elapsed > 0 {
-				sample.ThroughputBPS = uint64(float64(delta) * 8 / elapsed.Seconds())
-				sample.ThroughputValid = true
-				sample.SampleInterval = elapsed
-			}
+		if receivedBytes >= c.lastSampleReceived && sentBytes >= c.lastSampleSent {
+			seconds := elapsed.Seconds()
+			sample.ReceiveThroughputBPS = uint64(float64(receivedBytes-c.lastSampleReceived) * 8 / seconds)
+			sample.SendThroughputBPS = uint64(float64(sentBytes-c.lastSampleSent) * 8 / seconds)
+			sample.ThroughputBPS = sample.ReceiveThroughputBPS + sample.SendThroughputBPS
+			sample.ThroughputValid = true
+			sample.SampleInterval = elapsed
 		}
 	}
 	if c.lastSampleAt.IsZero() || at.After(c.lastSampleAt) {
 		c.lastSampleAt = at
-		c.lastSampleByte = totalBytes
+		c.lastSampleReceived = receivedBytes
+		c.lastSampleSent = sentBytes
 	}
 	c.sampleMu.Unlock()
 
