@@ -80,8 +80,9 @@ func (s *Server) ApplyRuntimeSettings(values runtimecfg.Values) error {
 	if s.runtimeSettings == nil {
 		return fmt.Errorf("runtime settings are not configured")
 	}
-	_, err := s.runtimeSettings.UpdateValues(values)
-	return err
+	ctx, cancel := context.WithTimeout(s.ctx, runtimecfg.PeerOperationTimeout*3)
+	defer cancel()
+	return s.runtimeSettings.ApplyPeerValues(ctx, values)
 }
 
 func (s *Server) RuntimeSnapshot() (runtimecfg.Snapshot, bool) {
