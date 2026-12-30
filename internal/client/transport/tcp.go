@@ -160,7 +160,7 @@ func (c *TcpTransport) channelDialer() {
 				}
 				continue
 			}
-			tunnelTCPConn, err := security.ClientTLSConn(c.ctx, meteredRawConn, c.config.TLSConfig)
+			tunnelTCPConn, err := security.ClientTLSConn(c.ctx, rawConn, c.config.TLSConfig)
 			if err != nil {
 				c.logger.Errorf("secure control channel handshake failed: %v", err)
 				if !network.SleepContext(c.ctx, values.RetryInterval) {
