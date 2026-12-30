@@ -24,7 +24,6 @@ import (
 )
 
 type TcpTransport struct {
-	controlSupervisorStarted bool
 	config         *TcpConfig
 	parentctx      context.Context
 	ctx            context.Context
