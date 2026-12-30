@@ -496,18 +496,20 @@ func (c *PeerCoordinator) Apply(ctx context.Context, values Values) error {
 		abort()
 		return fmt.Errorf("local runtime values changed while peer update was pending: %w", err)
 	}
-	if err := c.sendMessageForSession(PeerMessage{Kind: "confirm", ID: id}, session); err != nil {
-		if rollbackErr := rollbackAllValues(c.manager, rollbackBase, localApplied.Values); rollbackErr != nil {
-			return fmt.Errorf("confirm peer runtime update: %v; local rollback failed: %w", err, rollbackErr)
+	confirmMessage := PeerMessage{Kind: "confirm", ID: id}
+	if err := c.sendMessageForSession(confirmMessage, session); err != nil {
+		// A write error cannot prove the peer did not receive the full frame.
+		// Retrying the same transaction is safe; rolling back here could split
+		// the two endpoints if the peer already finalized the first confirm.
+		if retryErr := c.sendMessageForSession(confirmMessage, session); retryErr != nil {
+			return fmt.Errorf("%w: confirmation write failed: %v; retry failed: %v", ErrPeerCommitUnconfirmed, err, retryErr)
 		}
-		abort()
-		return fmt.Errorf("confirm peer runtime update: %w", err)
 	}
 	if err := c.waitResponse(ctx, responses, "finalized"); err != nil {
 		// Confirmation may have reached the peer even when its response was
 		// lost. Retry idempotently; do not overwrite concurrent local changes
 		// or guess whether the remote side committed after an ambiguous timeout.
-		if retryErr := c.sendMessageForSession(PeerMessage{Kind: "confirm", ID: id}, session); retryErr == nil {
+		if retryErr := c.sendMessageForSession(confirmMessage, session); retryErr == nil {
 			if retryErr = c.waitResponse(ctx, responses, "finalized"); retryErr == nil {
 				return nil
 			}
