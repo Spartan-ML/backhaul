@@ -17,9 +17,11 @@ const (
 )
 
 const (
-	MaxPoolTarget       = 128
-	MaxSocketBufferSize = 64 << 20
-	MaxMSS              = 65535
+	MaxPoolTarget                  = 128
+	MaxSocketBufferSize            = 64 << 20
+	DefaultMinAdaptiveSocketBuffer = 64 << 10
+	DefaultMaxAdaptiveSocketBuffer = 8 << 20
+	MaxMSS                         = 65535
 )
 
 type Policy struct {
@@ -31,9 +33,11 @@ type Policy struct {
 	MaxRetryInterval time.Duration
 	MinKeepAlive     time.Duration
 	MaxKeepAlive     time.Duration
-	MinHeartbeat     time.Duration
-	MaxHeartbeat     time.Duration
-	Cooldown         time.Duration
+	MinHeartbeat        time.Duration
+	MaxHeartbeat        time.Duration
+	MinSocketBufferSize int
+	MaxSocketBufferSize int
+	Cooldown            time.Duration
 }
 
 // Values are the effective runtime settings consumed by transport workers.
@@ -74,9 +78,7 @@ type Manager struct {
 }
 
 func NewManager(policy Policy, values Values) (*Manager, error) {
-	if policy.Profile == "" {
-		policy.Profile = ProfileBalanced
-	}
+	policy = normalizePolicy(policy)
 	if err := validatePolicy(policy); err != nil {
 		return nil, err
 	}
@@ -202,9 +204,7 @@ func (m *Manager) ResetValuesAtRevision(expectedRevision uint64) (Snapshot, erro
 // revision. Subscribers therefore never observe an intermediate policy/value
 // combination during a coordinated runtime reconfiguration.
 func (m *Manager) UpdateAtRevision(expectedRevision uint64, policy Policy, values Values) (Snapshot, error) {
-	if policy.Profile == "" {
-		policy.Profile = ProfileBalanced
-	}
+	policy = normalizePolicy(policy)
 	if err := validatePolicy(policy); err != nil {
 		return Snapshot{}, err
 	}
@@ -232,9 +232,7 @@ func (m *Manager) UpdateAtRevision(expectedRevision uint64, policy Policy, value
 }
 
 func (m *Manager) UpdatePolicy(policy Policy) (Snapshot, error) {
-	if policy.Profile == "" {
-		policy.Profile = ProfileBalanced
-	}
+	policy = normalizePolicy(policy)
 	if err := validatePolicy(policy); err != nil {
 		return Snapshot{}, err
 	}
@@ -300,6 +298,19 @@ func (m *Manager) publishLocked() {
 	}
 }
 
+func normalizePolicy(policy Policy) Policy {
+	if policy.Profile == "" {
+		policy.Profile = ProfileBalanced
+	}
+	if policy.MinSocketBufferSize == 0 {
+		policy.MinSocketBufferSize = DefaultMinAdaptiveSocketBuffer
+	}
+	if policy.MaxSocketBufferSize == 0 {
+		policy.MaxSocketBufferSize = DefaultMaxAdaptiveSocketBuffer
+	}
+	return policy
+}
+
 func validatePolicy(policy Policy) error {
 	switch policy.Profile {
 	case ProfileLatency, ProfileBalanced, ProfileThroughput:
@@ -317,6 +328,11 @@ func validatePolicy(policy Policy) error {
 	}
 	if !validDurationBounds(policy.MinHeartbeat, policy.MaxHeartbeat, time.Hour) {
 		return fmt.Errorf("heartbeat bounds must be positive, ordered, and no greater than one hour")
+	}
+	if policy.MinSocketBufferSize < 1024 ||
+		policy.MaxSocketBufferSize < policy.MinSocketBufferSize ||
+		policy.MaxSocketBufferSize > MaxSocketBufferSize {
+		return fmt.Errorf("adaptive socket-buffer bounds must satisfy 1024 <= min <= max <= %d bytes", MaxSocketBufferSize)
 	}
 	if policy.Cooldown < 0 || policy.Cooldown > 24*time.Hour {
 		return fmt.Errorf("adaptive cooldown must be between zero and 24 hours")
