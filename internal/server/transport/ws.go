@@ -349,6 +349,9 @@ func (s *WsTransport) tunnelListener() {
 				s.logger.Errorf("failed to upgrade connection from %s: %v", r.RemoteAddr, err)
 				return
 			}
+			if err := applyRuntimeTCPOptions(conn.NetConn(), s.config.RuntimeSettings, runtimecfg.Values{KeepAlive: s.config.KeepAlive}); err != nil {
+				s.logger.Warnf("failed to apply runtime TCP options for WebSocket peer %s: %v", r.RemoteAddr, err)
+			}
 			network.SetWebSocketReadLimit(conn, r.URL.Path)
 			if r.URL.Path == "/channel" {
 				s.controlMu.Lock()
