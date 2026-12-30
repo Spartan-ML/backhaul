@@ -65,6 +65,10 @@ type TcpMuxConfig struct {
 }
 
 func NewMuxClient(parentCtx context.Context, config *TcpMuxConfig, logger *logrus.Logger) *TcpMuxTransport {
+	if config.RuntimeSettings != nil {
+		config.RuntimeSettings.Telemetry().SetMultiplexed(true)
+	}
+
 	// Create a derived context from the parent context
 	ctx, cancel := context.WithCancel(parentCtx)
 
