@@ -33,6 +33,7 @@ type TcpTransport struct {
 	localChannel   chan LocalTCPConn
 	reqNewConnChan chan struct{}
 	controlMu      sync.RWMutex
+	controlWriteMu sync.Mutex
 	controlChannel net.Conn
 	restartMutex   sync.Mutex
 	launchMu       sync.Mutex
@@ -257,6 +258,15 @@ func (s *TcpTransport) channelHandshake() {
 }
 
 func (s *TcpTransport) channelHandler() {
+	detachPeer := func() {}
+	if manager := s.config.RuntimeSettings; manager != nil {
+		controlChannel := s.getControlChannel()
+		detachPeer = manager.PeerCoordinator().Attach(func(payload []byte) error {
+			return utils.SendControlPayloadLocked(&s.controlWriteMu, controlChannel, utils.SG_RuntimeUpdate, payload)
+		})
+	}
+	defer detachPeer()
+
 	heartbeatInterval := effectiveHeartbeatInterval(s.config.Heartbeat)
 	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
@@ -266,7 +276,7 @@ func (s *TcpTransport) channelHandler() {
 	}
 
 	// Channel to receive the message or error
-	messageChan := make(chan byte, 1)
+	messageChan := make(chan utils.ControlMessage, 1)
 
 	s.launch(func() {
 		for {
@@ -274,7 +284,7 @@ func (s *TcpTransport) channelHandler() {
 			case <-s.ctx.Done():
 				return
 			default:
-				message, err := utils.ReceiveBinaryByte(s.controlChannel)
+				message, err := utils.ReceiveControlMessage(s.controlChannel)
 				if err != nil {
 							s.logger.Error("failed to read from channel connection. ", err)
 						s.Restart()
@@ -303,11 +313,11 @@ func (s *TcpTransport) channelHandler() {
 			}
 
 		case <-s.ctx.Done():
-			_ = utils.SendBinaryByte(s.controlChannel, utils.SG_Closed)
+			_ = utils.SendControlByteLocked(&s.controlWriteMu, s.controlChannel, utils.SG_Closed)
 			return
 
 		case <-s.reqNewConnChan:
-			err := utils.SendBinaryByte(s.controlChannel, utils.SG_Chan)
+			err := utils.SendControlByteLocked(&s.controlWriteMu, s.controlChannel, utils.SG_Chan)
 			if err != nil {
 				s.logger.Error("failed to send request new connection signal. ", err)
 				s.Restart()
@@ -315,7 +325,7 @@ func (s *TcpTransport) channelHandler() {
 			}
 
 		case <-ticker.C:
-			err := utils.SendBinaryByte(s.controlChannel, utils.SG_HB)
+			err := utils.SendControlByteLocked(&s.controlWriteMu, s.controlChannel, utils.SG_HB)
 			if err != nil {
 				s.logger.Error("failed to send heartbeat signal")
 				s.Restart()
@@ -329,13 +339,20 @@ func (s *TcpTransport) channelHandler() {
 				return
 			}
 
-			if message == utils.SG_Closed {
+			if message.Code == utils.SG_RuntimeUpdate {
+				if s.config.RuntimeSettings == nil {
+					s.logger.Warn("received peer runtime update without runtime settings")
+				} else if err := s.config.RuntimeSettings.PeerCoordinator().HandleMessage(message.Payload); err != nil {
+					s.logger.Warnf("peer runtime update rejected: %v", err)
+				}
+
+			} else if message.Code == utils.SG_Closed {
 				s.logger.Warn("control channel has been closed by the client")
 				s.Restart()
 				return
 
-			} else if message == utils.SG_RTT {
-				if err := utils.SendBinaryByte(s.controlChannel, utils.SG_RTT); err != nil {
+			} else if message.Code == utils.SG_RTT {
+				if err := utils.SendControlByteLocked(&s.controlWriteMu, s.controlChannel, utils.SG_RTT); err != nil {
 					s.logger.Errorf("failed to reply to RTT probe: %v", err)
 					s.Restart()
 					return
