@@ -1,7 +1,6 @@
 package runtimecfg
 
 import (
-	"math"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -147,7 +146,7 @@ func (c *TelemetryCollector) Snapshot(at time.Time) Telemetry {
 
 	totalBytes := c.bytesReceived.Load()
 	sentBytes := c.bytesSent.Load()
-	if math.MaxUint64-totalBytes < sentBytes {
+	if ^uint64(0)-totalBytes < sentBytes {
 		totalBytes = math.MaxUint64
 	} else {
 		totalBytes += sentBytes
