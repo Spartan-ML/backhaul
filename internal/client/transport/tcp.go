@@ -27,7 +27,7 @@ type TcpTransport struct {
 	cancel          context.CancelFunc
 	logger          *logrus.Logger
 	controlChannel  net.Conn
-	peerProtocol   bool
+	peerProtocolVersion int
 	controlWriteMu sync.Mutex
 	usageMonitor    *web.Usage
 	restartMutex    sync.Mutex
@@ -219,7 +219,14 @@ func (c *TcpTransport) channelDialer() {
 			}
 
 			if security.TokenMatches(c.config.Token, message) {
-				c.peerProtocol = responseCode == utils.SG_RuntimeUpdate
+				switch responseCode {
+				case utils.SG_RuntimeUpdateV2:
+					c.peerProtocolVersion = runtimecfg.PeerProtocolVersionV2
+				case utils.SG_RuntimeUpdate:
+					c.peerProtocolVersion = runtimecfg.PeerProtocolVersion
+				default:
+					c.peerProtocolVersion = 0
+				}
 				c.controlChannel = tunnelTCPConn
 				context.AfterFunc(c.ctx, func() { _ = tunnelTCPConn.Close() })
 				c.logger.Info("control channel established successfully")
@@ -335,11 +342,11 @@ func (c *TcpTransport) poolMaintainer() {
 func (c *TcpTransport) channelHandler() {
 	detachPeer := func() {}
 	defer func() { detachPeer() }()
-	if manager := c.config.RuntimeSettings; manager != nil && c.peerProtocol {
+	if manager := c.config.RuntimeSettings; manager != nil && c.peerProtocolVersion > 0 {
 		coordinator := manager.PeerCoordinator()
-		detachPeer = coordinator.Attach(func(payload []byte) error {
+		detachPeer = coordinator.AttachWithCapabilities(func(payload []byte) error {
 			return utils.SendControlPayloadLocked(&c.controlWriteMu, c.controlChannel, utils.SG_RuntimeUpdate, payload)
-		})
+		}, runtimecfg.PeerCapabilities{ProtocolVersion: c.peerProtocolVersion})
 		if err := coordinator.StartHandshake(); err != nil {
 			c.logger.Warnf("peer runtime capability handshake failed: %v", err)
 			c.Restart()
