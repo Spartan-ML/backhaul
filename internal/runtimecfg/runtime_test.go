@@ -305,3 +305,14 @@ func TestClientValuesPreserveSharedHeartbeatBaseline(t *testing.T) {
 		t.Fatalf("client heartbeat below runtime policy minimum: got %s, want %s", values.Heartbeat, policy.MinHeartbeat)
 	}
 }
+
+func TestPolicyFromConfigLoadsAdaptiveSocketBufferBounds(t *testing.T) {
+	policy := PolicyFromConfig(config.RuntimeConfig{
+		MinSocketBufferSize: 128 << 10,
+		MaxSocketBufferSize: 4 << 20,
+	})
+	if policy.MinSocketBufferSize != 128<<10 || policy.MaxSocketBufferSize != 4<<20 {
+		t.Fatalf("adaptive socket-buffer policy bounds = [%d,%d], want [%d,%d]",
+			policy.MinSocketBufferSize, policy.MaxSocketBufferSize, 128<<10, 4<<20)
+	}
+}
