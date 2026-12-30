@@ -55,6 +55,9 @@ func TestTelemetryCollectorTracksCountersAndThroughput(t *testing.T) {
 	collector.RecordDialAttempt()
 	collector.RecordDialAttempt()
 	collector.RecordDialFailure()
+	collector.RecordRTTProbeAttempt()
+	collector.RecordRTTProbeAttempt()
+	collector.RecordRTTProbeFailure()
 	collector.SetConnectionDemand(7)
 	collector.AddActiveConnections(3)
 
@@ -65,6 +68,9 @@ func TestTelemetryCollectorTracksCountersAndThroughput(t *testing.T) {
 	}
 	if first.DialAttempts != 2 || first.DialFailures != 1 {
 		t.Fatalf("dial telemetry = attempts %d, failures %d", first.DialAttempts, first.DialFailures)
+	}
+	if first.RTTProbeAttempts != 2 || first.RTTProbeFailures != 1 {
+		t.Fatalf("RTT probe telemetry = attempts %d, failures %d", first.RTTProbeAttempts, first.RTTProbeFailures)
 	}
 	if first.ThroughputValid {
 		t.Fatal("first throughput sample should establish a baseline only")
@@ -144,5 +150,8 @@ func TestMeteredConnCountsBytesAndPreservesCloseWrite(t *testing.T) {
 	sample := collector.Snapshot(start.Add(time.Second))
 	if !sample.ThroughputValid || sample.ThroughputBPS != 64 {
 		t.Fatalf("metered throughput = %d bps (valid=%v), want 64 bps", sample.ThroughputBPS, sample.ThroughputValid)
+	}
+	if sample.BytesReceived != 5 || sample.BytesSent != 3 {
+		t.Fatalf("metered byte totals = received %d, sent %d; want 5/3", sample.BytesReceived, sample.BytesSent)
 	}
 }
