@@ -117,3 +117,31 @@ func TestJitterRetryIntervalStaysWithinTwentyPercent(t *testing.T) {
 		t.Fatalf("zero retry interval changed to %s", got)
 	}
 }
+
+func TestAdaptiveDialTimeoutUsesFreshRTTAndCapsAtFourTimesBase(t *testing.T) {
+	manager := retryTestManager(t, time.Second)
+	base := 2 * time.Second
+
+	if got := adaptiveDialTimeout(base, manager); got != base {
+		t.Fatalf("timeout without RTT = %s, want %s", got, base)
+	}
+
+	manager.Telemetry().RecordRTT(2*time.Second, time.Now())
+	if got := adaptiveDialTimeout(base, manager); got != 4*time.Second {
+		t.Fatalf("RTT-informed timeout = %s, want 4s", got)
+	}
+
+	manager.Telemetry().RecordRTT(20*time.Second, time.Now())
+	if got := adaptiveDialTimeout(base, manager); got != 4*base {
+		t.Fatalf("timeout exceeded cap: got %s, cap %s", got, 4*base)
+	}
+}
+
+func TestAdaptiveDialTimeoutIgnoresStaleRTT(t *testing.T) {
+	manager := retryTestManager(t, time.Second)
+	manager.Telemetry().RecordRTT(10*time.Second, time.Now().Add(-31*time.Second))
+	base := 3 * time.Second
+	if got := adaptiveDialTimeout(base, manager); got != base {
+		t.Fatalf("stale RTT changed dial timeout: got %s, want %s", got, base)
+	}
+}
