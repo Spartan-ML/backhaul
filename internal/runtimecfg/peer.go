@@ -17,7 +17,7 @@ const (
 	PeerProtocolVersion       = 1
 	PeerOperationTimeout      = 4 * time.Second
 	peerTransactionTimeout    = 30 * time.Second
-	maxPeerTransactions       = 4
+	maxPeerTransactions       = 1
 )
 
 var (
@@ -43,13 +43,11 @@ type PeerMessage struct {
 }
 
 type peerTransaction struct {
-	baseRevision      uint64
-	previous          Values
-	next              Values
-	committedRevision uint64
-	committed         bool
-	timerGeneration   uint64
-	timer             *time.Timer
+	previous        Values
+	next            Values
+	committed       bool
+	timerGeneration uint64
+	timer           *time.Timer
 }
 
 type PeerCoordinator struct {
@@ -236,6 +234,86 @@ func newPeerTransactionID() (string, error) {
 	return hex.EncodeToString(id[:]), nil
 }
 
+func samePeerValues(left, right Values) bool {
+	return left.KeepAlive == right.KeepAlive &&
+		left.Heartbeat == right.Heartbeat &&
+		left.SocketReceiveBuffer == right.SocketReceiveBuffer &&
+		left.SocketSendBuffer == right.SocketSendBuffer &&
+		left.MSS == right.MSS
+}
+
+func rollbackSharedValues(manager *Manager, previous, applied Values) error {
+	for attempt := 0; attempt < 8; attempt++ {
+		current := manager.Snapshot()
+		next := current.Values
+		if next.KeepAlive == applied.KeepAlive {
+			next.KeepAlive = previous.KeepAlive
+		}
+		if next.Heartbeat == applied.Heartbeat {
+			next.Heartbeat = previous.Heartbeat
+		}
+		if next.SocketReceiveBuffer == applied.SocketReceiveBuffer {
+			next.SocketReceiveBuffer = previous.SocketReceiveBuffer
+		}
+		if next.SocketSendBuffer == applied.SocketSendBuffer {
+			next.SocketSendBuffer = previous.SocketSendBuffer
+		}
+		if next.MSS == applied.MSS {
+			next.MSS = previous.MSS
+		}
+		if next == current.Values {
+			return nil
+		}
+		if _, err := manager.UpdateValuesAtRevision(current.Revision, next); err != nil {
+			if errors.Is(err, ErrRevisionConflict) {
+				continue
+			}
+			return err
+		}
+		return nil
+	}
+	return ErrRevisionConflict
+}
+
+func rollbackAllValues(manager *Manager, previous, applied Values) error {
+	for attempt := 0; attempt < 8; attempt++ {
+		current := manager.Snapshot()
+		next := current.Values
+		if next.PoolTarget == applied.PoolTarget {
+			next.PoolTarget = previous.PoolTarget
+		}
+		if next.RetryInterval == applied.RetryInterval {
+			next.RetryInterval = previous.RetryInterval
+		}
+		if next.KeepAlive == applied.KeepAlive {
+			next.KeepAlive = previous.KeepAlive
+		}
+		if next.Heartbeat == applied.Heartbeat {
+			next.Heartbeat = previous.Heartbeat
+		}
+		if next.SocketReceiveBuffer == applied.SocketReceiveBuffer {
+			next.SocketReceiveBuffer = previous.SocketReceiveBuffer
+		}
+		if next.SocketSendBuffer == applied.SocketSendBuffer {
+			next.SocketSendBuffer = previous.SocketSendBuffer
+		}
+		if next.MSS == applied.MSS {
+			next.MSS = previous.MSS
+		}
+		if next == current.Values {
+			return nil
+		}
+		if _, err := manager.UpdateValuesAtRevision(current.Revision, next); err != nil {
+			if errors.Is(err, ErrRevisionConflict) {
+				continue
+			}
+			return err
+		}
+		return nil
+	}
+	return ErrRevisionConflict
+}
+
 func (c *PeerCoordinator) sendMessage(message PeerMessage) error {
 	payload, err := encodePeerMessage(message)
 	if err != nil {
@@ -353,7 +431,7 @@ func (c *PeerCoordinator) Apply(ctx context.Context, values Values) error {
 		return fmt.Errorf("local runtime values changed while peer update was pending: %w", err)
 	}
 	if err := c.sendMessage(PeerMessage{Kind: "confirm", ID: id}); err != nil {
-		if _, rollbackErr := c.manager.UpdateValuesAtRevision(localApplied.Revision, before.Values); rollbackErr != nil {
+		if rollbackErr := rollbackAllValues(c.manager, before.Values, localApplied.Values); rollbackErr != nil {
 			return fmt.Errorf("confirm peer runtime update: %v; local rollback failed: %w", err, rollbackErr)
 		}
 		abort()
@@ -460,9 +538,8 @@ func (c *PeerCoordinator) handlePrepare(message PeerMessage) error {
 		return c.respond("rejected", message.ID, err.Error())
 	}
 	transaction := &peerTransaction{
-		baseRevision: current.Revision,
-		previous:     current.Values,
-		next:         next,
+		previous: current.Values,
+		next:     next,
 	}
 	c.scheduleExpiryLocked(message.ID, transaction)
 	c.inbound[message.ID] = transaction
@@ -488,16 +565,26 @@ func (c *PeerCoordinator) handleCommit(message PeerMessage) error {
 		c.mu.Unlock()
 		return c.respond("committed", message.ID, "")
 	}
-	updated, err := c.manager.UpdateValuesAtRevision(transaction.baseRevision, transaction.next)
+	current := c.manager.Snapshot()
+	if !samePeerValues(current.Values, transaction.previous) {
+		delete(c.inbound, message.ID)
+		transaction.timer.Stop()
+		c.rememberDoneLocked(message.ID, "aborted")
+		c.mu.Unlock()
+		return c.respond("rejected", message.ID, "shared runtime values changed during prepare")
+	}
+	next := mergePeerValues(current.Values, peerValues(transaction.next))
+	updated, err := c.manager.UpdateValuesAtRevision(current.Revision, next)
 	if err != nil {
 		delete(c.inbound, message.ID)
 		transaction.timer.Stop()
 		c.rememberDoneLocked(message.ID, "aborted")
 		c.mu.Unlock()
-		return c.respond("rejected", message.ID, fmt.Sprintf("runtime revision changed: %v", err))
+		return c.respond("rejected", message.ID, fmt.Sprintf("runtime revision changed during commit: %v", err))
 	}
+	transaction.previous = current.Values
+	transaction.next = updated.Values
 	transaction.committed = true
-	transaction.committedRevision = updated.Revision
 	c.scheduleExpiryLocked(message.ID, transaction)
 	c.mu.Unlock()
 	return c.respond("committed", message.ID, "")
@@ -533,13 +620,14 @@ func (c *PeerCoordinator) handleAbort(message PeerMessage) error {
 	transaction := c.inbound[message.ID]
 	response := "aborted"
 	if transaction != nil {
-		transaction.timer.Stop()
 		if transaction.committed {
-			current := c.manager.Snapshot()
-			if current.Revision == transaction.committedRevision {
-				_, _ = c.manager.UpdateValuesAtRevision(current.Revision, transaction.previous)
+			if err := rollbackSharedValues(c.manager, transaction.previous, transaction.next); err != nil {
+				c.scheduleExpiryLocked(message.ID, transaction)
+				c.mu.Unlock()
+				return c.respond("rejected", message.ID, fmt.Sprintf("peer runtime rollback deferred: %v", err))
 			}
 		}
+		transaction.timer.Stop()
 		delete(c.inbound, message.ID)
 		c.rememberDoneLocked(message.ID, "aborted")
 	} else if outcome, completed := c.done[message.ID]; completed {
@@ -570,9 +658,9 @@ func (c *PeerCoordinator) expire(id string, generation uint64) {
 		return
 	}
 	if transaction.committed {
-		current := c.manager.Snapshot()
-		if current.Revision == transaction.committedRevision {
-			_, _ = c.manager.UpdateValuesAtRevision(current.Revision, transaction.previous)
+		if err := rollbackSharedValues(c.manager, transaction.previous, transaction.next); err != nil {
+			c.scheduleExpiryLocked(id, transaction)
+			return
 		}
 	}
 	delete(c.inbound, id)
