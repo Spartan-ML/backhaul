@@ -217,9 +217,9 @@ func (s *UdpTransport) channelHandshake() {
 		case <-s.ctx.Done():
 			return
 		case <-s.controlReady:
+			s.config.TunnelStatus = "Connected (UDP)"
+			s.usageMonitor.SetTunnelStatus(s.config.TunnelStatus)
 			s.controlWorkersOnce.Do(func() {
-				s.config.TunnelStatus = "Connected (UDP)"
-				s.usageMonitor.SetTunnelStatus(s.config.TunnelStatus)
 				s.launch(s.tunnelListener)
 				s.launch(s.parsePortMappings)
 			})
@@ -301,6 +301,8 @@ func (s *UdpTransport) restartControlChannel(expected net.Conn) {
 	}
 	s.controlChannel = nil
 	s.controlMu.Unlock()
+	s.config.TunnelStatus = "Disconnected (UDP)"
+	s.usageMonitor.SetTunnelStatus(s.config.TunnelStatus)
 	_ = expected.Close()
 	s.logger.Warn("control channel lost; awaiting replacement without restarting UDP tunnel listeners")
 }
