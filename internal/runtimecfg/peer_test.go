@@ -28,6 +28,9 @@ func connectPeerCoordinators(left, right *Manager) {
 	rightPeer := right.PeerCoordinator()
 	leftPeer.Attach(func(payload []byte) error { return rightPeer.HandleMessage(payload) })
 	rightPeer.Attach(func(payload []byte) error { return leftPeer.HandleMessage(payload) })
+	if err := leftPeer.StartHandshake(); err != nil {
+		panic(err)
+	}
 }
 
 func TestPeerCoordinatorAppliesSharedValuesAndPreservesLocalValues(t *testing.T) {
