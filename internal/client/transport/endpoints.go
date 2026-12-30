@@ -14,18 +14,18 @@ type EndpointSelector struct {
 }
 
 type EndpointAttempt struct {
-	Address string
-	ID      uint64
+	Address    string
+	ID         uint64
+	Generation uint64
 }
 
 type endpointHealth struct {
 	address          string
 	failures         uint32
 	retryAt          time.Time
-	probingAttempt   uint64
-	nextAttemptID    uint64
-	completedAttempt uint64
-	latestAttemptID  uint64
+	probingAttempt uint64
+	nextAttemptID  uint64
+	generation     uint64
 }
 
 const (
@@ -87,11 +87,10 @@ func (s *EndpointSelector) selectAttemptAt(now time.Time) (EndpointAttempt, bool
 		}
 		endpoint.nextAttemptID++
 		attempt := endpoint.nextAttemptID
-		endpoint.latestAttemptID = attempt
 		if endpoint.failures > 0 {
 			endpoint.probingAttempt = attempt
 		}
-		return EndpointAttempt{Address: endpoint.address, ID: attempt}, true
+		return EndpointAttempt{Address: endpoint.address, ID: attempt, Generation: endpoint.generation}, true
 	}
 	return "", false
 }
@@ -115,9 +114,10 @@ func (s *EndpointSelector) beginAttempt(address string) EndpointAttempt {
 	for i := range s.endpoints {
 		endpoint := &s.endpoints[i]
 		if endpoint.address == address {
+			endpoint.generation++
+			endpoint.probingAttempt = 0
 			endpoint.nextAttemptID++
-			endpoint.latestAttemptID = endpoint.nextAttemptID
-			return EndpointAttempt{Address: address, ID: endpoint.nextAttemptID}
+			return EndpointAttempt{Address: address, ID: endpoint.nextAttemptID, Generation: endpoint.generation}
 		}
 	}
 	return EndpointAttempt{Address: address}
@@ -134,10 +134,11 @@ func (s *EndpointSelector) CompleteSuccess(attempt EndpointAttempt) bool {
 	defer s.mu.Unlock()
 	for i := range s.endpoints {
 		endpoint := &s.endpoints[i]
-		if endpoint.address != attempt.Address || attempt.ID != endpoint.latestAttemptID || attempt.ID <= endpoint.completedAttempt {
+		if endpoint.address != attempt.Address || attempt.Generation != endpoint.generation || (endpoint.failures > 0 && endpoint.probingAttempt != attempt.ID) {
 			continue
 		}
-		endpoint.completedAttempt = attempt.ID
+		endpoint.generation++
+		endpoint.probingAttempt = 0
 		endpoint.failures = 0
 		endpoint.retryAt = time.Time{}
 		if endpoint.probingAttempt == attempt.ID {
@@ -162,7 +163,8 @@ func (s *EndpointSelector) CompleteFailure(attempt EndpointAttempt, now time.Tim
 		if endpoint.address != attempt.Address || attempt.ID <= endpoint.completedAttempt {
 			continue
 		}
-		endpoint.completedAttempt = attempt.ID
+		endpoint.generation++
+		endpoint.probingAttempt = 0
 		endpoint.failures++
 		delay := endpointInitialCooldown
 		for n := uint32(1); n < endpoint.failures && delay < endpointMaxCooldown; n++ {
@@ -233,9 +235,7 @@ func (s *EndpointSelector) ReleaseAttempt(attempt EndpointAttempt) {
 		if endpoint.probingAttempt == attempt.ID {
 			endpoint.probingAttempt = 0
 		}
-		if endpoint.latestAttemptID == attempt.ID {
-			endpoint.latestAttemptID = 0
-		}
+
 		return
 	}
 }
