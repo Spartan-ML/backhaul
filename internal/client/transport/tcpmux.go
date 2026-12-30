@@ -29,6 +29,7 @@ type TcpMuxTransport struct {
 	cancel          context.CancelFunc
 	logger          *logrus.Logger
 	controlChannel  net.Conn
+	controlWriteMu sync.Mutex
 	usageMonitor    *web.Usage
 	restartMutex    sync.Mutex
 	launchMu        sync.Mutex
@@ -348,7 +349,15 @@ func (c *TcpMuxTransport) poolMaintainer() {
 }
 
 func (c *TcpMuxTransport) channelHandler() {
-	msgChan := make(chan byte, 1000)
+	detachPeer := func() {}
+	if manager := c.config.RuntimeSettings; manager != nil {
+		detachPeer = manager.PeerCoordinator().Attach(func(payload []byte) error {
+			return utils.SendControlPayloadLocked(&c.controlWriteMu, c.controlChannel, utils.SG_RuntimeUpdate, payload)
+		})
+	}
+	defer detachPeer()
+
+	msgChan := make(chan utils.ControlMessage, 1000)
 
 	rttTicker := time.NewTicker(10 * time.Second)
 	defer rttTicker.Stop()
@@ -361,7 +370,7 @@ func (c *TcpMuxTransport) channelHandler() {
 			case <-c.ctx.Done():
 				return
 			default:
-				msg, err := utils.ReceiveBinaryByte(c.controlChannel)
+				msg, err := utils.ReceiveControlMessage(c.controlChannel)
 				if err != nil {
 						c.logger.Error("failed to read from control channel. ", err)
 						c.Restart()
@@ -380,7 +389,7 @@ func (c *TcpMuxTransport) channelHandler() {
 	for {
 		select {
 		case <-c.ctx.Done():
-			_ = utils.SendBinaryByte(c.controlChannel, utils.SG_Closed)
+			_ = utils.SendControlByteLocked(&c.controlWriteMu, c.controlChannel, utils.SG_Closed)
 			return
 
 		case <-rttTicker.C:
@@ -395,7 +404,7 @@ func (c *TcpMuxTransport) channelHandler() {
 			}
 			c.config.RuntimeSettings.Telemetry().RecordRTTProbeAttempt()
 			pendingRTT = time.Now()
-			err := utils.SendBinaryByte(c.controlChannel, utils.SG_RTT)
+			err := utils.SendControlByteLocked(&c.controlWriteMu, c.controlChannel, utils.SG_RTT)
 			if err != nil {
 				if c.config.RuntimeSettings != nil {
 					c.config.RuntimeSettings.Telemetry().RecordRTTProbeFailure()
@@ -406,7 +415,14 @@ func (c *TcpMuxTransport) channelHandler() {
 			}
 
 		case msg := <-msgChan:
-			switch msg {
+			switch msg.Code {
+			case utils.SG_RuntimeUpdate:
+				if c.config.RuntimeSettings == nil {
+					c.logger.Warn("received peer runtime update without runtime settings")
+				} else if err := c.config.RuntimeSettings.PeerCoordinator().HandleMessage(msg.Payload); err != nil {
+					c.logger.Warnf("peer runtime update rejected: %v", err)
+				}
+
 			case utils.SG_Chan:
 				atomic.AddInt32(&c.loadConnections, 1)
 				select {
@@ -424,7 +440,7 @@ func (c *TcpMuxTransport) channelHandler() {
 					pendingRTT = time.Time{}
 				} else {
 					// Older peers may still initiate the legacy server-side RTT probe.
-					err := utils.SendBinaryByte(c.controlChannel, utils.SG_RTT)
+					err := utils.SendControlByteLocked(&c.controlWriteMu, c.controlChannel, utils.SG_RTT)
 					if err != nil {
 						c.logger.Errorf("failed to echo legacy RTT probe: %v", err)
 						c.Restart()
