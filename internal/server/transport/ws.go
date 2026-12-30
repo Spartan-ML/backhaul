@@ -276,6 +276,13 @@ func (s *WsTransport) channelHandler() {
 				s.Restart()
 				return
 
+			case utils.SG_RTT:
+				if err := controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_RTT}); err != nil {
+					s.logger.Errorf("failed to reply to RTT probe: %v", err)
+					s.Restart()
+					return
+				}
+
 			default:
 				s.logger.Errorf("unexpected response from channel: %v", msg)
 				s.Restart()
