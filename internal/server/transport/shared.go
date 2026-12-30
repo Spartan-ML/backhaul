@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"github.com/musix/backhaul/internal/runtimecfg"
 	"github.com/musix/backhaul/internal/utils"
 	"github.com/musix/backhaul/internal/utils/network"
+	"github.com/sirupsen/logrus"
 )
 
 const serverTLSHandshakeTimeout = 15 * time.Second
@@ -203,9 +205,40 @@ func (c *TunnelUDPConn) Close() {
 
 func controlHandshakeCapability(manager *runtimecfg.Manager) byte {
 	if manager != nil {
-		return utils.SG_RuntimeUpdateV2
+		return utils.SG_RuntimeUpdateV3
 	}
 	return utils.SG_Chan
+}
+
+const peerHostMetricsSampleInterval = 10 * time.Second
+
+// startPeerHostMetricsPublisher sends fresh server-host measurements to the
+// authenticated client. Its lifetime is bound to the control-channel cycle.
+func startPeerHostMetricsPublisher(ctx context.Context, manager *runtimecfg.Manager, logger *logrus.Logger) {
+	if ctx == nil || manager == nil {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(peerHostMetricsSampleInterval)
+		defer ticker.Stop()
+		coordinator := manager.PeerCoordinator()
+		telemetry := manager.Telemetry()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if !coordinator.Connected() {
+					continue
+				}
+				telemetry.SampleHostMetrics()
+				if err := coordinator.PublishHostMetrics(telemetry.HostMetricsSnapshot()); err != nil &&
+					!errors.Is(err, runtimecfg.ErrPeerUnavailable) && logger != nil {
+					logger.Warnf("failed to publish server host telemetry: %v", err)
+				}
+			}
+		}
+	}()
 }
 
 func applyRuntimeTCPOptions(conn net.Conn, manager *runtimecfg.Manager, fallback runtimecfg.Values) error {
