@@ -182,10 +182,10 @@ func (c *UdpTransport) startPoolMaintainer() {
 }
 
 func (c *UdpTransport) channelDialer() {
-	var selectedEndpoint string
+	var selectedEndpoint EndpointAttempt
 	defer func() {
 		if c.ctx.Err() != nil && c.config.EndpointSelector != nil && selectedEndpoint != "" {
-			c.config.EndpointSelector.ReleaseProbe(selectedEndpoint)
+			c.config.EndpointSelector.ReleaseAttempt(selectedEndpoint)
 		}
 	}()
 
@@ -200,8 +200,9 @@ func (c *UdpTransport) channelDialer() {
 				RetryInterval: c.config.RetryInterval, KeepAlive: c.config.KeepAlive,
 				SocketReceiveBuffer: c.config.SO_RCVBUF, SocketSendBuffer: c.config.SO_SNDBUF, MSS: c.config.MSS,
 			})
-			endpoint, endpointOK := selectEndpoint(c.config.RemoteAddr, c.config.EndpointSelector)
-			selectedEndpoint = endpoint
+			endpointAttempt, endpointOK := selectEndpointAttempt(c.config.RemoteAddr, c.config.EndpointSelector)
+	endpoint := endpointAttempt.Address
+			selectedEndpoint = endpointAttempt
 			if !endpointOK {
 				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
 					return
@@ -211,7 +212,7 @@ func (c *UdpTransport) channelDialer() {
 			rawConn, err := network.TcpDialer(c.ctx, endpoint, "", c.config.DialTimeOut, values.KeepAlive, true, 3, values.SocketReceiveBuffer, values.SocketSendBuffer, values.MSS)
 			if err != nil {
 				if c.config.EndpointSelector != nil {
-					c.config.EndpointSelector.MarkFailure(endpoint)
+					c.config.EndpointSelector.CompleteFailure(endpointAttempt, time.Now())
 				}
 				c.logger.Errorf("channel dialer: %v", err)
 				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
@@ -222,7 +223,7 @@ func (c *UdpTransport) channelDialer() {
 			tunnelTCPConn, err := security.ClientTLSConn(c.ctx, rawConn, c.config.TLSConfig)
 			if err != nil {
 				if c.config.EndpointSelector != nil {
-					c.config.EndpointSelector.MarkFailure(endpoint)
+					c.config.EndpointSelector.CompleteFailure(endpointAttempt, time.Now())
 				}
 				c.logger.Errorf("secure UDP control channel handshake failed: %v", err)
 				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
@@ -235,7 +236,7 @@ func (c *UdpTransport) channelDialer() {
 			err = utils.SendBinaryTransportString(tunnelTCPConn, c.config.Token, utils.SG_Chan)
 			if err != nil {
 				if c.config.EndpointSelector != nil {
-					c.config.EndpointSelector.MarkFailure(endpoint)
+					c.config.EndpointSelector.CompleteFailure(endpointAttempt, time.Now())
 				}
 				c.logger.Errorf("failed to send security token: %v", err)
 				_ = tunnelTCPConn.Close()
@@ -248,7 +249,7 @@ func (c *UdpTransport) channelDialer() {
 			// Set a read deadline for the token response
 			if err := tunnelTCPConn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
 				if c.config.EndpointSelector != nil {
-					c.config.EndpointSelector.MarkFailure(endpoint)
+					c.config.EndpointSelector.CompleteFailure(endpointAttempt, time.Now())
 				}
 				c.logger.Errorf("failed to set read deadline: %v", err)
 				_ = tunnelTCPConn.Close()
@@ -262,7 +263,7 @@ func (c *UdpTransport) channelDialer() {
 			message, responseCode, err := utils.ReceiveBinaryTransportString(tunnelTCPConn)
 			if err != nil {
 				if c.config.EndpointSelector != nil {
-					c.config.EndpointSelector.MarkFailure(endpoint)
+					c.config.EndpointSelector.CompleteFailure(endpointAttempt, time.Now())
 				}
 				if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 					c.logger.Warn("timeout while waiting for control channel response")
@@ -278,7 +279,7 @@ func (c *UdpTransport) channelDialer() {
 			// Resetting the deadline (removes any existing deadline)
 			if err := tunnelTCPConn.SetReadDeadline(time.Time{}); err != nil {
 				if c.config.EndpointSelector != nil {
-					c.config.EndpointSelector.MarkFailure(endpoint)
+					c.config.EndpointSelector.CompleteFailure(endpointAttempt, time.Now())
 				}
 				c.logger.Errorf("failed to clear control channel read deadline: %v", err)
 				_ = tunnelTCPConn.Close()
@@ -290,7 +291,7 @@ func (c *UdpTransport) channelDialer() {
 
 			if security.TokenMatches(c.config.Token, message) {
 				if c.config.EndpointSelector != nil {
-					c.config.EndpointSelector.MarkSuccess(endpoint)
+					c.config.EndpointSelector.CompleteSuccess(endpointAttempt)
 				}
 				switch responseCode {
 				case utils.SG_RuntimeUpdateV3:
@@ -320,7 +321,7 @@ func (c *UdpTransport) channelDialer() {
 
 			} else {
 				if c.config.EndpointSelector != nil {
-					c.config.EndpointSelector.MarkFailure(endpoint)
+					c.config.EndpointSelector.CompleteFailure(endpointAttempt, time.Now())
 				}
 				c.logger.Error("invalid authentication token received; reconnecting")
 				tunnelTCPConn.Close() // Close connection if the token is invalid
@@ -561,7 +562,8 @@ func (c *UdpTransport) tunnelDialer() {
 	
 	defer recordDialFailure()
 	c.logger.Debugf("initiating new DTLS tunnel connection to %s", c.config.RemoteAddr)
-	endpoint, endpointOK := selectEndpoint(c.config.RemoteAddr, c.config.EndpointSelector)
+	endpointAttempt, endpointOK := selectEndpointAttempt(c.config.RemoteAddr, c.config.EndpointSelector)
+	endpoint := endpointAttempt.Address
 	if !endpointOK {
 		c.logger.Debug("no healthy remote endpoint is currently eligible")
 		return
@@ -572,9 +574,9 @@ func (c *UdpTransport) tunnelDialer() {
 	defer func() {
 		if !endpointEstablished && c.config.EndpointSelector != nil {
 			if c.ctx.Err() == nil {
-				c.config.EndpointSelector.MarkFailure(endpoint)
+				c.config.EndpointSelector.CompleteFailure(endpointAttempt, time.Now())
 			} else {
-				c.config.EndpointSelector.ReleaseProbe(endpoint)
+				c.config.EndpointSelector.ReleaseAttempt(endpointAttempt)
 			}
 		}
 	}()
@@ -631,7 +633,7 @@ func (c *UdpTransport) tunnelDialer() {
 	markDialSuccess()
 	endpointEstablished = true
 	if c.config.EndpointSelector != nil {
-		c.config.EndpointSelector.MarkSuccess(endpoint)
+		c.config.EndpointSelector.CompleteSuccess(endpointAttempt)
 	}
 	c.handleTunnelConn(runtimecfg.NewMeteredConn(tunConn, c.config.RuntimeSettings.Telemetry()))
 }
