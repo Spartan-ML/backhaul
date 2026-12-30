@@ -367,6 +367,10 @@ func (c *TcpTransport) channelHandler() {
 	rttTicker := time.NewTicker(10 * time.Second)
 	defer rttTicker.Stop()
 	var pendingRTT time.Time
+	var runtimeUpdates <-chan runtimecfg.Snapshot
+	if c.config.RuntimeSettings != nil {
+		runtimeUpdates = c.config.RuntimeSettings.Subscribe(c.ctx)
+	}
 
 	// Goroutine to handle the blocking ReceiveBinaryString
 	c.launch(func() {
@@ -396,6 +400,16 @@ func (c *TcpTransport) channelHandler() {
 		case <-c.ctx.Done():
 			_ = utils.SendControlByteLocked(&c.controlWriteMu, c.controlChannel, utils.SG_Closed)
 			return
+
+		case snapshot, ok := <-runtimeUpdates:
+			if !ok {
+				return
+			}
+			if updated, err := c.liveSockets.ApplyRuntimeOptions(snapshot.Values.KeepAlive, snapshot.Values.SocketReceiveBuffer, snapshot.Values.SocketSendBuffer); err != nil {
+				c.logger.Warnf("applied runtime TCP options to %d live tunnel sockets with errors: %v", updated, err)
+			} else {
+				c.logger.Debugf("applied runtime TCP options to %d live tunnel sockets", updated)
+			}
 
 		case <-rttTicker.C:
 			if !pendingRTT.IsZero() {
