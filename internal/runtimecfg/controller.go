@@ -181,7 +181,7 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 
 		// Do not resize a MUX session pool from session occupancy: the remote
 		// per-session stream limit is not yet negotiated to this client.
-		if health.severe && !sample.Multiplexed && c.degradedSamples >= severeSamplesToShrink && target > current.Policy.MinPoolTarget {
+		if health.severe && !sample.Multiplexed && c.degradedSamples >= severeSamplesToShrink && c.cooldownElapsed(current.Policy, now) && target > current.Policy.MinPoolTarget {
 			next.PoolTarget = target - 1
 			changed = changed || next != current.Values
 		}
