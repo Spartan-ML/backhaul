@@ -473,13 +473,31 @@ func (c *PeerCoordinator) Apply(ctx context.Context, values Values) error {
 		return err
 	}
 
-	localApplied, err := c.manager.UpdateValuesAtRevision(before.Revision, values)
+	current := c.manager.Snapshot()
+	if !samePeerValues(current.Values, before.Values) {
+		abort()
+		return errors.New("local peer-shared runtime settings changed while the peer update was pending")
+	}
+
+	// Pool and retry values are endpoint-local. Preserve any newer values the
+	// adaptive controller produced while the peer transaction was in flight.
+	rollbackBase := before.Values
+	nextValues := values
+	if current.Values.PoolTarget != before.Values.PoolTarget {
+		rollbackBase.PoolTarget = current.Values.PoolTarget
+		nextValues.PoolTarget = current.Values.PoolTarget
+	}
+	if current.Values.RetryInterval != before.Values.RetryInterval {
+		rollbackBase.RetryInterval = current.Values.RetryInterval
+		nextValues.RetryInterval = current.Values.RetryInterval
+	}
+	localApplied, err := c.manager.UpdateValuesAtRevision(current.Revision, nextValues)
 	if err != nil {
 		abort()
 		return fmt.Errorf("local runtime values changed while peer update was pending: %w", err)
 	}
 	if err := c.sendMessageForSession(PeerMessage{Kind: "confirm", ID: id}, session); err != nil {
-		if rollbackErr := rollbackAllValues(c.manager, before.Values, localApplied.Values); rollbackErr != nil {
+		if rollbackErr := rollbackAllValues(c.manager, rollbackBase, localApplied.Values); rollbackErr != nil {
 			return fmt.Errorf("confirm peer runtime update: %v; local rollback failed: %w", err, rollbackErr)
 		}
 		abort()
