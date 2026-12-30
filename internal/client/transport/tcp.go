@@ -149,7 +149,10 @@ func (c *TcpTransport) Start() {
 }
 
 func (c *TcpTransport) Restart() {
-	c.restartControlChannel(c.controlChannel)
+	c.controlReconnectMu.Lock()
+	current := c.controlChannel
+	c.controlReconnectMu.Unlock()
+	c.restartControlChannel(current)
 }
 
 func (c *TcpTransport) restartControlChannel(expected net.Conn) {
