@@ -29,6 +29,7 @@ type TcpMuxTransport struct {
 	cancel          context.CancelFunc
 	logger          *logrus.Logger
 	controlChannel  net.Conn
+	peerProtocol   bool
 	controlWriteMu sync.Mutex
 	usageMonitor    *web.Usage
 	restartMutex    sync.Mutex
@@ -209,7 +210,7 @@ func (c *TcpMuxTransport) channelDialer() {
 				continue
 			}
 			// Receive response
-			message, _, err := utils.ReceiveBinaryTransportString(tunnelConn)
+			message, responseCode, err := utils.ReceiveBinaryTransportString(tunnelConn)
 			if err != nil {
 				if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 					c.logger.Warn("timeout while waiting for control channel response")
@@ -233,6 +234,7 @@ func (c *TcpMuxTransport) channelDialer() {
 			}
 
 			if security.TokenMatches(c.config.Token, message) {
+				c.peerProtocol = responseCode == utils.SG_RuntimeUpdate
 				c.controlChannel = tunnelConn
 				// Keep the callback active after channelDialer returns so cancellation
 				// closes the connection and unblocks the control-channel reader.
