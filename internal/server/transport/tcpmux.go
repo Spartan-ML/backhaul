@@ -25,6 +25,7 @@ import (
 )
 
 type TcpMuxTransport struct {
+	controlSupervisorStarted bool
 	config           *TcpMuxConfig
 	smuxConfig       *smux.Config
 	parentctx        context.Context
@@ -167,6 +168,7 @@ func (s *TcpMuxTransport) Start() {
 			}
 			s.launch(s.parsePortMappings)
 			s.launch(s.channelHandler)
+			s.launch(s.channelHandshakeSupervisor)
 			for i := 0; i < numCPU; i++ {
 				s.launch(s.handleLoop)
 			}
@@ -310,7 +312,42 @@ func (s *TcpMuxTransport) channelHandshake() {
 	}
 }
 
+
+func (s *TcpMuxTransport) channelHandshakeSupervisor() {
+	for {
+		if s.ctx.Err() != nil {
+			return
+		}
+		s.channelHandshake()
+		if s.ctx.Err() != nil {
+			return
+		}
+		if s.getControlChannel() != nil {
+			s.launch(s.channelHandler)
+		}
+	}
+}
+
+func (s *TcpMuxTransport) restartControlChannel(expected net.Conn) {
+	if expected == nil || s.ctx.Err() != nil {
+		return
+	}
+	s.controlMu.Lock()
+	if s.controlChannel != expected {
+		s.controlMu.Unlock()
+		return
+	}
+	s.controlChannel = nil
+	s.controlMu.Unlock()
+	_ = expected.Close()
+	s.logger.Warn("control channel lost; awaiting replacement without restarting tunnel listeners")
+}
+
 func (s *TcpMuxTransport) channelHandler() {
+	controlChannel := s.getControlChannel()
+	if controlChannel == nil {
+		return
+	}
 	detachPeer := func() {}
 	if manager := s.config.RuntimeSettings; manager != nil {
 		controlChannel := s.getControlChannel()
@@ -333,14 +370,16 @@ func (s *TcpMuxTransport) channelHandler() {
 
 	// Channel to receive the message or error
 	messageChan := make(chan utils.ControlMessage, 1)
+	controlDone := make(chan struct{})
 
 	s.launch(func() {
+		defer close(controlDone)
 		for {
-			message, err := utils.ReceiveControlMessage(s.controlChannel)
+			message, err := utils.ReceiveControlMessage(controlChannel)
 			if err != nil {
 				if s.ctx.Err() == nil {
 					s.logger.Error("failed to read from channel connection: ", err)
-					s.Restart()
+					s.restartControlChannel(controlChannel)
 				}
 				return
 			}
@@ -364,23 +403,26 @@ func (s *TcpMuxTransport) channelHandler() {
 				s.logger.Infof("runtime heartbeat interval applied: %s", heartbeatInterval)
 			}
 
+		case <-controlDone:
+			return
+
 		case <-s.ctx.Done():
-			_ = utils.SendControlByteLocked(&s.controlWriteMu, s.controlChannel, utils.SG_Closed)
+			_ = utils.SendControlByteLocked(&s.controlWriteMu, controlChannel, utils.SG_Closed)
 			return
 
 		case <-s.reqNewConnChan:
-			err := utils.SendControlByteLocked(&s.controlWriteMu, s.controlChannel, utils.SG_Chan)
+			err := utils.SendControlByteLocked(&s.controlWriteMu, controlChannel, utils.SG_Chan)
 			if err != nil {
 				s.logger.Error("failed to send request new connection signal. ", err)
-				s.Restart()
+				s.restartControlChannel(controlChannel)
 				return
 			}
 
 		case <-ticker.C:
-			err := utils.SendControlByteLocked(&s.controlWriteMu, s.controlChannel, utils.SG_HB)
+			err := utils.SendControlByteLocked(&s.controlWriteMu, controlChannel, utils.SG_HB)
 			if err != nil {
 				s.logger.Error("failed to send heartbeat signal")
-				s.Restart()
+				s.restartControlChannel(controlChannel)
 				return
 			}
 			s.logger.Trace("heartbeat signal sent successfully")
@@ -400,12 +442,12 @@ func (s *TcpMuxTransport) channelHandler() {
 
 			} else if message.Code == utils.SG_Closed {
 				s.logger.Warn("control channel has been closed by the client")
-				s.Restart()
+				s.restartControlChannel(controlChannel)
 				return
 			} else if message.Code == utils.SG_RTT {
-				if err := utils.SendControlByteLocked(&s.controlWriteMu, s.controlChannel, utils.SG_RTT); err != nil {
+				if err := utils.SendControlByteLocked(&s.controlWriteMu, controlChannel, utils.SG_RTT); err != nil {
 					s.logger.Errorf("failed to reply to RTT probe: %v", err)
-					s.Restart()
+					s.restartControlChannel(controlChannel)
 					return
 				}
 			}
