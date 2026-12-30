@@ -60,7 +60,7 @@ type PeerCoordinator struct {
 	session uint64
 	waiting map[string]chan PeerMessage
 	inbound map[string]*peerTransaction
-	done    map[string]struct{}
+	done    map[string]string
 	doneIDs []string
 }
 
@@ -69,7 +69,7 @@ func newPeerCoordinator(manager *Manager) *PeerCoordinator {
 		manager: manager,
 		waiting: make(map[string]chan PeerMessage),
 		inbound: make(map[string]*peerTransaction),
-		done:    make(map[string]struct{}),
+		done:    make(map[string]string),
 	}
 }
 
@@ -382,9 +382,9 @@ func (c *PeerCoordinator) respond(kind, id, reason string) error {
 
 func (c *PeerCoordinator) handlePrepare(message PeerMessage) error {
 	c.mu.Lock()
-	if _, completed := c.done[message.ID]; completed {
+	if outcome, completed := c.done[message.ID]; completed {
 		c.mu.Unlock()
-		return c.respond("prepared", message.ID, "")
+		return c.respond("rejected", message.ID, "transaction already completed: "+outcome)
 	}
 	if existing := c.inbound[message.ID]; existing != nil {
 		kind := "prepared"
@@ -419,10 +419,13 @@ func (c *PeerCoordinator) handleCommit(message PeerMessage) error {
 	c.mu.Lock()
 	transaction := c.inbound[message.ID]
 	if transaction == nil {
-		_, completed := c.done[message.ID]
+		outcome, completed := c.done[message.ID]
 		c.mu.Unlock()
-		if completed {
+		if completed && outcome == "finalized" {
 			return c.respond("committed", message.ID, "")
+		}
+		if completed {
+			return c.respond("rejected", message.ID, "transaction already completed: "+outcome)
 		}
 		return c.respond("rejected", message.ID, "unknown or expired transaction")
 	}
@@ -454,14 +457,17 @@ func (c *PeerCoordinator) handleConfirm(message PeerMessage) error {
 		}
 		transaction.timer.Stop()
 		delete(c.inbound, message.ID)
-		c.rememberDoneLocked(message.ID)
+		c.rememberDoneLocked(message.ID, "finalized")
 		c.mu.Unlock()
 		return c.respond("finalized", message.ID, "")
 	}
-	_, completed := c.done[message.ID]
+	outcome, completed := c.done[message.ID]
 	c.mu.Unlock()
-	if completed {
+	if completed && outcome == "finalized" {
 		return c.respond("finalized", message.ID, "")
+	}
+	if completed {
+		return c.respond("rejected", message.ID, "transaction is not finalizable: "+outcome)
 	}
 	return c.respond("rejected", message.ID, "unknown or expired transaction")
 }
@@ -478,6 +484,9 @@ func (c *PeerCoordinator) handleAbort(message PeerMessage) error {
 			}
 		}
 		delete(c.inbound, message.ID)
+		c.rememberDoneLocked(message.ID, "aborted")
+	} else if _, completed := c.done[message.ID]; !completed {
+		c.rememberDoneLocked(message.ID, "aborted")
 	}
 	c.mu.Unlock()
 	return c.respond("aborted", message.ID, "")
@@ -508,8 +517,8 @@ func (c *PeerCoordinator) expire(id string, generation uint64) {
 	delete(c.inbound, id)
 }
 
-func (c *PeerCoordinator) rememberDoneLocked(id string) {
-	c.done[id] = struct{}{}
+func (c *PeerCoordinator) rememberDoneLocked(id, outcome string) {
+	c.done[id] = outcome
 	c.doneIDs = append(c.doneIDs, id)
 	if len(c.doneIDs) > 32 {
 		oldest := c.doneIDs[0]
