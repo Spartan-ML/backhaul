@@ -26,6 +26,7 @@ import (
 )
 
 type WsTransport struct {
+	controlWorkersOnce sync.Once
 	config         *WsConfig
 	parentctx      context.Context
 	ctx            context.Context
@@ -125,6 +126,7 @@ func (s *WsTransport) Start() {
 		s.tunnelChannel = make(chan TunnelChannel, s.config.ChannelSize)
 		s.localChannel = make(chan LocalTCPConn, s.config.ChannelSize)
 		s.reqNewConnChan = make(chan struct{}, s.config.ChannelSize)
+		s.controlWorkersOnce = sync.Once{}
 		s.setControlChannel(nil)
 		s.config.TunnelStatus = fmt.Sprintf("Disconnected (%s)", "WS")
 		s.usageMonitor.SetTunnelStatus(fmt.Sprintf("Disconnected (%s)", "WS"))
@@ -185,10 +187,26 @@ func (s *WsTransport) Restart() {
 	}
 }
 
+
+func (s *WsTransport) restartControlChannel(expected *websocket.Conn) {
+	if expected == nil || s.ctx.Err() != nil {
+		return
+	}
+	s.controlMu.Lock()
+	if s.controlChannel != expected {
+		s.controlMu.Unlock()
+		return
+	}
+	s.controlChannel = nil
+	s.controlMu.Unlock()
+	_ = expected.Close()
+	s.logger.Warn("control channel lost; awaiting replacement without restarting tunnel listeners")
+}
+
 func (s *WsTransport) channelHandler() {
 	controlChannel := s.getControlChannel()
 	if controlChannel == nil {
-		s.Restart()
+		s.restartControlChannel(controlChannel)
 		return
 	}
 
@@ -212,9 +230,11 @@ func (s *WsTransport) channelHandler() {
 
 	// Channel to receive the message or error
 	messageChan := make(chan utils.ControlMessage, 10)
+	controlDone := make(chan struct{})
 
 	// Separate goroutine to continuously listen for messages
 	if !s.launch(func() {
+		defer close(controlDone)
 		for {
 			select {
 		case <-s.ctx.Done():
@@ -225,13 +245,13 @@ func (s *WsTransport) channelHandler() {
 				// Exit if there's an error
 				if err != nil {
 							s.logger.Error("failed to read from channel connection. ", err)
-						s.Restart()
+						s.restartControlChannel(controlChannel)
 					return
 				}
 				msg, parseErr := utils.ParseWebSocketControlMessage(frame)
 				if parseErr != nil {
 					s.logger.Warnf("invalid control message: %v", parseErr)
-					s.Restart()
+					s.restartControlChannel(controlChannel)
 					return
 				}
 				select {
@@ -256,6 +276,9 @@ func (s *WsTransport) channelHandler() {
 				ticker.Reset(heartbeatInterval)
 				s.logger.Infof("runtime heartbeat interval applied: %s", heartbeatInterval)
 			}
+		case <-controlDone:
+			return
+
 		case <-s.ctx.Done():
 			_ = utils.SendWebSocketControlByteLocked(&s.controlWriteMu, controlChannel, websocket.BinaryMessage, utils.SG_Closed)
 			return
@@ -263,7 +286,7 @@ func (s *WsTransport) channelHandler() {
 			err := utils.SendWebSocketControlByteLocked(&s.controlWriteMu, controlChannel, websocket.BinaryMessage, utils.SG_Chan)
 			if err != nil {
 				s.logger.Error("failed to send request new connection signal. ", err)
-				s.Restart()
+				s.restartControlChannel(controlChannel)
 				return
 			}
 
@@ -271,7 +294,7 @@ func (s *WsTransport) channelHandler() {
 			err := utils.SendWebSocketControlByteLocked(&s.controlWriteMu, controlChannel, websocket.BinaryMessage, utils.SG_HB)
 			if err != nil {
 				s.logger.Errorf("failed to send heartbeat signal. Error: %v.", err)
-				s.Restart()
+				s.restartControlChannel(controlChannel)
 				return
 			}
 			s.logger.Debug("heartbeat signal sent successfully")
@@ -294,19 +317,19 @@ func (s *WsTransport) channelHandler() {
 
 			case utils.SG_Closed:
 				s.logger.Warn("control channel has been closed by the client")
-				s.Restart()
+				s.restartControlChannel(controlChannel)
 				return
 
 			case utils.SG_RTT:
 				if err := utils.SendWebSocketControlByteLocked(&s.controlWriteMu, controlChannel, websocket.BinaryMessage, utils.SG_RTT); err != nil {
 					s.logger.Errorf("failed to reply to RTT probe: %v", err)
-					s.Restart()
+					s.restartControlChannel(controlChannel)
 					return
 				}
 
 			default:
 				s.logger.Errorf("unexpected response from channel: %v", msg)
-				s.Restart()
+				s.restartControlChannel(controlChannel)
 				return
 			}
 
@@ -359,16 +382,11 @@ func (s *WsTransport) tunnelListener() {
 			if r.URL.Path == "/channel" {
 				s.controlMu.Lock()
 				existingControl := s.controlChannel
-				if existingControl == nil {
-					s.controlChannel = conn
-				}
+				s.controlChannel = conn
 				s.controlMu.Unlock()
-				if existingControl != nil {
-					s.logger.Warn("new control channel requested.")
+				if existingControl != nil && existingControl != conn {
+					s.logger.Warn("replacing the previous control channel without restarting tunnel workers")
 					_ = existingControl.Close()
-					_ = conn.Close()
-					s.Restart()
-					return
 				}
 				context.AfterFunc(s.ctx, func() { _ = conn.Close() })
 
@@ -383,19 +401,19 @@ func (s *WsTransport) tunnelListener() {
 					_ = conn.Close()
 					return
 				}
-				if !s.launch(s.parsePortMappings) {
-					s.Restart()
-					return
-				}
-
-				s.logger.Infof("starting %d handle loops on each CPU thread", numCPU)
-
-				for i := 0; i < numCPU; i++ {
-					if !s.launch(s.handleLoop) {
+				s.controlWorkersOnce.Do(func() {
+					if !s.launch(s.parsePortMappings) {
 						s.Restart()
 						return
 					}
-				}
+					s.logger.Infof("starting %d handle loops on each CPU thread", numCPU)
+					for i := 0; i < numCPU; i++ {
+						if !s.launch(s.handleLoop) {
+							s.Restart()
+							return
+						}
+					}
+				})
 
 				s.config.TunnelStatus = fmt.Sprintf("Connected (%s)", s.config.Mode)
 				s.usageMonitor.SetTunnelStatus(fmt.Sprintf("Connected (%s)", s.config.Mode))
