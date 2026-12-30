@@ -524,7 +524,6 @@ func (c *TcpTransport) tunnelDialer() {
 		c.logger.Errorf("secure tunnel handshake failed: %v", err)
 		return
 	}
-	markDialSuccess()
 	unregisterSocket := c.liveSockets.Register(tcpConn)
 	defer unregisterSocket()
 	stopClose := context.AfterFunc(c.ctx, func() { _ = tcpConn.Close() })
@@ -563,6 +562,7 @@ func (c *TcpTransport) tunnelDialer() {
 		tcpConn.Close() // Close the connection on error
 		return
 	}
+	markDialSuccess()
 
 	switch transport {
 	case utils.SG_TCP:
