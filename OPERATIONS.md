@@ -105,6 +105,9 @@ The controller uses consecutive 10-second observations and a cooldown after ever
 - Pool reduction for low utilization requires six consecutive healthy observations with occupancy at or below 25% and demand at or below 0.2 requests/second.
 - Six consecutive healthy observations allow the retry interval to decrease by 10%, bounded by policy. Every successful update resets the hysteresis counters and starts the configured cooldown.
 - Client control-channel reconnect waits apply independent ±20% jitter to the current endpoint-local retry interval. Runtime retry-interval changes still reset an in-progress wait, and cancellation remains immediate. Jitter changes only the scheduled wait, not the configured or adaptive retry value.
+- Outbound client TCP dial timeouts for the control channel and tunnel pool use the latest fresh RTT estimate: `max(configured timeout, 3 × RTT + 2 × RTT variation)`, capped at four times the configured timeout. Missing or stale RTT leaves the configured timeout unchanged. The local-service dial timeout is not modified by remote tunnel RTT.
+- The client bounds the initial tunnel address/transport handshake with the same RTT-informed timeout (10 seconds when no positive dial timeout is configured). A peer that accepts a tunnel socket but does not complete this handshake is closed, releasing its pool slot.
+- The client control channel is considered stalled after three consecutive RTT probes remain unanswered for 30 seconds each. It is then restarted through the existing lifecycle path. A successful RTT response resets the consecutive-miss counter; isolated delayed probes do not trigger a restart.
 
 A first throughput sample establishes the byte-counter baseline and is not considered a valid rate. Invalid or stale RTT samples are not interpreted as zero latency. Directional throughput is recorded independently, while the current pool profile threshold uses aggregate throughput.
 
