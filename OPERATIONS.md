@@ -187,3 +187,15 @@ go test ./internal/client/transport ./internal/web -run '^$' -bench . -benchmem 
 ```
 
 Record the Go version, operating system, architecture, CPU model, and benchmark output with each comparison. Compare repeated runs from the same machine; CI does not enforce absolute benchmark thresholds because shared runner performance is noisy.
+
+
+## Recovery logs
+
+Recovery lifecycle events are emitted through the configured Backhaul logger and written to standard output. Structured fields support filtering by `event` and `transport`:
+
+- `control_channel_lost` and `control_channel_recovered`: independent control-channel replacement.
+- `pool_dial_failed`: failed pool connection establishment, with consecutive failures, backoff, and remaining delay where available.
+- `pool_recovery_reset`: a successful connection cleared prior recovery backoff.
+- `adaptive_settings_updated`: the adaptive controller published a changed runtime snapshot.
+
+The formatter sorts structured fields and quotes values. These events intentionally omit endpoint addresses, hostnames, ports, peer identifiers, tokens, certificates, and traffic payloads. Collect stdout using the service manager or container runtime used for the deployment; no separate monitoring dashboard is required.
