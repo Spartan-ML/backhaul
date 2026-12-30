@@ -20,6 +20,8 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
+const maxConsecutiveMissedRTTProbes = 3
+
 type TcpTransport struct {
 	config          *TcpConfig
 	parentctx       context.Context
@@ -157,7 +159,8 @@ func (c *TcpTransport) channelDialer() {
 				RetryInterval: c.config.RetryInterval, KeepAlive: c.config.KeepAlive,
 				SocketReceiveBuffer: c.config.SO_RCVBUF, SocketSendBuffer: c.config.SO_SNDBUF, MSS: c.config.MSS,
 			})
-			rawConn, err := network.TcpDialer(c.ctx, c.config.RemoteAddr, "", c.config.DialTimeOut, values.KeepAlive, true, 3, values.SocketReceiveBuffer, values.SocketSendBuffer, values.MSS)
+			dialTimeout := adaptiveDialTimeout(c.config.DialTimeOut, c.config.RuntimeSettings)
+			rawConn, err := network.TcpDialer(c.ctx, c.config.RemoteAddr, "", dialTimeout, values.KeepAlive, true, 3, values.SocketReceiveBuffer, values.SocketSendBuffer, values.MSS)
 			if err != nil {
 				c.logger.Errorf("channel dialer: %v", err)
 				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
@@ -367,6 +370,7 @@ func (c *TcpTransport) channelHandler() {
 	rttTicker := time.NewTicker(10 * time.Second)
 	defer rttTicker.Stop()
 	var pendingRTT time.Time
+	missedRTTProbes := 0
 	var runtimeUpdates <-chan runtimecfg.Snapshot
 	if c.config.RuntimeSettings != nil {
 		runtimeUpdates = c.config.RuntimeSettings.Subscribe(c.ctx)
@@ -419,7 +423,13 @@ func (c *TcpTransport) channelHandler() {
 				if c.config.RuntimeSettings != nil {
 					c.config.RuntimeSettings.Telemetry().RecordRTTProbeFailure()
 				}
+				missedRTTProbes++
 				pendingRTT = time.Time{}
+				if missedRTTProbes >= maxConsecutiveMissedRTTProbes {
+					c.logger.Warnf("control channel stalled: %d consecutive RTT probes unanswered", missedRTTProbes)
+					c.Restart()
+					return
+				}
 			}
 			c.config.RuntimeSettings.Telemetry().RecordRTTProbeAttempt()
 			pendingRTT = time.Now()
@@ -466,6 +476,7 @@ func (c *TcpTransport) channelHandler() {
 					if c.config.RuntimeSettings != nil {
 						c.config.RuntimeSettings.Telemetry().RecordRTT(time.Since(pendingRTT), time.Now())
 					}
+					missedRTTProbes = 0
 					pendingRTT = time.Time{}
 				} else {
 					// Older peers may still initiate the legacy server-side RTT probe.
@@ -494,7 +505,8 @@ func (c *TcpTransport) tunnelDialer() {
 
 	values := currentRuntimeValues(c.config.RuntimeSettings, runtimecfg.Values{KeepAlive: c.config.KeepAlive, SocketReceiveBuffer: c.config.SO_RCVBUF, SocketSendBuffer: c.config.SO_SNDBUF, MSS: c.config.MSS})
 	// Dial to the tunnel server
-	rawConn, err := network.TcpDialer(c.ctx, c.config.RemoteAddr, "", c.config.DialTimeOut, values.KeepAlive, c.config.Nodelay, 3, values.SocketReceiveBuffer, values.SocketSendBuffer, values.MSS)
+	dialTimeout := adaptiveDialTimeout(c.config.DialTimeOut, c.config.RuntimeSettings)
+	rawConn, err := network.TcpDialer(c.ctx, c.config.RemoteAddr, "", dialTimeout, values.KeepAlive, c.config.Nodelay, 3, values.SocketReceiveBuffer, values.SocketSendBuffer, values.MSS)
 	if err != nil {
 		c.logger.Error("tunnel server dialer: ", err)
 		return
@@ -517,7 +529,19 @@ func (c *TcpTransport) tunnelDialer() {
 	defer updatePoolConnection(c.config.RuntimeSettings, &c.poolConnections, -1)
 
 	// Attempt to receive the remote address from the tunnel server
+	handshakeTimeout := adaptiveDialTimeout(c.config.DialTimeOut, c.config.RuntimeSettings)
+	if handshakeTimeout <= 0 {
+		handshakeTimeout = 10 * time.Second
+	}
+	if err := tcpConn.SetReadDeadline(time.Now().Add(handshakeTimeout)); err != nil {
+		c.logger.Debugf("failed to set tunnel handshake deadline: %v", err)
+		_ = tcpConn.Close()
+		return
+	}
 	remoteAddr, transport, err := utils.ReceiveBinaryTransportString(tcpConn)
+	if err == nil {
+		err = tcpConn.SetReadDeadline(time.Time{})
+	}
 
 	if err != nil {
 		c.logger.Debugf("failed to receive port from tunnel connection %s: %v", tcpConn.RemoteAddr().String(), err)
