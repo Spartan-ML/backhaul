@@ -402,21 +402,19 @@ func (c *TcpMuxTransport) channelHandler() {
 			switch msg {
 			case utils.SG_Chan:
 				atomic.AddInt32(&c.loadConnections, 1)
-
 				select {
-				case <-c.controlFlow: // Do nothing
+				case <-c.controlFlow:
+				default:
+					c.logger.Debug("channel signal received, initiating tunnel dialer")
+					c.launchTunnelDialer()
+				}
 
-				case utils.SG_RTT:
+			case utils.SG_RTT:
 				if !pendingRTT.IsZero() {
 					if c.config.RuntimeSettings != nil {
 						c.config.RuntimeSettings.Telemetry().RecordRTT(time.Since(pendingRTT), time.Now())
 					}
 					pendingRTT = time.Time{}
-				}
-
-			default:
-					c.logger.Debug("channel signal received, initiating tunnel dialer")
-					c.launchTunnelDialer()
 				}
 
 			case utils.SG_HB:
