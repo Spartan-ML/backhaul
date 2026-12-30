@@ -2,6 +2,7 @@ package transport
 
 import (
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -69,7 +70,7 @@ func TestEndpointSelectorReleasesAbortedProbe(t *testing.T) {
 func TestEndpointSelectorDeduplicatesAndCapsAddresses(t *testing.T) {
 	addresses := []string{"primary:1", "backup:2", "primary:1"}
 	for i := 0; i < 10; i++ {
-		addresses = append(addresses, "extra:"+string(rune('a'+i)))
+		addresses = append(addresses, "extra:"+strconv.Itoa(i))
 	}
 	selector := NewEndpointSelector(addresses)
 	got := selector.Addresses()
