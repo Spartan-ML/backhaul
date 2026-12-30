@@ -29,6 +29,7 @@ type WsMuxTransport struct {
 	cancel          context.CancelFunc
 	logger          *logrus.Logger
 	controlChannel  *websocket.Conn
+	controlWriteMu sync.Mutex
 	usageMonitor    *web.Usage
 	restartMutex    sync.Mutex
 	launchMu        sync.Mutex
@@ -284,7 +285,15 @@ func (c *WsMuxTransport) poolMaintainer() {
 }
 
 func (c *WsMuxTransport) channelHandler() {
-	msgChan := make(chan byte, 1000)
+	detachPeer := func() {}
+	if manager := c.config.RuntimeSettings; manager != nil {
+		detachPeer = manager.PeerCoordinator().Attach(func(payload []byte) error {
+			return utils.SendWebSocketControlPayloadLocked(&c.controlWriteMu, c.controlChannel, websocket.BinaryMessage, utils.SG_RuntimeUpdate, payload)
+		})
+	}
+	defer detachPeer()
+
+	msgChan := make(chan utils.ControlMessage, 1000)
 
 	rttTicker := time.NewTicker(10 * time.Second)
 	defer rttTicker.Stop()
@@ -298,18 +307,20 @@ func (c *WsMuxTransport) channelHandler() {
 				return
 
 			default:
-				_, msg, err := c.controlChannel.ReadMessage()
+				_, frame, err := c.controlChannel.ReadMessage()
 				if err != nil {
 						c.logger.Error("failed to read from channel connection. ", err)
 						c.Restart()
 					return
 				}
-				if len(msg) != 1 {
-					c.logger.Warnf("ignoring malformed control message of %d bytes", len(msg))
-					continue
+				msg, parseErr := utils.ParseWebSocketControlMessage(frame)
+				if parseErr != nil {
+					c.logger.Warnf("invalid control message: %v", parseErr)
+					c.Restart()
+					return
 				}
 				select {
-				case msgChan <- msg[0]:
+				case msgChan <- msg:
 				case <-c.ctx.Done():
 					return
 				}
@@ -320,7 +331,7 @@ func (c *WsMuxTransport) channelHandler() {
 	for {
 		select {
 		case <-c.ctx.Done():
-			_ = c.controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_Closed})
+			_ = utils.SendWebSocketControlByteLocked(&c.controlWriteMu, c.controlChannel, websocket.BinaryMessage, utils.SG_Closed)
 			return
 
 		case <-rttTicker.C:
@@ -335,7 +346,7 @@ func (c *WsMuxTransport) channelHandler() {
 			}
 			c.config.RuntimeSettings.Telemetry().RecordRTTProbeAttempt()
 			pendingRTT = time.Now()
-			err := c.controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_RTT})
+			err := utils.SendWebSocketControlByteLocked(&c.controlWriteMu, c.controlChannel, websocket.BinaryMessage, utils.SG_RTT)
 			if err != nil {
 				if c.config.RuntimeSettings != nil {
 					c.config.RuntimeSettings.Telemetry().RecordRTTProbeFailure()
@@ -346,7 +357,14 @@ func (c *WsMuxTransport) channelHandler() {
 			}
 
 		case msg := <-msgChan:
-			switch msg {
+			switch msg.Code {
+			case utils.SG_RuntimeUpdate:
+				if c.config.RuntimeSettings == nil {
+					c.logger.Warn("received peer runtime update without runtime settings")
+				} else if err := c.config.RuntimeSettings.PeerCoordinator().HandleMessage(msg.Payload); err != nil {
+					c.logger.Warnf("peer runtime update rejected: %v", err)
+				}
+
 			case utils.SG_Chan:
 				atomic.AddInt32(&c.loadConnections, 1)
 				select {
@@ -364,7 +382,7 @@ func (c *WsMuxTransport) channelHandler() {
 					pendingRTT = time.Time{}
 				} else {
 					// Older peers may still initiate the legacy server-side RTT probe.
-					err := c.controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_RTT})
+					err := utils.SendWebSocketControlByteLocked(&c.controlWriteMu, c.controlChannel, websocket.BinaryMessage, utils.SG_RTT)
 					if err != nil {
 						c.logger.Errorf("failed to echo legacy RTT probe: %v", err)
 						c.Restart()
