@@ -426,7 +426,7 @@ func (c *TcpTransport) poolMaintainer() {
 }
 
 func (c *TcpTransport) channelHandler() {
-	controlChannel := controlChannel
+	controlChannel := c.controlChannel
 	if controlChannel == nil {
 		return
 	}
