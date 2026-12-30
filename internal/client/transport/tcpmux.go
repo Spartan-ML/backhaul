@@ -177,8 +177,18 @@ func (c *TcpMuxTransport) channelDialer() {
 				RetryInterval: c.config.RetryInterval, KeepAlive: c.config.KeepAlive,
 				SocketReceiveBuffer: c.config.SO_RCVBUF, SocketSendBuffer: c.config.SO_SNDBUF, MSS: c.config.MSS,
 			})
-			rawConn, err := network.TcpDialer(c.ctx, c.config.RemoteAddr, "", c.config.DialTimeOut, values.KeepAlive, true, 3, values.SocketReceiveBuffer, values.SocketSendBuffer, values.MSS)
+			endpoint, endpointOK := selectEndpoint(c.config.RemoteAddr, c.config.EndpointSelector)
+			if !endpointOK {
+				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
+					return
+				}
+				continue
+			}
+			rawConn, err := network.TcpDialer(c.ctx, endpoint, "", c.config.DialTimeOut, values.KeepAlive, true, 3, values.SocketReceiveBuffer, values.SocketSendBuffer, values.MSS)
 			if err != nil {
+				if c.config.EndpointSelector != nil {
+					c.config.EndpointSelector.MarkFailure(endpoint)
+				}
 				c.logger.Errorf("channel dialer: %v", err)
 				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
 					return
@@ -187,6 +197,9 @@ func (c *TcpMuxTransport) channelDialer() {
 			}
 			tunnelConn, err := security.ClientTLSConn(c.ctx, rawConn, c.config.TLSConfig)
 			if err != nil {
+				if c.config.EndpointSelector != nil {
+					c.config.EndpointSelector.MarkFailure(endpoint)
+				}
 				c.logger.Errorf("secure control channel handshake failed: %v", err)
 				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
 					return
@@ -197,6 +210,9 @@ func (c *TcpMuxTransport) channelDialer() {
 			// Sending security token
 			err = utils.SendBinaryTransportString(tunnelConn, c.config.Token, utils.SG_Chan)
 			if err != nil {
+				if c.config.EndpointSelector != nil {
+					c.config.EndpointSelector.MarkFailure(endpoint)
+				}
 				c.logger.Errorf("failed to send security token: %v", err)
 				_ = tunnelConn.Close()
 				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
@@ -217,6 +233,9 @@ func (c *TcpMuxTransport) channelDialer() {
 			// Receive response
 			message, responseCode, err := utils.ReceiveBinaryTransportString(tunnelConn)
 			if err != nil {
+				if c.config.EndpointSelector != nil {
+					c.config.EndpointSelector.MarkFailure(endpoint)
+				}
 				if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 					c.logger.Warn("timeout while waiting for control channel response")
 				} else {
@@ -239,6 +258,9 @@ func (c *TcpMuxTransport) channelDialer() {
 			}
 
 			if security.TokenMatches(c.config.Token, message) {
+				if c.config.EndpointSelector != nil {
+					c.config.EndpointSelector.MarkSuccess(endpoint)
+				}
 				switch responseCode {
 				case utils.SG_RuntimeUpdateV3:
 					c.peerProtocolVersion = runtimecfg.PeerProtocolVersionV3
@@ -263,6 +285,9 @@ func (c *TcpMuxTransport) channelDialer() {
 
 				return
 			} else {
+				if c.config.EndpointSelector != nil {
+					c.config.EndpointSelector.MarkFailure(endpoint)
+				}
 				c.logger.Error("invalid authentication token received; reconnecting")
 				tunnelConn.Close() // Close connection if the token is invalid
 				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
