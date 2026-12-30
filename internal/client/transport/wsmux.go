@@ -43,6 +43,7 @@ type WsMuxTransport struct {
 	controlFlow     chan struct{}
 }
 type WsMuxConfig struct {
+	EndpointSelector *EndpointSelector
 	RemoteAddr       string
 	TLSConfig        *tls.Config
 	Token            string
