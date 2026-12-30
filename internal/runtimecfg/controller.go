@@ -1,6 +1,7 @@
 package runtimecfg
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -128,6 +129,14 @@ type Controller struct {
 	degradedSamples int
 	healthySamples  int
 
+	receiveBufferGrowSamples   int
+	receiveBufferShrinkSamples int
+	sendBufferGrowSamples      int
+	sendBufferShrinkSamples    int
+
+	peerUpdatePending bool
+	peerUpdateErr     error
+
 	previousDialAttempts  uint64
 	previousDialFailures  uint64
 	previousProbeAttempts uint64
@@ -161,6 +170,12 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	if c.peerUpdateErr != nil {
+		err := c.peerUpdateErr
+		c.peerUpdateErr = nil
+		return c.manager.Snapshot(), false, fmt.Errorf("adaptive peer runtime update failed: %w", err)
+	}
 
 	current := c.manager.Snapshot()
 	if !c.policyInitialized || c.lastPolicy != current.Policy {
@@ -197,6 +212,10 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 
 		if c.degradedSamples >= degradedSamplesToBackoff && c.cooldownElapsed(current.Policy, now) {
 			next.RetryInterval = increaseDuration(next.RetryInterval, current.Policy.MaxRetryInterval)
+			if heartbeatTarget, valid := adaptiveHeartbeatTarget(current, sample); valid &&
+				heartbeatTarget > next.Heartbeat {
+				next.Heartbeat = increaseDurationToward(next.Heartbeat, heartbeatTarget)
+			}
 			changed = next != current.Values
 		}
 
@@ -276,25 +295,34 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 
 		if c.cooldownElapsed(current.Policy, now) && c.healthySamples >= healthySamplesToRecover {
 			next.RetryInterval = decreaseDuration(next.RetryInterval, current.Policy.MinRetryInterval)
+			if heartbeatTarget, valid := adaptiveHeartbeatTarget(current, sample); valid &&
+				next.Heartbeat > heartbeatTarget {
+				next.Heartbeat = decreaseDuration(next.Heartbeat, heartbeatTarget)
+			}
 			changed = changed || next != current.Values
 		}
+	}
+
+	if c.adaptSocketBuffers(current.Policy, sample, health.degraded, &next, c.cooldownElapsed(current.Policy, now), current.Values) {
+		changed = true
 	}
 	if !changed {
 		return current, false, nil
 	}
 
-	updated, err := c.manager.UpdateValuesAtRevision(current.Revision, next)
+	updated, applied, err := c.applyAdaptiveValues(current, next)
 	if errors.Is(err, ErrRevisionConflict) {
 		c.resetSamples()
 		return c.manager.Snapshot(), false, nil
 	}
 	if err != nil {
-		return current, false, err
+		return updated, applied, err
 	}
-
-	c.lastChange = now
-	c.resetSamples()
-	return updated, true, nil
+	if applied {
+		c.lastChange = now
+		c.resetSamples()
+	}
+	return updated, applied, nil
 }
 
 type networkHealth struct {
@@ -393,6 +421,238 @@ func poolHighWatermark(profile Profile, sample Telemetry) float64 {
 	}
 }
 
+const (
+	bufferGrowthSamplesToApply    = 3
+	bufferReductionSamplesToApply = 6
+	minAdaptiveThroughputBPS      = 256 << 10
+	defaultSocketBufferEstimate   = 1 << 20
+	minSocketBufferStep           = 64 << 10
+	socketBufferSampleInterval    = 5 * time.Second
+)
+
+// adaptiveHeartbeatTarget keeps the configured startup heartbeat as a floor
+// and stretches the interval only when measured RTT and variation warrant it.
+// This avoids making healthy links noisier while reducing false timeouts on
+// links whose measured round-trip delay has increased.
+func adaptiveHeartbeatTarget(current Snapshot, sample Telemetry) (time.Duration, bool) {
+	if !sample.RTTValid || sample.RTT <= 0 {
+		return 0, false
+	}
+	requiredSeconds := sample.RTT.Seconds()*4 + sample.RTTVariation.Seconds()*2
+	target := current.BaseValues.Heartbeat
+	if target < current.Policy.MinHeartbeat {
+		target = current.Policy.MinHeartbeat
+	}
+	if requiredSeconds >= current.Policy.MaxHeartbeat.Seconds() {
+		target = current.Policy.MaxHeartbeat
+	} else if requiredSeconds > float64(target)/float64(time.Second) {
+		target = time.Duration(requiredSeconds * float64(time.Second))
+	}
+	if target > current.Policy.MaxHeartbeat {
+		target = current.Policy.MaxHeartbeat
+	}
+	return target, true
+}
+
+func increaseDurationToward(value, target time.Duration) time.Duration {
+	next := increaseDuration(value, target)
+	if next > target {
+		return target
+	}
+	return next
+}
+
+// adaptSocketBuffers estimates a conservative target from twice the directional
+// bandwidth-delay product. It requires a fresh RTT and a meaningful throughput
+// window. Network degradation suppresses all changes; host pressure suppresses
+// growth but still permits sustained low-demand reductions.
+func (c *Controller) adaptSocketBuffers(policy Policy, sample Telemetry, degraded bool, next *Values, canApply bool, current Values) bool {
+	target, valid := adaptiveSocketBufferTarget(policy, sample)
+	if !valid || degraded {
+		c.resetBufferSamples()
+		return false
+	}
+	canGrow := canApply && !hostResourcePressure(sample)
+	canShrink := canApply
+
+	receive, receiveChanged := adaptSocketBufferValue(
+		current.SocketReceiveBuffer, target, policy.MinSocketBufferSize, policy.MaxSocketBufferSize,
+		&c.receiveBufferGrowSamples, &c.receiveBufferShrinkSamples, canGrow, canShrink,
+	)
+	send, sendChanged := adaptSocketBufferValue(
+		current.SocketSendBuffer, target, policy.MinSocketBufferSize, policy.MaxSocketBufferSize,
+		&c.sendBufferGrowSamples, &c.sendBufferShrinkSamples, canGrow, canShrink,
+	)
+	if receiveChanged {
+		next.SocketReceiveBuffer = receive
+	}
+	if sendChanged {
+		next.SocketSendBuffer = send
+	}
+	return receiveChanged || sendChanged
+}
+
+func adaptiveSocketBufferTarget(policy Policy, sample Telemetry) (int, bool) {
+	if !sample.RTTValid || !sample.ThroughputValid ||
+		sample.RTT <= 0 || sample.SampleInterval < socketBufferSampleInterval {
+		return 0, false
+	}
+	rate := sample.ReceiveThroughputBPS
+	if sample.SendThroughputBPS > rate {
+		rate = sample.SendThroughputBPS
+	}
+	if rate < minAdaptiveThroughputBPS {
+		return 0, false
+	}
+
+	bdpBytes := float64(rate) * sample.RTT.Seconds() / 8
+	targetFloat := bdpBytes * 2
+	if math.IsNaN(targetFloat) || math.IsInf(targetFloat, 0) || targetFloat < 0 {
+		return 0, false
+	}
+	if targetFloat < float64(policy.MinSocketBufferSize) {
+		targetFloat = float64(policy.MinSocketBufferSize)
+	}
+	if targetFloat > float64(policy.MaxSocketBufferSize) {
+		targetFloat = float64(policy.MaxSocketBufferSize)
+	}
+	target := int(math.Ceil(targetFloat))
+	const alignment = 4096
+	if target < policy.MaxSocketBufferSize {
+		target = ((target + alignment - 1) / alignment) * alignment
+	}
+	if target > policy.MaxSocketBufferSize {
+		target = policy.MaxSocketBufferSize
+	}
+	return target, true
+}
+
+func adaptSocketBufferValue(current, target, minimum, maximum int, growSamples, shrinkSamples *int, canGrow, canShrink bool) (int, bool) {
+	effective := current
+	if effective == 0 {
+		// Zero delegates sizing to the operating system. Compare against a
+		// conservative 1 MiB estimate and never force an OS-managed buffer down.
+		effective = defaultSocketBufferEstimate
+	}
+	growThreshold := effective + effective/4
+	shrinkThreshold := effective - effective/4
+
+	switch {
+	case target > growThreshold:
+		*growSamples = *growSamples + 1
+		*shrinkSamples = 0
+		if !canGrow || *growSamples < bufferGrowthSamplesToApply {
+			return current, false
+		}
+		step := effective + maxAdaptiveInt(effective/4, minSocketBufferStep)
+		if step > target {
+			step = target
+		}
+		if step > maximum {
+			step = maximum
+		}
+		if step < minimum {
+			step = minimum
+		}
+		*growSamples = 0
+		return step, step != current
+	case current > 0 && target < shrinkThreshold:
+		*shrinkSamples = *shrinkSamples + 1
+		*growSamples = 0
+		if !canShrink || *shrinkSamples < bufferReductionSamplesToApply {
+			return current, false
+		}
+		step := effective - maxAdaptiveInt(effective/10, minSocketBufferStep)
+		if step < target {
+			step = target
+		}
+		if step < minimum {
+			step = minimum
+		}
+		*shrinkSamples = 0
+		return step, step != current
+	default:
+		*growSamples = 0
+		*shrinkSamples = 0
+		return current, false
+	}
+}
+
+func maxAdaptiveInt(left, right int) int {
+	if left > right {
+		return left
+	}
+	return right
+}
+
+// applyAdaptiveValues commits pool and retry changes locally, while shared
+// socket/heartbeat values are sent through the authenticated peer transaction.
+func (c *Controller) applyAdaptiveValues(current Snapshot, next Values) (Snapshot, bool, error) {
+	localNext := current.Values
+	localNext.PoolTarget = next.PoolTarget
+	localNext.RetryInterval = next.RetryInterval
+
+	updated := current
+	localChanged := localNext != current.Values
+	if localChanged {
+		var err error
+		updated, err = c.manager.UpdateValuesAtRevision(current.Revision, localNext)
+		if err != nil {
+			return c.manager.Snapshot(), false, err
+		}
+	}
+
+	if samePeerValues(current.Values, next) || c.peerUpdatePending {
+		return updated, localChanged, nil
+	}
+	coordinator := c.manager.PeerCoordinator()
+	if coordinator == nil || !coordinator.Connected() {
+		// Local adaptation remains useful while the authenticated peer is
+		// unavailable. Shared values are reconsidered on later observations.
+		return updated, localChanged, nil
+	}
+
+	latest := c.manager.Snapshot()
+	if !samePeerValues(latest.Values, current.Values) {
+		return latest, localChanged, nil
+	}
+	peerNext := latest.Values
+	peerNext.KeepAlive = next.KeepAlive
+	peerNext.Heartbeat = next.Heartbeat
+	peerNext.SocketReceiveBuffer = next.SocketReceiveBuffer
+	peerNext.SocketSendBuffer = next.SocketSendBuffer
+	peerNext.MSS = next.MSS
+	if err := c.manager.ValidateValues(peerNext); err != nil {
+		return latest, localChanged, err
+	}
+
+	c.peerUpdatePending = true
+	go c.applyPeerValuesAsync(peerNext)
+	return updated, localChanged, nil
+}
+
+func (c *Controller) applyPeerValuesAsync(values Values) {
+	ctx, cancel := context.WithTimeout(context.Background(), PeerOperationTimeout*6)
+	err := c.manager.ApplyPeerValues(ctx, values)
+	cancel()
+
+	c.mu.Lock()
+	c.peerUpdatePending = false
+	if err != nil {
+		c.peerUpdateErr = err
+	}
+	c.lastChange = time.Now()
+	c.resetSamples()
+	c.mu.Unlock()
+}
+
+func (c *Controller) resetBufferSamples() {
+	c.receiveBufferGrowSamples = 0
+	c.receiveBufferShrinkSamples = 0
+	c.sendBufferGrowSamples = 0
+	c.sendBufferShrinkSamples = 0
+}
+
 func (c *Controller) observeCounterRates(sample Telemetry) counterRates {
 	if !c.countersInitialized {
 		c.seedCounters(sample)
@@ -475,6 +735,7 @@ func finiteNonNegative(value float64) bool {
 
 func (c *Controller) resetSamples() {
 	c.resetLoadSamples()
+	c.resetBufferSamples()
 	c.degradedSamples = 0
 	c.healthySamples = 0
 }
