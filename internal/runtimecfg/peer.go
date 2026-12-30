@@ -1,0 +1,451 @@
+package runtimecfg
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+)
+
+const (
+	PeerProtocolVersion = 1
+	PeerOperationTimeout = 4 * time.Second
+	peerTransactionTimeout = 30 * time.Second
+	maxPeerTransactions = 4
+)
+
+var (
+	ErrPeerUnavailable = errors.New("authenticated peer control channel is unavailable")
+	ErrPeerTimeout = errors.New("peer runtime update timed out")
+	ErrPeerCommitUnconfirmed = errors.New("peer runtime update could not be confirmed")
+)
+
+type PeerValues struct {
+	KeepAlive           int64 `json:"keep_alive_ns"`
+	Heartbeat           int64 `json:"heartbeat_ns"`
+	SocketReceiveBuffer int   `json:"socket_receive_buffer"`
+	SocketSendBuffer    int   `json:"socket_send_buffer"`
+	MSS                 int   `json:"mss"`
+}
+
+type PeerMessage struct {
+	Version int        `json:"version"`
+	Kind    string     `json:"kind"`
+	ID      string     `json:"id"`
+	Values  PeerValues `json:"values,omitempty"`
+	Error   string     `json:"error,omitempty"`
+}
+
+type peerTransaction struct {
+	baseRevision     uint64
+	previous         Values
+	next             Values
+	committedRevision uint64
+	committed        bool
+	timer            *time.Timer
+}
+
+type PeerCoordinator struct {
+	manager *Manager
+	mu      sync.Mutex
+	send    func([]byte) error
+	waiting map[string]chan PeerMessage
+	inbound map[string]*peerTransaction
+	done    map[string]struct{}
+	doneIDs []string
+}
+
+func newPeerCoordinator(manager *Manager) *PeerCoordinator {
+	return &PeerCoordinator{
+		manager: manager,
+		waiting: make(map[string]chan PeerMessage),
+		inbound: make(map[string]*peerTransaction),
+		done:    make(map[string]struct{}),
+	}
+}
+
+// Attach binds peer coordination to the already authenticated control channel.
+// The returned function detaches only the session it was created for.
+func (c *PeerCoordinator) Attach(send func([]byte) error) func() {
+	if c == nil || send == nil {
+		return func() {}
+	}
+	c.mu.Lock()
+	c.send = send
+	c.mu.Unlock()
+	return func() {
+		c.mu.Lock()
+		if c.send == send {
+			c.send = nil
+		}
+		c.mu.Unlock()
+	}
+}
+
+func (c *PeerCoordinator) Connected() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.send != nil
+}
+
+func peerValues(values Values) PeerValues {
+	return PeerValues{
+		KeepAlive:           int64(values.KeepAlive),
+		Heartbeat:           int64(values.Heartbeat),
+		SocketReceiveBuffer: values.SocketReceiveBuffer,
+		SocketSendBuffer:    values.SocketSendBuffer,
+		MSS:                 values.MSS,
+	}
+}
+
+func mergePeerValues(values Values, peer PeerValues) Values {
+	values.KeepAlive = time.Duration(peer.KeepAlive)
+	values.Heartbeat = time.Duration(peer.Heartbeat)
+	values.SocketReceiveBuffer = peer.SocketReceiveBuffer
+	values.SocketSendBuffer = peer.SocketSendBuffer
+	values.MSS = peer.MSS
+	return values
+}
+
+func encodePeerMessage(message PeerMessage) ([]byte, error) {
+	message.Version = PeerProtocolVersion
+	payload, err := json.Marshal(message)
+	if err != nil {
+		return nil, fmt.Errorf("encode peer runtime message: %w", err)
+	}
+	if len(payload) == 0 || len(payload) > 16*1024 {
+		return nil, fmt.Errorf("peer runtime message exceeds the 16 KiB limit")
+	}
+	return payload, nil
+}
+
+func decodePeerMessage(payload []byte) (PeerMessage, error) {
+	if len(payload) == 0 || len(payload) > 16*1024 {
+		return PeerMessage{}, fmt.Errorf("peer runtime message has an invalid size")
+	}
+	var message PeerMessage
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&message); err != nil {
+		return PeerMessage{}, fmt.Errorf("decode peer runtime message: %w", err)
+	}
+	if decoder.More() {
+		return PeerMessage{}, fmt.Errorf("peer runtime message contains trailing data")
+	}
+	if message.Version != PeerProtocolVersion {
+		return PeerMessage{}, fmt.Errorf("unsupported peer runtime protocol version %d", message.Version)
+	}
+	if len(message.ID) != 32 {
+		return PeerMessage{}, fmt.Errorf("peer runtime message has an invalid transaction ID")
+	}
+	return message, nil
+}
+
+func newPeerTransactionID() (string, error) {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return "", fmt.Errorf("generate peer runtime transaction ID: %w", err)
+	}
+	return hex.EncodeToString(id[:]), nil
+}
+
+func (c *PeerCoordinator) sendMessage(message PeerMessage) error {
+	payload, err := encodePeerMessage(message)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	send := c.send
+	c.mu.Unlock()
+	if send == nil {
+		return ErrPeerUnavailable
+	}
+	if err := send(payload); err != nil {
+		return fmt.Errorf("send peer runtime message: %w", err)
+	}
+	return nil
+}
+
+func (c *PeerCoordinator) waitResponse(ctx context.Context, responses <-chan PeerMessage, expected string) error {
+	timer := time.NewTimer(PeerOperationTimeout)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return ErrPeerTimeout
+		case response := <-responses:
+			switch response.Kind {
+			case "rejected":
+				if response.Error == "" {
+					return errors.New("peer rejected runtime update")
+				}
+				return fmt.Errorf("peer rejected runtime update: %s", response.Error)
+			case expected:
+				return nil
+			default:
+				// Ignore a duplicate or out-of-order response for another phase.
+			}
+		}
+	}
+}
+
+// Apply coordinates an authenticated peer update before committing the local
+// runtime values. Only peer-shared socket/heartbeat settings are mirrored;
+// pool and retry values remain endpoint-local.
+func (c *PeerCoordinator) Apply(ctx context.Context, values Values) error {
+	if c == nil || c.manager == nil {
+		return ErrPeerUnavailable
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, PeerOperationTimeout*3)
+	defer cancel()
+
+	if err := c.manager.ValidateValues(values); err != nil {
+		return err
+	}
+	before := c.manager.Snapshot()
+	id, err := newPeerTransactionID()
+	if err != nil {
+		return err
+	}
+	responses := make(chan PeerMessage, 4)
+
+	c.mu.Lock()
+	if c.send == nil {
+		c.mu.Unlock()
+		return ErrPeerUnavailable
+	}
+	if len(c.waiting) != 0 {
+		c.mu.Unlock()
+		return errors.New("another peer runtime update is already in progress")
+	}
+	c.waiting[id] = responses
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		delete(c.waiting, id)
+		c.mu.Unlock()
+	}()
+
+	abort := func() {
+		_ = c.sendMessage(PeerMessage{Kind: "abort", ID: id})
+	}
+	if err := c.sendMessage(PeerMessage{Kind: "prepare", ID: id, Values: peerValues(values)}); err != nil {
+		return err
+	}
+	if err := c.waitResponse(ctx, responses, "prepared"); err != nil {
+		abort()
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrPeerTimeout) {
+			return ErrPeerTimeout
+		}
+		return err
+	}
+
+	if err := c.sendMessage(PeerMessage{Kind: "commit", ID: id}); err != nil {
+		abort()
+		return err
+	}
+	if err := c.waitResponse(ctx, responses, "committed"); err != nil {
+		abort()
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrPeerTimeout) {
+			return ErrPeerTimeout
+		}
+		return err
+	}
+
+	if _, err := c.manager.UpdateValuesAtRevision(before.Revision, values); err != nil {
+		abort()
+		return fmt.Errorf("local runtime values changed while peer update was pending: %w", err)
+	}
+	if err := c.sendMessage(PeerMessage{Kind: "confirm", ID: id}); err != nil {
+		current := c.manager.Snapshot()
+		if _, rollbackErr := c.manager.UpdateValuesAtRevision(current.Revision, before.Values); rollbackErr != nil {
+			return fmt.Errorf("%w; local rollback also failed: %v", err, rollbackErr)
+		}
+		abort()
+		return fmt.Errorf("confirm peer runtime update: %w", err)
+	}
+	return nil
+}
+
+// HandleMessage processes a peer message received on an authenticated control
+// channel. It is called by the transport's serialized control-message loop.
+func (c *PeerCoordinator) HandleMessage(payload []byte) error {
+	if c == nil || c.manager == nil {
+		return ErrPeerUnavailable
+	}
+	message, err := decodePeerMessage(payload)
+	if err != nil {
+		return err
+	}
+
+	switch message.Kind {
+	case "prepared", "committed", "finalized", "aborted", "rejected":
+		c.mu.Lock()
+		responses := c.waiting[message.ID]
+		c.mu.Unlock()
+		if responses != nil {
+			select {
+			case responses <- message:
+			default:
+			}
+		}
+		return nil
+
+	case "prepare":
+		return c.handlePrepare(message)
+	case "commit":
+		return c.handleCommit(message)
+	case "confirm":
+		return c.handleConfirm(message)
+	case "abort":
+		return c.handleAbort(message)
+	default:
+		return fmt.Errorf("unknown peer runtime message type %q", message.Kind)
+	}
+}
+
+func (c *PeerCoordinator) respond(kind, id, reason string) error {
+	return c.sendMessage(PeerMessage{Kind: kind, ID: id, Error: reason})
+}
+
+func (c *PeerCoordinator) handlePrepare(message PeerMessage) error {
+	c.mu.Lock()
+	if _, completed := c.done[message.ID]; completed {
+		c.mu.Unlock()
+		return c.respond("prepared", message.ID, "")
+	}
+	if existing := c.inbound[message.ID]; existing != nil {
+		kind := "prepared"
+		if existing.committed {
+			kind = "committed"
+		}
+		c.mu.Unlock()
+		return c.respond(kind, message.ID, "")
+	}
+	if len(c.inbound) >= maxPeerTransactions {
+		c.mu.Unlock()
+		return c.respond("rejected", message.ID, "peer transaction capacity is full")
+	}
+	current := c.manager.Snapshot()
+	next := mergePeerValues(current.Values, message.Values)
+	if err := c.manager.ValidateValues(next); err != nil {
+		c.mu.Unlock()
+		return c.respond("rejected", message.ID, err.Error())
+	}
+	transaction := &peerTransaction{
+		baseRevision: current.Revision,
+		previous:     current.Values,
+		next:         next,
+	}
+	transaction.timer = time.AfterFunc(peerTransactionTimeout, func() { c.expire(message.ID) })
+	c.inbound[message.ID] = transaction
+	c.mu.Unlock()
+	return c.respond("prepared", message.ID, "")
+}
+
+func (c *PeerCoordinator) handleCommit(message PeerMessage) error {
+	c.mu.Lock()
+	transaction := c.inbound[message.ID]
+	if transaction == nil {
+		_, completed := c.done[message.ID]
+		c.mu.Unlock()
+		if completed {
+			return c.respond("committed", message.ID, "")
+		}
+		return c.respond("rejected", message.ID, "unknown or expired transaction")
+	}
+	if transaction.committed {
+		c.mu.Unlock()
+		return c.respond("committed", message.ID, "")
+	}
+	updated, err := c.manager.UpdateValuesAtRevision(transaction.baseRevision, transaction.next)
+	if err != nil {
+		delete(c.inbound, message.ID)
+		transaction.timer.Stop()
+		c.mu.Unlock()
+		return c.respond("rejected", message.ID, fmt.Sprintf("runtime revision changed: %v", err))
+	}
+	transaction.committed = true
+	transaction.committedRevision = updated.Revision
+	transaction.timer.Reset(peerTransactionTimeout)
+	c.mu.Unlock()
+	return c.respond("committed", message.ID, "")
+}
+
+func (c *PeerCoordinator) handleConfirm(message PeerMessage) error {
+	c.mu.Lock()
+	transaction := c.inbound[message.ID]
+	if transaction != nil {
+		if !transaction.committed {
+			c.mu.Unlock()
+			return c.respond("rejected", message.ID, "transaction was not committed")
+		}
+		transaction.timer.Stop()
+		delete(c.inbound, message.ID)
+		c.rememberDoneLocked(message.ID)
+		c.mu.Unlock()
+		return c.respond("finalized", message.ID, "")
+	}
+	_, completed := c.done[message.ID]
+	c.mu.Unlock()
+	if completed {
+		return c.respond("finalized", message.ID, "")
+	}
+	return c.respond("rejected", message.ID, "unknown or expired transaction")
+}
+
+func (c *PeerCoordinator) handleAbort(message PeerMessage) error {
+	c.mu.Lock()
+	transaction := c.inbound[message.ID]
+	if transaction != nil {
+		transaction.timer.Stop()
+		if transaction.committed {
+			current := c.manager.Snapshot()
+			if current.Revision == transaction.committedRevision {
+				_, _ = c.manager.UpdateValuesAtRevision(current.Revision, transaction.previous)
+			}
+		}
+		delete(c.inbound, message.ID)
+	}
+	c.mu.Unlock()
+	return c.respond("aborted", message.ID, "")
+}
+
+func (c *PeerCoordinator) expire(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	transaction := c.inbound[id]
+	if transaction == nil {
+		return
+	}
+	if transaction.committed {
+		current := c.manager.Snapshot()
+		if current.Revision == transaction.committedRevision {
+			_, _ = c.manager.UpdateValuesAtRevision(current.Revision, transaction.previous)
+		}
+	}
+	delete(c.inbound, id)
+}
+
+func (c *PeerCoordinator) rememberDoneLocked(id string) {
+	c.done[id] = struct{}{}
+	c.doneIDs = append(c.doneIDs, id)
+	if len(c.doneIDs) > 32 {
+		oldest := c.doneIDs[0]
+		c.doneIDs = c.doneIDs[1:]
+		delete(c.done, oldest)
+	}
+}
