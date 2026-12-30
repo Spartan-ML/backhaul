@@ -557,3 +557,40 @@ func TestControllerDoesNotSeverelyShrinkBusyMUXPool(t *testing.T) {
 		}
 	}
 }
+
+func TestControllerSeverelyShrinksIdleMUXPoolWithKnownCapacity(t *testing.T) {
+	policy := testPolicy()
+	policy.Cooldown = 0
+	values := testValues()
+	manager, err := NewManager(policy, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller := NewController(manager)
+	now := time.Unix(688, 0)
+
+	baseline := healthyTelemetry(0, 0)
+	baseline.Multiplexed = true
+	baseline.PeerMuxCapacity = 8
+	if _, _, err := controller.ObserveAt(baseline, now); err != nil {
+		t.Fatal(err)
+	}
+
+	var updated Snapshot
+	for i := uint64(1); i <= severeSamplesToShrink; i++ {
+		sample := baseline
+		sample.DialAttempts = i * 4
+		sample.DialFailures = i * 3
+		var changed bool
+		updated, changed, err = controller.ObserveAt(sample, now.Add(time.Duration(i)*10*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i < severeSamplesToShrink && changed && updated.Values.PoolTarget != values.PoolTarget {
+			t.Fatalf("MUX pool shrank before severe hysteresis completed: %#v", updated.Values)
+		}
+	}
+	if updated.Values.PoolTarget != values.PoolTarget-1 {
+		t.Fatalf("idle MUX pool did not shrink under severe failures with headroom: %#v", updated.Values)
+	}
+}
