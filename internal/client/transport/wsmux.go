@@ -30,7 +30,7 @@ type WsMuxTransport struct {
 	logger          *logrus.Logger
 	controlChannel  *websocket.Conn
 	controlWriteMu sync.Mutex
-	peerProtocol   bool
+	peerProtocolVersion int
 	usageMonitor    *web.Usage
 	restartMutex    sync.Mutex
 	launchMu        sync.Mutex
@@ -185,7 +185,15 @@ func (c *WsMuxTransport) channelDialer() {
 				}
 				continue
 			}
-			c.peerProtocol = response != nil && response.Header.Get("X-Backhaul-Runtime-Protocol") == "1"
+			c.peerProtocolVersion = 0
+			if response != nil {
+				switch response.Header.Get("X-Backhaul-Runtime-Protocol") {
+				case "2":
+					c.peerProtocolVersion = runtimecfg.PeerProtocolVersionV2
+				case "1":
+					c.peerProtocolVersion = runtimecfg.PeerProtocolVersion
+				}
+			}
 			network.SetWebSocketReadLimit(tunnelWSConn, "/channel")
 			c.controlChannel = tunnelWSConn
 			// Keep the callback active for the full lifetime of the control channel.
@@ -295,11 +303,11 @@ func (c *WsMuxTransport) poolMaintainer() {
 func (c *WsMuxTransport) channelHandler() {
 	detachPeer := func() {}
 	defer func() { detachPeer() }()
-	if manager := c.config.RuntimeSettings; manager != nil && c.peerProtocol {
+	if manager := c.config.RuntimeSettings; manager != nil && c.peerProtocolVersion > 0 {
 		coordinator := manager.PeerCoordinator()
-		detachPeer = coordinator.Attach(func(payload []byte) error {
+		detachPeer = coordinator.AttachWithCapabilities(func(payload []byte) error {
 			return utils.SendWebSocketControlPayloadLocked(&c.controlWriteMu, c.controlChannel, websocket.BinaryMessage, utils.SG_RuntimeUpdate, payload)
-		})
+		}, runtimecfg.PeerCapabilities{ProtocolVersion: c.peerProtocolVersion})
 		if err := coordinator.StartHandshake(); err != nil {
 			c.logger.Warnf("peer runtime capability handshake failed: %v", err)
 			c.Restart()
