@@ -10,7 +10,7 @@ import (
 	"github.com/musix/backhaul/internal/utils"
 )
 
-const controlHandshakePeekTimeout = 50 * time.Millisecond
+const controlHandshakePeekTimeout = 250 * time.Millisecond
 
 type replayConn struct {
 	net.Conn
