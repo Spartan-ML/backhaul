@@ -540,7 +540,7 @@ func (c *TcpTransport) channelHandler() {
 
 // Dialing to the tunnel server, chained functions, without retry
 func (c *TcpTransport) tunnelDialer() {
-	markDialSuccess, recordDialFailure := beginDialTelemetry(c.config.RuntimeSettings, &c.recovery)
+	
 	defer recordDialFailure()
 	c.logger.Debugf("initiating new connection to tunnel server at %s", c.config.RemoteAddr)
 
@@ -552,6 +552,8 @@ func (c *TcpTransport) tunnelDialer() {
 		c.logger.Debug("no healthy remote endpoint is currently eligible")
 		return
 	}
+	markDialSuccess, recordDialFailure := beginDialTelemetry(c.config.RuntimeSettings, &c.recovery)
+	defer recordDialFailure()
 	endpointEstablished := false
 	defer func() {
 		if !endpointEstablished && c.config.EndpointSelector != nil {
