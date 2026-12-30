@@ -3,6 +3,8 @@ package transport
 import (
 	"testing"
 	"time"
+
+	"github.com/musix/backhaul/internal/runtimecfg"
 )
 
 func TestRecoveryGateBacksOffAfterFailedDial(t *testing.T) {
@@ -87,5 +89,49 @@ func TestReplenishPoolWithRecoveryLaunchesAtMostOneWorker(t *testing.T) {
 	}
 	if launches != 1 {
 		t.Fatalf("launch count = %d, want 1", launches)
+	}
+}
+
+
+func TestRecoveryDelayUsesFreshPeerNetworkMetrics(t *testing.T) {
+	manager := retryTestManager(t, time.Second)
+	now := time.Now()
+	manager.Telemetry().SetPeerHostMetrics(runtimecfg.HostMetrics{
+		TCPRetransmitRate: 0.05,
+		TCPRetransmitValid: true,
+		TCPOutSegments: 100,
+	}, now)
+
+	if got := recoveryDelay(10*time.Second, congestedRecoveryCap, manager, now); got != 20*time.Second {
+		t.Fatalf("peer-congestion recovery delay = %s, want 20s", got)
+	}
+}
+
+func TestRecoveryDelayIgnoresHostResourcePressure(t *testing.T) {
+	manager := retryTestManager(t, time.Second)
+	now := time.Now()
+	manager.Telemetry().SetPeerHostMetrics(runtimecfg.HostMetrics{
+		HostCPUPercent: 95,
+		HostCPUValid: true,
+		HostMemoryUsedPercent: 95,
+		HostMemoryValid: true,
+	}, now)
+
+	if got := recoveryDelay(10*time.Second, congestedRecoveryCap, manager, now); got != 10*time.Second {
+		t.Fatalf("host-pressure recovery delay = %s, want unchanged 10s", got)
+	}
+}
+
+func TestRecoveryDelayIgnoresStalePeerNetworkMetrics(t *testing.T) {
+	manager := retryTestManager(t, time.Second)
+	now := time.Now()
+	manager.Telemetry().SetPeerHostMetrics(runtimecfg.HostMetrics{
+		InterfaceDropRate: 0.05,
+		InterfaceDropValid: true,
+		InterfacePackets: 100,
+	}, now.Add(-runtimecfg.PeerHostMetricsTTL-time.Second))
+
+	if got := recoveryDelay(10*time.Second, congestedRecoveryCap, manager, now); got != 10*time.Second {
+		t.Fatalf("stale-peer recovery delay = %s, want unchanged 10s", got)
 	}
 }
