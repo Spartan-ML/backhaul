@@ -22,6 +22,7 @@ import (
 )
 
 type TcpMuxTransport struct {
+	controlEndpoint string
 	config          *TcpMuxConfig
 	smuxConfig      *smux.Config
 	parentctx       context.Context
@@ -157,6 +158,10 @@ func (c *TcpMuxTransport) Start() {
 }
 
 func (c *TcpMuxTransport) Restart() {
+	if c.ctx.Err() == nil && c.config.EndpointSelector != nil && c.controlEndpoint != "" {
+		c.config.EndpointSelector.MarkFailure(c.controlEndpoint)
+	}
+
 	c.restartMutex.Lock()
 	cancel := c.cancel
 	c.restartMutex.Unlock()
@@ -272,6 +277,7 @@ func (c *TcpMuxTransport) channelDialer() {
 					c.peerProtocolVersion = 0
 				}
 				c.controlChannel = tunnelConn
+			c.controlEndpoint = endpoint
 				// Keep the callback active after channelDialer returns so cancellation
 				// closes the connection and unblocks the control-channel reader.
 				closeWhenContextDone(c.ctx, tunnelConn)
