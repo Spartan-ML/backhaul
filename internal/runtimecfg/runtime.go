@@ -146,6 +146,39 @@ func (m *Manager) ResetValuesAtRevision(expectedRevision uint64) (Snapshot, erro
 	return m.current, nil
 }
 
+// UpdateAtRevision applies a policy and its effective values as one
+// revision. Subscribers therefore never observe an intermediate policy/value
+// combination during a coordinated runtime reconfiguration.
+func (m *Manager) UpdateAtRevision(expectedRevision uint64, policy Policy, values Values) (Snapshot, error) {
+	if policy.Profile == "" {
+		policy.Profile = ProfileBalanced
+	}
+	if err := validatePolicy(policy); err != nil {
+		return Snapshot{}, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.current.Revision != expectedRevision {
+		return Snapshot{}, ErrRevisionConflict
+	}
+	if err := validateValues(policy, m.current.BaseValues); err != nil {
+		return Snapshot{}, fmt.Errorf("new policy excludes startup baseline values: %w", err)
+	}
+	if err := validateValues(policy, values); err != nil {
+		return Snapshot{}, err
+	}
+	if policy == m.current.Policy && values == m.current.Values {
+		return m.current, nil
+	}
+
+	m.current.Revision++
+	m.current.Policy = policy
+	m.current.Values = values
+	m.publishLocked()
+	return m.current, nil
+}
+
 func (m *Manager) UpdatePolicy(policy Policy) (Snapshot, error) {
 	if policy.Profile == "" {
 		policy.Profile = ProfileBalanced
