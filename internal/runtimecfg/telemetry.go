@@ -11,6 +11,8 @@ import (
 // TelemetryCollector stores transport counters independently from runtime
 // configuration revisions. Counters are safe to update from transport workers;
 // Snapshot is intended to be called by one periodic sampler.
+const PeerHostMetricsTTL = 30 * time.Second
+
 type TelemetryCollector struct {
 	activeConnections atomic.Int64
 	activeStreams     atomic.Int64
@@ -36,9 +38,11 @@ type TelemetryCollector struct {
 	lastSampleReceived uint64
 	lastSampleSent     uint64
 
-	hostMetricsMu sync.RWMutex
-	hostSampler   hostMetricsSampler
-	hostMetrics   HostMetrics
+	hostMetricsMu      sync.RWMutex
+	hostSampler        hostMetricsSampler
+	hostMetrics        HostMetrics
+	peerHostMetrics    HostMetrics
+	peerHostMetricsAt  time.Time
 }
 
 // NewTelemetryCollector creates an empty transport telemetry collector.
@@ -56,6 +60,42 @@ func (c *TelemetryCollector) SampleHostMetrics() {
 	metrics := c.hostSampler.sample()
 	c.hostMetricsMu.Lock()
 	c.hostMetrics = metrics
+	c.hostMetricsMu.Unlock()
+}
+
+// HostMetricsSnapshot returns the most recently sampled local host metrics.
+func (c *TelemetryCollector) HostMetricsSnapshot() HostMetrics {
+	if c == nil {
+		return HostMetrics{}
+	}
+	c.hostMetricsMu.RLock()
+	defer c.hostMetricsMu.RUnlock()
+	return c.hostMetrics
+}
+
+// SetPeerHostMetrics stores a validated remote sample and its local receipt time.
+// The receipt timestamp avoids relying on clocks synchronized across the tunnel.
+func (c *TelemetryCollector) SetPeerHostMetrics(metrics HostMetrics, receivedAt time.Time) {
+	if c == nil {
+		return
+	}
+	if receivedAt.IsZero() {
+		receivedAt = time.Now()
+	}
+	c.hostMetricsMu.Lock()
+	c.peerHostMetrics = metrics
+	c.peerHostMetricsAt = receivedAt
+	c.hostMetricsMu.Unlock()
+}
+
+// ClearPeerHostMetrics invalidates all remote measurements for a disconnected peer.
+func (c *TelemetryCollector) ClearPeerHostMetrics() {
+	if c == nil {
+		return
+	}
+	c.hostMetricsMu.Lock()
+	c.peerHostMetrics = HostMetrics{}
+	c.peerHostMetricsAt = time.Time{}
 	c.hostMetricsMu.Unlock()
 }
 
@@ -224,7 +264,13 @@ func (c *TelemetryCollector) Snapshot(at time.Time) Telemetry {
 
 	c.hostMetricsMu.RLock()
 	hostMetrics := c.hostMetrics
+	peerHostMetrics := c.peerHostMetrics
+	peerHostMetricsAt := c.peerHostMetricsAt
 	c.hostMetricsMu.RUnlock()
+	if !peerHostMetricsAt.IsZero() && !at.Before(peerHostMetricsAt) && at.Sub(peerHostMetricsAt) <= PeerHostMetricsTTL {
+		sample.PeerHostMetrics = peerHostMetrics
+		sample.PeerHostMetricsValid = true
+	}
 	sample.HostCPUPercent = hostMetrics.HostCPUPercent
 	sample.HostCPUValid = hostMetrics.HostCPUValid
 	sample.HostMemoryUsedPercent = hostMetrics.HostMemoryUsedPercent
