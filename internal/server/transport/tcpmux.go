@@ -346,10 +346,11 @@ func (s *TcpMuxTransport) channelHandler() {
 	if controlChannel == nil {
 		return
 	}
+	peerSession := uint64(0)
 	detachPeer := func() {}
 	if manager := s.config.RuntimeSettings; manager != nil {
 		controlChannel := s.getControlChannel()
-		detachPeer = manager.PeerCoordinator().AttachWithCapabilities(func(payload []byte) error {
+		peerSession, detachPeer = manager.PeerCoordinator().AttachWithCapabilitiesSession(func(payload []byte) error {
 			return utils.SendControlPayloadLocked(&s.controlWriteMu, controlChannel, utils.SG_RuntimeUpdate, payload)
 		}, runtimecfg.PeerCapabilities{ProtocolVersion: runtimecfg.PeerProtocolVersionV3, MuxCapacity: s.config.MuxCon})
 	}
