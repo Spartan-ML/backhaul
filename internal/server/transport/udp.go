@@ -185,7 +185,6 @@ func (s *UdpTransport) channelHandshake() {
 
 	limiter := newHandshakeLimiter(8)
 	if !s.launch(func() {
-		defer limiter.Close()
 		for {
 			conn, acceptErr := network.AcceptContext(s.ctx, listener)
 			if acceptErr != nil {
