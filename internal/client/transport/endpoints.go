@@ -76,7 +76,7 @@ func (s *EndpointSelector) selectAttemptAt(now time.Time) (EndpointAttempt, bool
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.endpoints) == 0 {
-		return "", false
+		return EndpointAttempt{}, false
 	}
 
 	for offset := 0; offset < len(s.endpoints); offset++ {
@@ -103,6 +103,11 @@ func (s *EndpointSelector) MarkSuccess(address string) {
 func (s *EndpointSelector) MarkFailure(address string) {
 	attempt := s.beginAttempt(address)
 	s.CompleteFailure(attempt, time.Now())
+}
+
+func (s *EndpointSelector) markFailureAt(address string, now time.Time) {
+	attempt := s.beginAttempt(address)
+	s.CompleteFailure(attempt, now)
 }
 
 func (s *EndpointSelector) beginAttempt(address string) EndpointAttempt {
@@ -226,8 +231,7 @@ func (s *EndpointSelector) ReleaseAttempt(attempt EndpointAttempt) {
 		if endpoint.address != attempt.Address {
 			continue
 		}
-		if endpoint.generation == attempt.Generation {
-			endpoint.generation++
+		if endpoint.generation == attempt.Generation && endpoint.probingAttempt == attempt.ID {
 			endpoint.probingAttempt = 0
 		}
 		return
