@@ -382,6 +382,12 @@ func (s *TcpMuxTransport) channelHandler() {
 				s.logger.Warn("control channel has been closed by the client")
 				s.Restart()
 				return
+			} else if message == utils.SG_RTT {
+				if err := utils.SendBinaryByte(s.controlChannel, utils.SG_RTT); err != nil {
+					s.logger.Errorf("failed to reply to RTT probe: %v", err)
+					s.Restart()
+					return
+				}
 			}
 		}
 	}
