@@ -9,6 +9,8 @@ import (
 	gopsutilnet "github.com/shirou/gopsutil/v4/net"
 )
 
+// HostMetrics contains system-wide resource and kernel-network measurements.
+// Validity flags distinguish unsupported or unavailable counters from zero.
 type HostMetrics struct {
 	HostCPUPercent        float64
 	HostCPUValid          bool
@@ -22,12 +24,11 @@ type HostMetrics struct {
 	InterfacePackets      uint64
 }
 
-
 type hostNetworkCounters struct {
-	tcpRetransmits uint64
-	tcpOutSegments uint64
-	interfaceDrops uint64
-	interfacePackets uint64
+	tcpRetransmits    uint64
+	tcpOutSegments    uint64
+	interfaceDrops    uint64
+	interfacePackets  uint64
 }
 
 // hostMetricsSampler reads system-wide counters. Counter deltas are kept per
@@ -36,11 +37,11 @@ type hostNetworkCounters struct {
 type hostMetricsSampler struct {
 	mu sync.Mutex
 
-	previousTCP hostNetworkCounters
+	previousTCP       hostNetworkCounters
 	previousInterface hostNetworkCounters
-	hasTCPBaseline bool
+	hasTCPBaseline       bool
 	hasInterfaceBaseline bool
-	hasCPUBaseline bool
+	hasCPUBaseline       bool
 }
 
 func (s *hostMetricsSampler) sample() HostMetrics {
@@ -118,7 +119,6 @@ func readTCPHostCounters() (hostNetworkCounters, bool) {
 		return hostNetworkCounters{
 			tcpRetransmits: uint64(retransmits),
 			tcpOutSegments: uint64(outSegments),
-			
 		}, true
 	}
 	return hostNetworkCounters{}, false
@@ -131,6 +131,10 @@ func readInterfaceHostCounters() (hostNetworkCounters, bool) {
 	}
 	var drops, packets uint64
 	for _, counter := range counters {
+		if ^uint64(0)-counter.Dropin < counter.Dropout ||
+			^uint64(0)-counter.PacketsRecv < counter.PacketsSent {
+			return hostNetworkCounters{}, false
+		}
 		dropCount := counter.Dropin + counter.Dropout
 		packetCount := counter.PacketsRecv + counter.PacketsSent
 		if ^uint64(0)-drops < dropCount || ^uint64(0)-packets < packetCount {
@@ -140,9 +144,8 @@ func readInterfaceHostCounters() (hostNetworkCounters, bool) {
 		packets += packetCount
 	}
 	return hostNetworkCounters{
-		interfaceDrops: drops,
+		interfaceDrops:   drops,
 		interfacePackets: packets,
-		
 	}, true
 }
 
