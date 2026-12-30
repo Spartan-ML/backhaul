@@ -250,11 +250,11 @@ func (c *WsMuxTransport) channelDialer() {
 				}
 			}
 			network.SetWebSocketReadLimit(tunnelWSConn, "/channel")
-			c.controlChannel = tunnelWSConn
 			c.controlReconnectMu.Lock()
+			c.controlChannel = tunnelWSConn
+			c.controlEndpoint = endpoint
 			c.controlReconnectPending = false
 			c.controlReconnectMu.Unlock()
-			c.controlEndpoint = endpoint
 			// Keep the callback active for the full lifetime of the control channel.
 			closeWhenContextDone(c.ctx, tunnelWSConn)
 			c.logger.Info("control channel established successfully")
