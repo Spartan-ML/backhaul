@@ -42,6 +42,7 @@ type TcpTransport struct {
 	usageMonitor   *web.Usage
 	activeUDPFlows atomic.Int32
 	rtt            atomic.Int64 // in ms, for UDP
+	liveSockets    network.TCPConnRegistry
 }
 
 type TcpConfig struct {
@@ -309,6 +310,11 @@ func (s *TcpTransport) channelHandler() {
 			if !ok {
 				return
 			}
+			if updated, err := s.liveSockets.ApplyBuffers(snapshot.Values.SocketReceiveBuffer, snapshot.Values.SocketSendBuffer); err != nil {
+				s.logger.Warnf("applied runtime socket buffers to %d live tunnel sockets with errors: %v", updated, err)
+			} else {
+				s.logger.Debugf("applied runtime socket buffers to %d live tunnel sockets", updated)
+			}
 			if snapshot.Values.Heartbeat > 0 && snapshot.Values.Heartbeat != heartbeatInterval {
 				heartbeatInterval = snapshot.Values.Heartbeat
 				ticker.Reset(heartbeatInterval)
@@ -423,6 +429,8 @@ func (s *TcpTransport) acceptTunnelConn(listener net.Listener) {
 }
 
 func (s *TcpTransport) handleTunnelConn(conn net.Conn) {
+	unregisterSocket := s.liveSockets.Register(conn)
+	defer unregisterSocket()
 	tcpConn := network.UnderlyingTCPConn(conn)
 	if tcpConn == nil {
 		s.logger.Warnf("discarding non-TCP tunnel connection from %s", conn.RemoteAddr())
