@@ -546,11 +546,21 @@ func (s *TcpMuxTransport) handleTunnelConn(conn net.Conn) {
 	}
 	conn = secureConn
 
-	if controlChannel == nil {
+	controlHandshake, routedConn, inspectErr := inspectControlHandshake(conn)
+	if inspectErr != nil {
+		s.logger.Debugf("failed to inspect incoming TCPMUX preamble from %s: %v", conn.RemoteAddr(), inspectErr)
+		_ = conn.Close()
+		return
+	}
+	conn = routedConn
+	if controlHandshake {
 		s.logger.Debugf("routing authenticated TCPMUX connection from %s to control handshake", conn.RemoteAddr())
 		select {
 		case s.handshakeChannel <- conn:
 		case <-s.ctx.Done():
+			_ = conn.Close()
+		default:
+			s.logger.Warnf("TCPMUX control handshake queue is full; rejecting %s", conn.RemoteAddr())
 			_ = conn.Close()
 		}
 		return
