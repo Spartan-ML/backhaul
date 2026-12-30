@@ -14,16 +14,16 @@ import (
 )
 
 const (
-	PeerProtocolVersion       = 1
-	PeerOperationTimeout      = 4 * time.Second
-	peerTransactionTimeout    = 30 * time.Second
-	maxPeerTransactions       = 1
+	PeerProtocolVersion    = 1
+	PeerOperationTimeout   = 4 * time.Second
+	peerTransactionTimeout = 30 * time.Second
+	maxPeerTransactions    = 1
 )
 
 var (
-	ErrPeerUnavailable = errors.New("authenticated peer control channel is unavailable")
-	ErrPeerTimeout = errors.New("peer runtime update timed out")
-	ErrPeerCommitUnconfirmed = errors.New("peer runtime update could not be confirmed")
+	ErrPeerUnavailable         = errors.New("authenticated peer control channel is unavailable")
+	ErrPeerTimeout             = errors.New("peer runtime update timed out")
+	ErrPeerCommitUnconfirmed   = errors.New("peer runtime update could not be confirmed")
 )
 
 type PeerValues struct {
@@ -72,8 +72,6 @@ func newPeerCoordinator(manager *Manager) *PeerCoordinator {
 	}
 }
 
-// Attach binds peer coordination to the already authenticated control channel.
-// The returned function detaches only the session it was created for.
 func (c *PeerCoordinator) abortInboundLocked() {
 	for id, transaction := range c.inbound {
 		if transaction.committed {
@@ -99,6 +97,8 @@ func (c *PeerCoordinator) failWaitingLocked(reason string) {
 	}
 }
 
+// Attach binds peer coordination to the already authenticated control channel.
+// The returned function detaches only the session it was created for.
 func (c *PeerCoordinator) Attach(send func([]byte) error) func() {
 	if c == nil || send == nil {
 		return func() {}
