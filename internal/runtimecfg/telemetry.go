@@ -195,7 +195,20 @@ func NewMeteredConn(conn net.Conn, collector *TelemetryCollector) net.Conn {
 	if conn == nil || collector == nil {
 		return conn
 	}
-	return &MeteredConn{Conn: conn, collector: collector}
+	metered := &MeteredConn{Conn: conn, collector: collector}
+	if closeWriter, ok := conn.(interface{ CloseWrite() error }); ok {
+		return &meteredCloseWriter{MeteredConn: metered, closeWriter: closeWriter}
+	}
+	return metered
+}
+
+type meteredCloseWriter struct {
+	*MeteredConn
+	closeWriter interface{ CloseWrite() error }
+}
+
+func (c *meteredCloseWriter) CloseWrite() error {
+	return c.closeWriter.CloseWrite()
 }
 
 func (c *MeteredConn) Read(buffer []byte) (int, error) {
