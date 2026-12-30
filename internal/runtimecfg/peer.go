@@ -74,6 +74,22 @@ func newPeerCoordinator(manager *Manager) *PeerCoordinator {
 
 // Attach binds peer coordination to the already authenticated control channel.
 // The returned function detaches only the session it was created for.
+func (c *PeerCoordinator) abortInboundLocked() {
+	for id, transaction := range c.inbound {
+		if transaction.committed {
+			if err := rollbackSharedValues(c.manager, transaction.previous, transaction.next); err != nil {
+				c.scheduleExpiryLocked(id, transaction)
+				continue
+			}
+		}
+		if transaction.timer != nil {
+			transaction.timer.Stop()
+		}
+		delete(c.inbound, id)
+		c.rememberDoneLocked(id, "aborted")
+	}
+}
+
 func (c *PeerCoordinator) failWaitingLocked(reason string) {
 	for id, responses := range c.waiting {
 		select {
@@ -89,6 +105,7 @@ func (c *PeerCoordinator) Attach(send func([]byte) error) func() {
 	}
 	c.mu.Lock()
 	c.failWaitingLocked("peer control channel changed")
+	c.abortInboundLocked()
 	if c.readyCh != nil {
 		close(c.readyCh)
 	}
@@ -102,6 +119,7 @@ func (c *PeerCoordinator) Attach(send func([]byte) error) func() {
 		c.mu.Lock()
 		if c.session == session {
 			c.failWaitingLocked("peer control channel disconnected")
+			c.abortInboundLocked()
 			c.send = nil
 			c.ready = false
 			if c.readyCh != nil {
