@@ -1,3 +1,19 @@
+package network
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+	"net"
+	"net/http"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/musix/backhaul/config"
+)
+
+// WebSocketDialer preserves the original API for callers that do not need
+// handshake response metadata.
 func WebSocketDialer(
 	ctx context.Context,
 	addr string,
@@ -17,20 +33,8 @@ func WebSocketDialer(
 	return conn, err
 }
 
-package network
-
-import (
-	"context"
-	"crypto/tls"
-	"fmt"
-	"net"
-	"net/http"
-	"time"
-
-	"github.com/gorilla/websocket"
-	"github.com/musix/backhaul/config"
-)
-
+// WebSocketDialerWithResponse returns the HTTP upgrade response so callers
+// can inspect negotiated capabilities without adding a WebSocket data frame.
 func WebSocketDialerWithResponse(
 	ctx context.Context,
 	addr string,
@@ -107,7 +111,7 @@ func WebSocketDialerWithResponse(
 				default:
 				}
 			}
-			return nil, ctx.Err()
+			return nil, nil, ctx.Err()
 		case <-timer.C:
 		}
 		if backoff < 8*time.Second {
