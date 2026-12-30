@@ -12,16 +12,16 @@ import (
 // HostMetrics contains system-wide resource and kernel-network measurements.
 // Validity flags distinguish unsupported or unavailable counters from zero.
 type HostMetrics struct {
-	HostCPUPercent        float64
-	HostCPUValid          bool
-	HostMemoryUsedPercent float64
-	HostMemoryValid       bool
-	TCPRetransmitRate     float64
-	TCPRetransmitValid    bool
-	TCPOutSegments        uint64
-	InterfaceDropRate     float64
-	InterfaceDropValid    bool
-	InterfacePackets      uint64
+	HostCPUPercent        float64 `json:"host_cpu_percent,omitempty"`
+	HostCPUValid          bool    `json:"host_cpu_valid"`
+	HostMemoryUsedPercent float64 `json:"host_memory_used_percent,omitempty"`
+	HostMemoryValid       bool    `json:"host_memory_valid"`
+	TCPRetransmitRate     float64 `json:"tcp_retransmit_rate,omitempty"`
+	TCPRetransmitValid    bool    `json:"tcp_retransmit_valid"`
+	TCPOutSegments        uint64  `json:"tcp_out_segments,omitempty"`
+	InterfaceDropRate     float64 `json:"interface_drop_rate,omitempty"`
+	InterfaceDropValid    bool    `json:"interface_drop_valid"`
+	InterfacePackets      uint64  `json:"interface_packets,omitempty"`
 }
 
 type hostNetworkCounters struct {
