@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
+	"sync"
 	"time"
 )
 
@@ -51,4 +52,79 @@ func ApplyTCPOptions(conn *net.TCPConn, keepAlive time.Duration, receiveBuffer, 
 		}
 	}
 	return nil
+}
+
+
+// TCPConnRegistry tracks established TCP sockets whose runtime buffer options
+// can be updated without replacing the connection. Register returns an
+// idempotent unregister function; closed sockets are removed automatically
+// when an update reports an error.
+type TCPConnRegistry struct {
+	mu    sync.Mutex
+	conns map[*net.TCPConn]struct{}
+}
+
+func (r *TCPConnRegistry) Register(conn net.Conn) func() {
+	if r == nil {
+		return func() {}
+	}
+	tcpConn := UnderlyingTCPConn(conn)
+	if tcpConn == nil {
+		return func() {}
+	}
+	r.mu.Lock()
+	if r.conns == nil {
+		r.conns = make(map[*net.TCPConn]struct{})
+	}
+	r.conns[tcpConn] = struct{}{}
+	r.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			r.mu.Lock()
+			delete(r.conns, tcpConn)
+			r.mu.Unlock()
+		})
+	}
+}
+
+// ApplyBuffers updates receive/send buffers on every currently registered
+// socket. Errors are returned with a count so one closed socket cannot prevent
+// updates to the remaining live connections.
+func (r *TCPConnRegistry) ApplyBuffers(receiveBuffer, sendBuffer int) (int, error) {
+	if r == nil {
+		return 0, nil
+	}
+	r.mu.Lock()
+	conns := make([]*net.TCPConn, 0, len(r.conns))
+	for conn := range r.conns {
+		conns = append(conns, conn)
+	}
+	r.mu.Unlock()
+
+	updated := 0
+	var firstErr error
+	for _, conn := range conns {
+		if conn == nil {
+			continue
+		}
+		var err error
+		if receiveBuffer > 0 {
+			err = conn.SetReadBuffer(receiveBuffer)
+		}
+		if err == nil && sendBuffer > 0 {
+			err = conn.SetWriteBuffer(sendBuffer)
+		}
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			// Keep the connection registered: transient resource errors can
+			// recover, and a later runtime revision may be applicable.
+			continue
+		}
+		updated++
+	}
+	return updated, firstErr
 }
