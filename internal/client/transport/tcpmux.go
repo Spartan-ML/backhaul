@@ -315,11 +315,11 @@ func (c *TcpMuxTransport) channelDialer() {
 				default:
 					c.peerProtocolVersion = 0
 				}
-				c.controlChannel = tunnelConn
-			c.controlReconnectMu.Lock()
+				c.controlReconnectMu.Lock()
+			c.controlChannel = tunnelConn
+			c.controlEndpoint = endpoint
 			c.controlReconnectPending = false
 			c.controlReconnectMu.Unlock()
-			c.controlEndpoint = endpoint
 				// Keep the callback active after channelDialer returns so cancellation
 				// closes the connection and unblocks the control-channel reader.
 				closeWhenContextDone(c.ctx, tunnelConn)
