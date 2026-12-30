@@ -41,13 +41,7 @@ func (g *recoveryGate) recordFailure(now time.Time, manager *runtimecfg.Manager)
 		}
 	}
 	g.failures++
-	delay := g.backoff
-	if recoveryNetworkDegraded(manager, now) {
-		delay *= 2
-		if delay > congestedRecoveryCap {
-			delay = congestedRecoveryCap
-		}
-	}
+	delay := recoveryDelay(g.backoff, congestedRecoveryCap, manager, now)
 	g.nextAttempt = now.Add(delay)
 }
 
@@ -77,6 +71,10 @@ func (g *recoveryGate) allow(now time.Time, _ *runtimecfg.Manager) bool {
 	return g.nextAttempt.IsZero() || !now.Before(g.nextAttempt)
 }
 
+// recoveryNetworkDegraded uses only end-to-end/network-path signals. Host CPU
+// and memory pressure are handled by pool-growth suppression, not by extending
+// network retry delays. Fresh peer metrics are included without trusting peer
+// wall clocks; Telemetry.Snapshot enforces the local receipt-time TTL.
 func recoveryNetworkDegraded(manager *runtimecfg.Manager, now time.Time) bool {
 	if manager == nil {
 		return false
@@ -85,17 +83,42 @@ func recoveryNetworkDegraded(manager *runtimecfg.Manager, now time.Time) bool {
 	if sample.RTTValid && (sample.RTT >= 250*time.Millisecond || sample.RTTVariation >= 100*time.Millisecond) {
 		return true
 	}
-	if sample.TCPRetransmitValid && sample.TCPRetransmitRate >= 0.03 {
+	tcpRate, tcpValid := runtimecfg.MaxRecoveryHostNetworkRate(
+		sample.TCPRetransmitRate, sample.TCPRetransmitValid, sample.TCPOutSegments,
+		sample.PeerHostMetrics.TCPRetransmitRate, sample.PeerHostMetrics.TCPRetransmitValid, sample.PeerHostMetrics.TCPOutSegments,
+		sample.PeerHostMetricsValid,
+	)
+	if tcpValid && tcpRate >= 0.03 {
 		return true
 	}
-	if sample.InterfaceDropValid && sample.InterfaceDropRate >= 0.01 {
-		return true
+	dropRate, dropValid := runtimecfg.MaxRecoveryHostNetworkRate(
+		sample.InterfaceDropRate, sample.InterfaceDropValid, sample.InterfacePackets,
+		sample.PeerHostMetrics.InterfaceDropRate, sample.PeerHostMetrics.InterfaceDropValid, sample.PeerHostMetrics.InterfacePackets,
+		sample.PeerHostMetricsValid,
+	)
+	return dropValid && dropRate >= 0.01
+}
+
+// recoveryDelay applies the same conservative congestion multiplier to endpoint
+// cooldowns and pool replacement backoff. Resource pressure alone never changes
+// network retry timing.
+func recoveryDelay(base, maximum time.Duration, manager *runtimecfg.Manager, now time.Time) time.Duration {
+	if base <= 0 {
+		return 0
 	}
-	if sample.HostCPUValid && sample.HostCPUPercent >= 85 {
-		return true
+	if maximum <= 0 {
+		maximum = base
 	}
-	if sample.HostMemoryValid && sample.HostMemoryUsedPercent >= 90 {
-		return true
+	delay := base
+	if recoveryNetworkDegraded(manager, now) {
+		if delay > maximum/2 {
+			delay = maximum
+		} else {
+			delay *= 2
+		}
 	}
-	return false
+	if delay > maximum {
+		delay = maximum
+	}
+	return delay
 }
