@@ -445,6 +445,17 @@ func TestPeerCoordinatorNegotiatesMUXCapacityWithProtocolV2(t *testing.T) {
 	if got := client.Telemetry().Snapshot(time.Now()).PeerMuxCapacity; got != 12 {
 		t.Fatalf("telemetry peer MUX capacity = %d, want 12", got)
 	}
+	next := client.Snapshot().Values
+	next.KeepAlive = 60 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := client.ApplyPeerValues(ctx, next); err != nil {
+		t.Fatalf("apply runtime update over protocol v2: %v", err)
+	}
+	if client.Snapshot().Values.KeepAlive != 60*time.Second || server.Snapshot().Values.KeepAlive != 60*time.Second {
+		t.Fatal("protocol v2 runtime transaction did not update both peers")
+	}
+
 	if got := serverPeer.PeerMuxCapacity(); got != 0 {
 		t.Fatalf("server unexpectedly learned a client MUX capacity: %d", got)
 	}
@@ -464,16 +475,8 @@ func TestPeerCoordinatorProtocolV1DoesNotInventMUXCapacity(t *testing.T) {
 }
 
 func TestDecodePeerMessageRejectsInvalidMuxCapacity(t *testing.T) {
-	payload, err := encodePeerMessage(PeerMessage{
-		Version: PeerProtocolVersionV2,
-		Kind: "hello-ack",
-		ID: "00000000000000000000000000000000",
-		MuxCapacity: MaxPeerMuxCapacity + 1,
-	})
-	if err == nil {
-		t.Fatal("expected encoder to reject an out-of-range MUX capacity")
-	}
-	if len(payload) != 0 {
-		t.Fatal("invalid message unexpectedly produced a payload")
+	payload := []byte(`{"version":2,"kind":"hello-ack","id":"00000000000000000000000000000000","mux_capacity":65}`)
+	if _, err := decodePeerMessage(payload); err == nil {
+		t.Fatal("expected decoder to reject an out-of-range MUX capacity")
 	}
 }
