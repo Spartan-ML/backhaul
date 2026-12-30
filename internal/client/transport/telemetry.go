@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"math/rand/v2"
 	"sync/atomic"
 	"time"
 
@@ -49,6 +50,22 @@ func updateActiveStreams(manager *runtimecfg.Manager, delta int) {
 	}
 }
 
+const retryJitterPercent = 20
+
+// jitterRetryInterval spreads concurrent reconnects around the configured
+// retry interval without changing its adaptive base value.
+func jitterRetryInterval(interval time.Duration) time.Duration {
+	if interval <= 0 {
+		return interval
+	}
+	spread := interval * retryJitterPercent / 100
+	if spread <= 0 {
+		return interval
+	}
+	offset := time.Duration(rand.Int64N(int64(spread)*2+1)) - spread
+	return interval + offset
+}
+
 func waitRetryInterval(ctx context.Context, manager *runtimecfg.Manager, fallback time.Duration) bool {
 	if ctx == nil {
 		return false
@@ -57,33 +74,33 @@ func waitRetryInterval(ctx context.Context, manager *runtimecfg.Manager, fallbac
 	waitCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	interval := fallback
+	baseInterval := fallback
 	var updates <-chan runtimecfg.Snapshot
 	if manager != nil {
 		updates = manager.Subscribe(waitCtx)
 		if current := manager.Snapshot().Values.RetryInterval; current > 0 {
-			interval = current
+			baseInterval = current
 		}
 	}
-	if interval <= 0 {
-		interval = time.Second
+	if baseInterval <= 0 {
+		baseInterval = time.Second
 	}
 
-	timer := time.NewTimer(interval)
+	timer := time.NewTimer(jitterRetryInterval(baseInterval))
 	defer timer.Stop()
 
 	resetTimer := func(next time.Duration) {
-		if next <= 0 || next == interval {
+		if next <= 0 || next == baseInterval {
 			return
 		}
-		interval = next
+		baseInterval = next
 		if !timer.Stop() {
 			select {
 			case <-timer.C:
 			default:
 			}
 		}
-		timer.Reset(interval)
+		timer.Reset(jitterRetryInterval(baseInterval))
 	}
 
 	for {
@@ -101,9 +118,9 @@ func waitRetryInterval(ctx context.Context, manager *runtimecfg.Manager, fallbac
 			// expires but its subscription event has not yet been selected.
 			if manager != nil {
 				latest := manager.Snapshot().Values.RetryInterval
-				if latest > 0 && latest != interval {
-					interval = latest
-					timer.Reset(interval)
+				if latest > 0 && latest != baseInterval {
+					baseInterval = latest
+					timer.Reset(jitterRetryInterval(baseInterval))
 					continue
 				}
 			}
