@@ -155,6 +155,13 @@ func (c *TcpTransport) Restart() {
 }
 
 func (c *TcpTransport) channelDialer() {
+	var selectedEndpoint string
+	defer func() {
+		if c.ctx.Err() != nil && c.config.EndpointSelector != nil && selectedEndpoint != "" {
+			c.config.EndpointSelector.ReleaseProbe(selectedEndpoint)
+		}
+	}()
+
 	c.logger.Info("attempting to establish a new control channel connection...")
 
 	for {
@@ -168,6 +175,7 @@ func (c *TcpTransport) channelDialer() {
 			})
 			dialTimeout := adaptiveDialTimeout(c.config.DialTimeOut, c.config.RuntimeSettings)
 			endpoint, endpointOK := selectEndpoint(c.config.RemoteAddr, c.config.EndpointSelector)
+			selectedEndpoint = endpoint
 			if !endpointOK {
 				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
 					return
