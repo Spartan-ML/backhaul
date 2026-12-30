@@ -161,13 +161,26 @@ func (c *WsTransport) channelDialer() {
 				RetryInterval: c.config.RetryInterval, KeepAlive: c.config.KeepAlive,
 				SocketReceiveBuffer: c.config.SO_RCVBUF, SocketSendBuffer: c.config.SO_SNDBUF, MSS: c.config.MSS,
 			})
-			tunnelWSConn, response, err := network.WebSocketDialerWithResponse(c.ctx, c.config.RemoteAddr, c.config.EdgeIP, "/channel", c.config.DialTimeOut, values.KeepAlive, true, c.config.Token, c.config.Mode, 3, values.SocketReceiveBuffer, values.SocketSendBuffer, values.MSS, c.config.TLSConfig)
+			endpoint, endpointOK := selectEndpoint(c.config.RemoteAddr, c.config.EndpointSelector)
+			if !endpointOK {
+				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
+					return
+				}
+				continue
+			}
+			tunnelWSConn, response, err := network.WebSocketDialerWithResponse(c.ctx, endpoint, c.config.EdgeIP, "/channel", c.config.DialTimeOut, values.KeepAlive, true, c.config.Token, c.config.Mode, 3, values.SocketReceiveBuffer, values.SocketSendBuffer, values.MSS, c.config.TLSConfig)
 			if err != nil {
+				if c.config.EndpointSelector != nil {
+					c.config.EndpointSelector.MarkFailure(endpoint)
+				}
 				c.logger.Errorf("control channel dialer: %v", err)
 				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
 					return
 				}
 				continue
+			}
+			if c.config.EndpointSelector != nil {
+				c.config.EndpointSelector.MarkSuccess(endpoint)
 			}
 			c.peerProtocolVersion = 0
 			if response != nil {
