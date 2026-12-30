@@ -1,5 +1,18 @@
 package runtimecfg
 
+type HostMetrics struct {
+	HostCPUPercent        float64
+	HostCPUValid          bool
+	HostMemoryUsedPercent float64
+	HostMemoryValid       bool
+	TCPRetransmitRate     float64
+	TCPRetransmitValid    bool
+	TCPOutSegments        uint64
+	InterfaceDropRate     float64
+	InterfaceDropValid    bool
+	InterfacePackets      uint64
+}
+
 import (
 	"math"
 	"sync"
