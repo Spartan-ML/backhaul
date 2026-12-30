@@ -50,6 +50,16 @@ Additional transport protections include:
 
 The `accept_udp` option is supported only with `transport = "tcp"`. The `proxy_protocol` option is supported with `tcp`, `tcpmux`, `wsmux`, and `wssmux`. Unsupported combinations are rejected during configuration validation instead of being silently ignored.
 
+## Multi-endpoint client recovery
+
+A client may keep the legacy `remote_addr` as its preferred endpoint and add up to seven ordered fallback addresses with `remote_addrs = ["backup-1.example.net:3080", "backup-2.example.net:3080"]`. Alternatively, `remote_addrs` may contain the primary as its first item when `remote_addr` is omitted. Duplicate addresses are rejected.
+
+When endpoint hostnames differ, configure an explicit `tls_server_name` shared by the server certificates. The same identity is used for TLS and DTLS verification; endpoint failover does not disable certificate validation.
+
+Failed TCP, TLS, DTLS, or WebSocket establishment attempts quarantine only the selected endpoint with exponential cooldown from one second to a one-minute cap. New control-channel and tunnel connections select the preferred healthy endpoint, use ordered fallbacks while it is unavailable, and allow a single half-open probe after cooldown. A successful probe restores preference for the primary. Existing established tunnel connections are not migrated or closed merely because another endpoint is selected for new connections.
+
+A control-channel failure still follows the transport's existing restart lifecycle, which closes that transport cycle's pool before reconnecting the control channel. Pool-worker failures alone do not restart healthy workers. This is endpoint failover within one client configuration, not cross-process coordination or automatic reconfiguration of 3x-ui/Xray.
+
 ## Configuration reload
 
 The configuration manager reads a stable file snapshot and validates it before stopping the active instance. Validation includes TOML keys, role/transport compatibility, resource limits, and TLS/DTLS certificate loading. Invalid or incomplete edits are rejected while the last-known-good instance continues running. A candidate snapshot is passed to the new instance so it cannot change between validation and startup. If a replacement instance fails immediately during startup, Backhaul makes one attempt to restore the previous validated snapshot.
