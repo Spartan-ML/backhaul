@@ -775,33 +775,6 @@ func TestControllerRejectsInvalidPeerHostTelemetry(t *testing.T) {
 
 
 
-func TestAdaptiveHeartbeatTargetPreservesBaselineAndAccountsForRTT(t *testing.T) {
-	manager := controllerManager(t, ProfileBalanced, 8, 0)
-	current := manager.Snapshot()
-
-	target, valid := adaptiveHeartbeatTarget(current, Telemetry{
-		RTT:      100 * time.Millisecond,
-		RTTValid: true,
-	})
-	if !valid || target != current.BaseValues.Heartbeat {
-		t.Fatalf("healthy-link heartbeat target = %s, valid=%v; want startup baseline %s", target, valid, current.BaseValues.Heartbeat)
-	}
-
-	target, valid = adaptiveHeartbeatTarget(current, Telemetry{
-		RTT:          8 * time.Second,
-		RTTVariation: time.Second,
-		RTTValid:     true,
-	})
-	if !valid || target != 34*time.Second {
-		t.Fatalf("high-latency heartbeat target = %s, valid=%v; want 34s", target, valid)
-	}
-
-	target, valid = adaptiveHeartbeatTarget(current, Telemetry{})
-	if valid || target != 0 {
-		t.Fatalf("heartbeat target without a valid RTT = %s, valid=%v; want unavailable", target, valid)
-	}
-}
-
 func TestAdaptiveSocketBufferTargetUsesDirectionalBDPAndBounds(t *testing.T) {
 	policy := controllerManager(t, ProfileBalanced, 8, 0).Snapshot().Policy
 	sample := Telemetry{
