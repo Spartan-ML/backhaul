@@ -258,6 +258,11 @@ func (s *UdpTransport) handleControlConnection(conn net.Conn, listener net.Liste
 	if s.ctx.Err() != nil {
 		return
 	}
+	if s.config.RuntimeSettings != nil {
+		if err := applyRuntimeTCPOptions(conn, s.config.RuntimeSettings, runtimecfg.Values{}); err != nil {
+			s.logger.Warnf("failed to apply runtime TCP options to UDP control peer %s: %v", conn.RemoteAddr(), err)
+		}
+	}
 	if err := utils.SendBinaryTransportString(conn, s.config.Token, controlHandshakeCapability(s.config.RuntimeSettings)); err != nil {
 		s.logger.Warnf("failed to complete control-channel handshake: %v", err)
 		return
