@@ -83,7 +83,7 @@ func (c *Client) ApplyRuntimeSettings(values runtimecfg.Values) error {
 	if c.runtimeSettings == nil {
 		return fmt.Errorf("runtime settings are not configured")
 	}
-	ctx, cancel := context.WithTimeout(c.ctx, runtimecfg.PeerOperationTimeout*5)
+	ctx, cancel := context.WithTimeout(c.ctx, runtimecfg.PeerOperationTimeout*6)
 	defer cancel()
 	return c.runtimeSettings.ApplyPeerValues(ctx, values)
 }
