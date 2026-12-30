@@ -446,7 +446,7 @@ func (c *WsMuxTransport) channelHandler() {
 }
 
 func (c *WsMuxTransport) tunnelDialer() {
-	markDialSuccess, recordDialFailure := beginDialTelemetry(c.config.RuntimeSettings, &c.recovery)
+	
 	defer recordDialFailure()
 	c.logger.Debugf("initiating new %s tunnel connection to address %s", c.config.Mode, c.config.RemoteAddr)
 
@@ -467,6 +467,8 @@ func (c *WsMuxTransport) tunnelDialer() {
 		c.logger.Debug("no healthy remote endpoint is currently eligible")
 		return
 	}
+	markDialSuccess, recordDialFailure := beginDialTelemetry(c.config.RuntimeSettings, &c.recovery)
+	defer recordDialFailure()
 	endpointEstablished := false
 	defer func() {
 		if !endpointEstablished && c.config.EndpointSelector != nil {
