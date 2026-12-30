@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"context"
 	"sync/atomic"
 	"time"
 
@@ -44,5 +45,67 @@ func sampleTransportTelemetry(manager *runtimecfg.Manager, demand float64) runti
 func updateActiveStreams(manager *runtimecfg.Manager, delta int) {
 	if manager != nil {
 		manager.Telemetry().AddActiveStreams(delta)
+	}
+}
+
+func waitRetryInterval(ctx context.Context, manager *runtimecfg.Manager, fallback time.Duration) bool {
+	if ctx == nil {
+		return false
+	}
+
+	waitCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	interval := fallback
+	var updates <-chan runtimecfg.Snapshot
+	if manager != nil {
+		updates = manager.Subscribe(waitCtx)
+		if current := manager.Snapshot().Values.RetryInterval; current > 0 {
+			interval = current
+		}
+	}
+	if interval <= 0 {
+		interval = time.Second
+	}
+
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
+
+	resetTimer := func(next time.Duration) {
+		if next <= 0 || next == interval {
+			return
+		}
+		interval = next
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(interval)
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case snapshot, ok := <-updates:
+			if !ok {
+				updates = nil
+				continue
+			}
+			resetTimer(snapshot.Values.RetryInterval)
+		case <-timer.C:
+			// Close the narrow race where a revision is published as the timer
+			// expires but its subscription event has not yet been selected.
+			if manager != nil {
+				resetTimer(manager.Snapshot().Values.RetryInterval)
+				if timer.Stop() {
+					// A changed interval reset the timer; keep waiting for it.
+					continue
+				}
+			}
+			return true
+		}
 	}
 }
