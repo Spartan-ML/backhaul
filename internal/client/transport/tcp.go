@@ -23,6 +23,9 @@ import (
 const maxConsecutiveMissedRTTProbes = 3
 
 type TcpTransport struct {
+	poolMaintainerOnce sync.Once
+	controlReconnectMu sync.Mutex
+	controlReconnectPending bool
 	controlEndpoint string
 	config          *TcpConfig
 	parentctx       context.Context
@@ -114,6 +117,10 @@ func (c *TcpTransport) Start() {
 		c.restartMutex.Unlock()
 
 		c.controlChannel = nil
+		c.poolMaintainerOnce = sync.Once{}
+		c.controlReconnectMu.Lock()
+		c.controlReconnectPending = false
+		c.controlReconnectMu.Unlock()
 		c.poolConnections = 0
 		c.poolSlotsInUse = 0
 		c.loadConnections = 0
@@ -142,16 +149,34 @@ func (c *TcpTransport) Start() {
 }
 
 func (c *TcpTransport) Restart() {
-	if c.ctx.Err() == nil && c.config.EndpointSelector != nil && c.controlEndpoint != "" {
+	c.restartControlChannel(c.controlChannel)
+}
+
+func (c *TcpTransport) restartControlChannel(expected net.Conn) {
+	if c.ctx == nil || c.ctx.Err() != nil || c.parentctx.Err() != nil {
+		return
+	}
+	c.controlReconnectMu.Lock()
+	if c.controlReconnectPending || expected == nil || expected != c.controlChannel {
+		c.controlReconnectMu.Unlock()
+		return
+	}
+	c.controlReconnectPending = true
+	if c.config.EndpointSelector != nil && c.controlEndpoint != "" {
 		c.config.EndpointSelector.MarkFailure(c.controlEndpoint)
 	}
+	current := c.controlChannel
+	c.controlReconnectMu.Unlock()
 
-	c.restartMutex.Lock()
-	cancel := c.cancel
-	c.restartMutex.Unlock()
-	if cancel != nil {
-		cancel()
-	}
+	_ = current.Close()
+	c.logger.Warn("control channel lost; reconnecting without restarting the tunnel pool")
+	c.launch(c.channelDialer)
+}
+
+func (c *TcpTransport) startPoolMaintainer() {
+	c.poolMaintainerOnce.Do(func() {
+		c.launch(c.poolMaintainer)
+	})
 }
 
 func (c *TcpTransport) channelDialer() {
@@ -277,13 +302,16 @@ func (c *TcpTransport) channelDialer() {
 					c.peerProtocolVersion = 0
 				}
 				c.controlChannel = tunnelTCPConn
+			c.controlReconnectMu.Lock()
+			c.controlReconnectPending = false
+			c.controlReconnectMu.Unlock()
 			c.controlEndpoint = endpoint
 				context.AfterFunc(c.ctx, func() { _ = tunnelTCPConn.Close() })
 				c.logger.Info("control channel established successfully")
 
 				c.config.TunnelStatus = "Connected (TCP)"
 				c.usageMonitor.SetTunnelStatus("Connected (TCP)")
-				c.launch(c.poolMaintainer)
+				c.startPoolMaintainer()
 				c.launch(c.channelHandler)
 
 				return
@@ -398,21 +426,26 @@ func (c *TcpTransport) poolMaintainer() {
 }
 
 func (c *TcpTransport) channelHandler() {
+	controlChannel := controlChannel
+	if controlChannel == nil {
+		return
+	}
 	detachPeer := func() {}
 	defer func() { detachPeer() }()
 	if manager := c.config.RuntimeSettings; manager != nil && c.peerProtocolVersion > 0 {
 		coordinator := manager.PeerCoordinator()
 		detachPeer = coordinator.AttachWithCapabilities(func(payload []byte) error {
-			return utils.SendControlPayloadLocked(&c.controlWriteMu, c.controlChannel, utils.SG_RuntimeUpdate, payload)
+			return utils.SendControlPayloadLocked(&c.controlWriteMu, controlChannel, utils.SG_RuntimeUpdate, payload)
 		}, runtimecfg.PeerCapabilities{ProtocolVersion: c.peerProtocolVersion})
 		if err := coordinator.StartHandshake(); err != nil {
 			c.logger.Warnf("peer runtime capability handshake failed: %v", err)
-			c.Restart()
+			c.restartControlChannel(controlChannel)
 			return
 		}
 	}
 
 	msgChan := make(chan utils.ControlMessage, 1000)
+	controlDone := make(chan struct{})
 
 	rttTicker := time.NewTicker(10 * time.Second)
 	defer rttTicker.Stop()
@@ -425,15 +458,16 @@ func (c *TcpTransport) channelHandler() {
 
 	// Goroutine to handle the blocking ReceiveBinaryString
 	c.launch(func() {
+		defer close(controlDone)
 		for {
 			select {
 			case <-c.ctx.Done():
 				return
 			default:
-				msg, err := utils.ReceiveControlMessage(c.controlChannel)
+				msg, err := utils.ReceiveControlMessage(controlChannel)
 				if err != nil {
 					c.logger.Error("failed to read from control channel. ", err)
-					c.Restart()
+					c.restartControlChannel(controlChannel)
 					return
 				}
 				select {
@@ -448,8 +482,11 @@ func (c *TcpTransport) channelHandler() {
 	// Main loop to listen for context cancellation or received messages
 	for {
 		select {
+		case <-controlDone:
+			return
+
 		case <-c.ctx.Done():
-			_ = utils.SendControlByteLocked(&c.controlWriteMu, c.controlChannel, utils.SG_Closed)
+			_ = utils.SendControlByteLocked(&c.controlWriteMu, controlChannel, utils.SG_Closed)
 			return
 
 		case snapshot, ok := <-runtimeUpdates:
@@ -474,7 +511,7 @@ func (c *TcpTransport) channelHandler() {
 				pendingRTT = time.Time{}
 				if missedRTTProbes >= maxConsecutiveMissedRTTProbes {
 					c.logger.Warnf("control channel stalled: %d consecutive RTT probes unanswered", missedRTTProbes)
-					c.Restart()
+					c.restartControlChannel(controlChannel)
 					return
 				}
 			}
@@ -482,13 +519,13 @@ func (c *TcpTransport) channelHandler() {
 				c.config.RuntimeSettings.Telemetry().RecordRTTProbeAttempt()
 			}
 			pendingRTT = time.Now()
-			err := utils.SendControlByteLocked(&c.controlWriteMu, c.controlChannel, utils.SG_RTT)
+			err := utils.SendControlByteLocked(&c.controlWriteMu, controlChannel, utils.SG_RTT)
 			if err != nil {
 				if c.config.RuntimeSettings != nil {
 					c.config.RuntimeSettings.Telemetry().RecordRTTProbeFailure()
 				}
 				c.logger.Errorf("failed to send RTT probe: %v", err)
-				c.Restart()
+				c.restartControlChannel(controlChannel)
 				return
 			}
 
@@ -517,7 +554,7 @@ func (c *TcpTransport) channelHandler() {
 
 			case utils.SG_Closed:
 				c.logger.Warn("control channel has been closed by the server")
-				c.Restart()
+				c.restartControlChannel(controlChannel)
 				return
 
 			case utils.SG_RTT:
@@ -529,17 +566,17 @@ func (c *TcpTransport) channelHandler() {
 					pendingRTT = time.Time{}
 				} else {
 					// Older peers may still initiate the legacy server-side RTT probe.
-					err := utils.SendControlByteLocked(&c.controlWriteMu, c.controlChannel, utils.SG_RTT)
+					err := utils.SendControlByteLocked(&c.controlWriteMu, controlChannel, utils.SG_RTT)
 					if err != nil {
 						c.logger.Errorf("failed to echo legacy RTT probe: %v", err)
-						c.Restart()
+						c.restartControlChannel(controlChannel)
 						return
 					}
 				}
 
 			default:
 				c.logger.Errorf("unexpected response from channel: %v.", msg)
-				c.Restart()
+				c.restartControlChannel(controlChannel)
 				return
 			}
 		}
