@@ -129,6 +129,12 @@ The client and server samplers record system-wide CPU utilization and memory usa
 
 TCP retransmissions of at least 3% or interface drops of at least 1% count as degraded network health. Rates of at least 10% TCP retransmissions or 5% interface drops count as severe. Host CPU utilization of at least 85% or memory usage of at least 90% suppresses pool growth; host pressure alone does not trigger network retry backoff. The controller evaluates valid network-degradation signals from either endpoint and suppresses pool growth when either endpoint reports high CPU or memory pressure. These readings are system-wide and include other workloads and interfaces on each VPS, not just Backhaul. They are not process-specific measurements, end-to-end packet-loss measurements, or estimates of network-interface link capacity; those still require separate telemetry.
 
+## Control-channel replacement and peer-session consistency
+
+Control-channel recovery is independent of the established tunnel pool and listeners. Each authenticated control handler is bound to a monotonically increasing, process-local peer-session generation. Peer runtime messages are accepted only from the generation attached to that handler; messages already queued by an obsolete connection are rejected after replacement. Detaching an older handler cannot detach or clear the newer peer session. The generation is local coordination metadata and does not change the on-wire peer protocol or tunnel data framing.
+
+Peer attach, detach, and inbound message processing are serialized so a replacement cannot interleave with a transaction or capability handshake from the previous session. Pending peer runtime transactions are failed or rolled back when the session changes. The next authenticated control session performs a fresh capability handshake before peer-shared runtime updates resume. Endpoint-local retry and pool settings remain local to each Backhaul process; this mechanism does not coordinate the user's separate VPS combinations.
+
 ## Operational checks
 
 Run the test suite with the race detector and validate the static build before updating a deployed service:
