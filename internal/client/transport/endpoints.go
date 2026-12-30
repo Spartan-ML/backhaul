@@ -13,11 +13,18 @@ type EndpointSelector struct {
 	endpoints []endpointHealth
 }
 
+type EndpointAttempt struct {
+	Address string
+	ID      uint64
+}
+
 type endpointHealth struct {
-	address    string
-	failures   uint32
-	retryAt    time.Time
-	probing    bool
+	address          string
+	failures         uint32
+	retryAt          time.Time
+	probingAttempt   uint64
+	nextAttemptID    uint64
+	completedAttempt uint64
 }
 
 const (
@@ -48,10 +55,20 @@ func NewEndpointSelector(addresses []string) *EndpointSelector {
 // Select returns one currently eligible endpoint. A recovering endpoint gets
 // a single half-open probe; concurrent workers continue using healthy backups.
 func (s *EndpointSelector) Select() (string, bool) {
-	return s.selectAt(time.Now())
+	attempt, ok := s.selectAttemptAt(time.Now())
+	return attempt.Address, ok
 }
 
 func (s *EndpointSelector) selectAt(now time.Time) (string, bool) {
+	attempt, ok := s.selectAttemptAt(now)
+	return attempt.Address, ok
+}
+
+func (s *EndpointSelector) SelectAttempt() (EndpointAttempt, bool) {
+	return s.selectAttemptAt(time.Now())
+}
+
+func (s *EndpointSelector) selectAttemptAt(now time.Time) (EndpointAttempt, bool) {
 	if s == nil {
 		return "", false
 	}
@@ -64,48 +81,85 @@ func (s *EndpointSelector) selectAt(now time.Time) (string, bool) {
 	for offset := 0; offset < len(s.endpoints); offset++ {
 		index := offset
 		endpoint := &s.endpoints[index]
-		if endpoint.probing || (!endpoint.retryAt.IsZero() && now.Before(endpoint.retryAt)) {
+		if endpoint.probingAttempt != 0 || (!endpoint.retryAt.IsZero() && now.Before(endpoint.retryAt)) {
 			continue
 		}
+		endpoint.nextAttemptID++
+		attempt := endpoint.nextAttemptID
 		if endpoint.failures > 0 {
-			endpoint.probing = true
+			endpoint.probingAttempt = attempt
 		}
-		return endpoint.address, true
+		return EndpointAttempt{Address: endpoint.address, ID: attempt}, true
 	}
 	return "", false
 }
 
 func (s *EndpointSelector) MarkSuccess(address string) {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i := range s.endpoints {
-		if s.endpoints[i].address == address {
-			s.endpoints[i].failures = 0
-			s.endpoints[i].retryAt = time.Time{}
-			s.endpoints[i].probing = false
-			return
-		}
-	}
+	attempt := s.beginAttempt(address)
+	s.CompleteSuccess(attempt)
 }
 
 func (s *EndpointSelector) MarkFailure(address string) {
-	s.markFailureAt(address, time.Now())
+	attempt := s.beginAttempt(address)
+	s.CompleteFailure(attempt, time.Now())
 }
 
-func (s *EndpointSelector) markFailureAt(address string, now time.Time) {
-	if s == nil {
-		return
+func (s *EndpointSelector) beginAttempt(address string) EndpointAttempt {
+	if s == nil || address == "" {
+		return EndpointAttempt{Address: address}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.endpoints {
 		endpoint := &s.endpoints[i]
-		if endpoint.address != address {
+		if endpoint.address == address {
+			endpoint.nextAttemptID++
+			return EndpointAttempt{Address: address, ID: endpoint.nextAttemptID}
+		}
+	}
+	return EndpointAttempt{Address: address}
+}
+
+// CompleteSuccess and CompleteFailure ignore results from attempts superseded
+// by a later-started attempt. This prevents late dial completions from undoing
+// a newer endpoint health decision.
+func (s *EndpointSelector) CompleteSuccess(attempt EndpointAttempt) bool {
+	if s == nil || attempt.ID == 0 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.endpoints {
+		endpoint := &s.endpoints[i]
+		if endpoint.address != attempt.Address || attempt.ID <= endpoint.completedAttempt {
 			continue
 		}
+		endpoint.completedAttempt = attempt.ID
+		endpoint.failures = 0
+		endpoint.retryAt = time.Time{}
+		if endpoint.probingAttempt == attempt.ID {
+			endpoint.probingAttempt = 0
+		}
+		return true
+	}
+	return false
+}
+
+func (s *EndpointSelector) CompleteFailure(attempt EndpointAttempt, now time.Time) bool {
+	if s == nil || attempt.ID == 0 {
+		return false
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.endpoints {
+		endpoint := &s.endpoints[i]
+		if endpoint.address != attempt.Address || attempt.ID <= endpoint.completedAttempt {
+			continue
+		}
+		endpoint.completedAttempt = attempt.ID
 		endpoint.failures++
 		delay := endpointInitialCooldown
 		for n := uint32(1); n < endpoint.failures && delay < endpointMaxCooldown; n++ {
@@ -115,9 +169,12 @@ func (s *EndpointSelector) markFailureAt(address string, now time.Time) {
 			delay = endpointMaxCooldown
 		}
 		endpoint.retryAt = now.Add(delay)
-		endpoint.probing = false
-		return
+		if endpoint.probingAttempt == attempt.ID {
+			endpoint.probingAttempt = 0
+		}
+		return true
 	}
+	return false
 }
 
 func (s *EndpointSelector) Addresses() []string {
@@ -134,10 +191,15 @@ func (s *EndpointSelector) Addresses() []string {
 }
 
 func selectEndpoint(primary string, selector *EndpointSelector) (string, bool) {
+	attempt, ok := selectEndpointAttempt(primary, selector)
+	return attempt.Address, ok
+}
+
+func selectEndpointAttempt(primary string, selector *EndpointSelector) (EndpointAttempt, bool) {
 	if selector == nil {
-		return primary, primary != ""
+		return EndpointAttempt{Address: primary}, primary != ""
 	}
-	return selector.Select()
+	return selector.SelectAttempt()
 }
 
 func (s *EndpointSelector) ReleaseProbe(address string) {
@@ -147,8 +209,22 @@ func (s *EndpointSelector) ReleaseProbe(address string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.endpoints {
-		if s.endpoints[i].address == address {
-			s.endpoints[i].probing = false
+		if s.endpoints[i].address == address && s.endpoints[i].probingAttempt != 0 {
+			s.endpoints[i].probingAttempt = 0
+			return
+		}
+	}
+}
+
+func (s *EndpointSelector) ReleaseAttempt(attempt EndpointAttempt) {
+	if s == nil || attempt.ID == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.endpoints {
+		if s.endpoints[i].address == attempt.Address && s.endpoints[i].probingAttempt == attempt.ID {
+			s.endpoints[i].probingAttempt = 0
 			return
 		}
 	}
