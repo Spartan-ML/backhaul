@@ -449,7 +449,7 @@ func (c *PeerCoordinator) Apply(ctx context.Context, values Values) error {
 	if current.Values.RetryInterval != before.Values.RetryInterval {
 		nextValues.RetryInterval = current.Values.RetryInterval
 	}
-	localApplied, err := c.manager.UpdateValuesAtRevision(current.Revision, nextValues)
+	_, err = c.manager.UpdateValuesAtRevision(current.Revision, nextValues)
 	if err != nil {
 		abort()
 		return fmt.Errorf("local runtime values changed while peer update was pending: %w", err)
