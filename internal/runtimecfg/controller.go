@@ -492,7 +492,7 @@ func adaptTimerValue(current, target, baseline time.Duration, canApply bool, gro
 		*growSamples = 0
 		return step, step != current
 	}
-	if current > baseline && target < current-current/10 {
+	if current > baseline && target < current-current/100 {
 		*growSamples = 0
 		if !canApply {
 			*shrinkSamples = 0
