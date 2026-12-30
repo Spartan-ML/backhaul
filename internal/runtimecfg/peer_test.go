@@ -424,7 +424,7 @@ func TestPeerCoordinatorNegotiatesMUXCapacityWithProtocolV2(t *testing.T) {
 	clientPeer := client.PeerCoordinator()
 	serverPeer := server.PeerCoordinator()
 
-	clientPeer.AttachWithCapabilities(
+	detachClient := clientPeer.AttachWithCapabilities(
 		func(payload []byte) error { return serverPeer.HandleMessage(payload) },
 		PeerCapabilities{ProtocolVersion: PeerProtocolVersionV2},
 	)
@@ -458,6 +458,13 @@ func TestPeerCoordinatorNegotiatesMUXCapacityWithProtocolV2(t *testing.T) {
 
 	if got := serverPeer.PeerMuxCapacity(); got != 0 {
 		t.Fatalf("server unexpectedly learned a client MUX capacity: %d", got)
+	}
+	detachClient()
+	if got := clientPeer.PeerMuxCapacity(); got != 0 {
+		t.Fatalf("client retained peer MUX capacity after disconnect: %d", got)
+	}
+	if got := client.Telemetry().Snapshot(time.Now()).PeerMuxCapacity; got != 0 {
+		t.Fatalf("telemetry retained peer MUX capacity after disconnect: %d", got)
 	}
 }
 
