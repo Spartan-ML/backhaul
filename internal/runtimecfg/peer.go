@@ -16,9 +16,11 @@ import (
 const (
 	PeerProtocolVersion   = 1
 	PeerProtocolVersionV2 = 2
+	PeerProtocolVersionV3 = 3
 	PeerOperationTimeout  = 4 * time.Second
 	peerTransactionTimeout = 30 * time.Second
 	maxPeerTransactions   = 1
+	peerHostMetricsMessageID = "00000000000000000000000000000000"
 )
 
 var (
@@ -43,12 +45,13 @@ type PeerCapabilities struct {
 }
 
 type PeerMessage struct {
-	Version     int        `json:"version"`
-	Kind        string     `json:"kind"`
-	ID          string     `json:"id"`
-	Values      PeerValues `json:"values,omitempty"`
-	MuxCapacity int        `json:"mux_capacity,omitempty"`
-	Error       string     `json:"error,omitempty"`
+	Version     int          `json:"version"`
+	Kind        string       `json:"kind"`
+	ID          string       `json:"id"`
+	Values      PeerValues   `json:"values,omitempty"`
+	MuxCapacity int          `json:"mux_capacity,omitempty"`
+	HostMetrics *HostMetrics `json:"host_metrics,omitempty"`
+	Error       string       `json:"error,omitempty"`
 }
 
 type peerTransaction struct {
@@ -123,7 +126,7 @@ func (c *PeerCoordinator) AttachWithCapabilities(send func([]byte) error, capabi
 	if c == nil || send == nil {
 		return func() {}
 	}
-	if capabilities.ProtocolVersion != PeerProtocolVersionV2 {
+	if capabilities.ProtocolVersion != PeerProtocolVersionV2 && capabilities.ProtocolVersion != PeerProtocolVersionV3 {
 		capabilities.ProtocolVersion = PeerProtocolVersion
 	}
 	if capabilities.MuxCapacity < 0 || capabilities.MuxCapacity > MaxPeerMuxCapacity {
@@ -133,6 +136,7 @@ func (c *PeerCoordinator) AttachWithCapabilities(send func([]byte) error, capabi
 		capabilities.MuxCapacity = 0
 	}
 	c.manager.Telemetry().SetPeerMuxCapacity(0)
+	c.manager.Telemetry().ClearPeerHostMetrics()
 
 	c.mu.Lock()
 	c.failWaitingLocked("peer control channel changed")
@@ -167,6 +171,7 @@ func (c *PeerCoordinator) AttachWithCapabilities(send func([]byte) error, capabi
 		c.mu.Unlock()
 		if detached {
 			c.manager.Telemetry().SetPeerMuxCapacity(0)
+			c.manager.Telemetry().ClearPeerHostMetrics()
 		}
 	}
 }
@@ -181,6 +186,29 @@ func (c *PeerCoordinator) PeerMuxCapacity() int {
 		return 0
 	}
 	return c.peerMuxCapacity
+}
+
+// PublishHostMetrics sends a host snapshot to the authenticated peer. Only
+// protocol-v3 sessions carry this message; older peers remain unaffected.
+func (c *PeerCoordinator) PublishHostMetrics(metrics HostMetrics) error {
+	if c == nil || c.manager == nil {
+		return ErrPeerUnavailable
+	}
+	if err := validateHostMetrics(metrics); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	if c.send == nil || !c.ready || c.protocolVersion < PeerProtocolVersionV3 {
+		c.mu.Unlock()
+		return ErrPeerUnavailable
+	}
+	session := c.session
+	c.mu.Unlock()
+	return c.sendMessageForSession(PeerMessage{
+		Kind:        "host-metrics",
+		ID:          peerHostMetricsMessageID,
+		HostMetrics: &metrics,
+	}, session)
 }
 
 func (c *PeerCoordinator) Connected() bool {
@@ -273,11 +301,14 @@ func encodePeerMessage(message PeerMessage) ([]byte, error) {
 	if message.Version == 0 {
 		message.Version = PeerProtocolVersion
 	}
-	if message.Version != PeerProtocolVersion && message.Version != PeerProtocolVersionV2 {
+	if message.Version != PeerProtocolVersion && message.Version != PeerProtocolVersionV2 && message.Version != PeerProtocolVersionV3 {
 		return nil, fmt.Errorf("unsupported peer runtime protocol version %d", message.Version)
 	}
 	if message.MuxCapacity < 0 || message.MuxCapacity > MaxPeerMuxCapacity || (message.Version == PeerProtocolVersion && message.MuxCapacity != 0) {
 		return nil, fmt.Errorf("peer runtime message has an invalid MUX capacity")
+	}
+	if err := validatePeerMessageHostMetrics(message); err != nil {
+		return nil, err
 	}
 	payload, err := json.Marshal(message)
 	if err != nil {
@@ -303,11 +334,14 @@ func decodePeerMessage(payload []byte) (PeerMessage, error) {
 	if err := decoder.Decode(&trailing); err != io.EOF {
 		return PeerMessage{}, fmt.Errorf("peer runtime message contains trailing data")
 	}
-	if message.Version != PeerProtocolVersion && message.Version != PeerProtocolVersionV2 {
+	if message.Version != PeerProtocolVersion && message.Version != PeerProtocolVersionV2 && message.Version != PeerProtocolVersionV3 {
 		return PeerMessage{}, fmt.Errorf("unsupported peer runtime protocol version %d", message.Version)
 	}
 	if message.MuxCapacity < 0 || message.MuxCapacity > MaxPeerMuxCapacity || (message.Version == PeerProtocolVersion && message.MuxCapacity != 0) {
 		return PeerMessage{}, fmt.Errorf("peer runtime message has an invalid MUX capacity")
+	}
+	if err := validatePeerMessageHostMetrics(message); err != nil {
+		return PeerMessage{}, err
 	}
 	if len(message.ID) != 32 {
 		return PeerMessage{}, fmt.Errorf("peer runtime message has an invalid transaction ID")
@@ -316,6 +350,50 @@ func decodePeerMessage(payload []byte) (PeerMessage, error) {
 		return PeerMessage{}, fmt.Errorf("peer runtime message has a malformed transaction ID")
 	}
 	return message, nil
+}
+
+func validatePeerMessageHostMetrics(message PeerMessage) error {
+	if message.Version < PeerProtocolVersionV3 && message.HostMetrics != nil {
+		return fmt.Errorf("peer runtime host metrics require protocol v3")
+	}
+	if message.HostMetrics == nil {
+		if message.Kind == "host-metrics" {
+			return fmt.Errorf("peer host metrics message has no metrics")
+		}
+		return nil
+	}
+	if message.Kind != "host-metrics" || message.ID != peerHostMetricsMessageID {
+		return fmt.Errorf("peer host metrics are only valid in the host-metrics message")
+	}
+	return validateHostMetrics(*message.HostMetrics)
+}
+
+func validateHostMetrics(metrics HostMetrics) error {
+	if metrics.HostCPUValid && !finitePercent(metrics.HostCPUPercent) {
+		return fmt.Errorf("peer host CPU metric is invalid")
+	}
+	if !metrics.HostCPUValid && metrics.HostCPUPercent != 0 {
+		return fmt.Errorf("peer host CPU metric has a value without validity")
+	}
+	if metrics.HostMemoryValid && !finitePercent(metrics.HostMemoryUsedPercent) {
+		return fmt.Errorf("peer host memory metric is invalid")
+	}
+	if !metrics.HostMemoryValid && metrics.HostMemoryUsedPercent != 0 {
+		return fmt.Errorf("peer host memory metric has a value without validity")
+	}
+	if metrics.TCPRetransmitValid && (!finiteNonNegative(metrics.TCPRetransmitRate) || metrics.TCPOutSegments == 0) {
+		return fmt.Errorf("peer TCP retransmission metric is invalid")
+	}
+	if !metrics.TCPRetransmitValid && (metrics.TCPRetransmitRate != 0 || metrics.TCPOutSegments != 0) {
+		return fmt.Errorf("peer TCP retransmission metric has a value without validity")
+	}
+	if metrics.InterfaceDropValid && (!finiteNonNegative(metrics.InterfaceDropRate) || metrics.InterfacePackets == 0) {
+		return fmt.Errorf("peer interface-drop metric is invalid")
+	}
+	if !metrics.InterfaceDropValid && (metrics.InterfaceDropRate != 0 || metrics.InterfacePackets != 0) {
+		return fmt.Errorf("peer interface-drop metric has a value without validity")
+	}
+	return nil
 }
 
 func newPeerTransactionID() (string, error) {
@@ -625,6 +703,13 @@ func (c *PeerCoordinator) HandleMessage(payload []byte) error {
 			default:
 			}
 		}
+		return nil
+
+	case "host-metrics":
+		if message.Version < PeerProtocolVersionV3 || message.HostMetrics == nil || message.ID != peerHostMetricsMessageID {
+			return fmt.Errorf("invalid peer host metrics message")
+		}
+		c.manager.Telemetry().SetPeerHostMetrics(*message.HostMetrics, time.Now())
 		return nil
 
 	case "prepare":
