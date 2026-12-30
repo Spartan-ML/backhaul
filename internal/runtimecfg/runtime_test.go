@@ -56,6 +56,66 @@ func TestManagerValidatesAndVersionsUpdates(t *testing.T) {
 	}
 }
 
+func TestManagerSeparatesBaseValuesAndResetsEffectiveValues(t *testing.T) {
+	manager, err := NewManager(testPolicy(), testValues())
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := manager.Snapshot()
+	if initial.BaseValues != testValues() || initial.Values != testValues() {
+		t.Fatalf("initial baseline/effective values = %#v/%#v", initial.BaseValues, initial.Values)
+	}
+
+	next := testValues()
+	next.PoolTarget = 8
+	updated, err := manager.UpdateValuesAtRevision(initial.Revision, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.BaseValues != initial.BaseValues || updated.Values != next {
+		t.Fatalf("runtime update changed startup baseline: %#v", updated)
+	}
+
+	if _, err := manager.ResetValuesAtRevision(initial.Revision); !errors.Is(err, ErrRevisionConflict) {
+		t.Fatalf("stale reset error = %v, want ErrRevisionConflict", err)
+	}
+	reset, err := manager.ResetValuesAtRevision(updated.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reset.Values != initial.BaseValues || reset.BaseValues != initial.BaseValues || reset.Revision != updated.Revision+1 {
+		t.Fatalf("reset snapshot = %#v", reset)
+	}
+	unchanged, err := manager.ResetValuesAtRevision(reset.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unchanged.Revision != reset.Revision {
+		t.Fatalf("no-op reset advanced revision: %d -> %d", reset.Revision, unchanged.Revision)
+	}
+}
+
+func TestManagerPolicyMustContainStartupBaseline(t *testing.T) {
+	manager, err := NewManager(testPolicy(), testValues())
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := testValues()
+	current.PoolTarget = 2
+	if _, err := manager.UpdateValues(current); err != nil {
+		t.Fatal(err)
+	}
+
+	policy := testPolicy()
+	policy.MaxPoolTarget = 3
+	if _, err := manager.UpdatePolicy(policy); err == nil {
+		t.Fatal("policy excluding startup baseline was accepted")
+	}
+	if got := manager.Snapshot().Policy; got != testPolicy() {
+		t.Fatalf("rejected policy changed active policy: %#v", got)
+	}
+}
+
 func TestManagerRejectsValuesOutsidePolicy(t *testing.T) {
 	manager, err := NewManager(testPolicy(), testValues())
 	if err != nil {
