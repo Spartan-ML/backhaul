@@ -45,6 +45,16 @@ func (g *recoveryGate) recordFailure(now time.Time, manager *runtimecfg.Manager)
 	g.nextAttempt = now.Add(delay)
 }
 
+func (g *recoveryGate) diagnostics(now time.Time) RecoveryGateDiagnostic {
+	if g == nil { return RecoveryGateDiagnostic{} }
+	if now.IsZero() { now = time.Now() }
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	result := RecoveryGateDiagnostic{ConsecutiveFailures: g.failures, BackoffMS: g.backoff.Milliseconds()}
+	if !g.nextAttempt.IsZero() && now.Before(g.nextAttempt) { result.NextAttemptInMS = g.nextAttempt.Sub(now).Milliseconds() }
+	return result
+}
+
 func (g *recoveryGate) recordSuccess() {
 	if g == nil {
 		return
