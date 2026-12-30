@@ -236,7 +236,7 @@ func (c *PeerCoordinator) Apply(ctx context.Context, values Values) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(ctx, PeerOperationTimeout*3)
+	ctx, cancel := context.WithTimeout(ctx, PeerOperationTimeout*5)
 	defer cancel()
 
 	if err := c.manager.ValidateValues(values); err != nil {
