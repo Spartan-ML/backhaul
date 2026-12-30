@@ -23,20 +23,21 @@ func peerTestManager(t *testing.T, pool int, retry, keepAlive, heartbeat time.Du
 	return manager
 }
 
-func connectPeerCoordinators(left, right *Manager) {
+func connectPeerCoordinators(t *testing.T, left, right *Manager) {
+	t.Helper()
 	leftPeer := left.PeerCoordinator()
 	rightPeer := right.PeerCoordinator()
 	leftPeer.Attach(func(payload []byte) error { return rightPeer.HandleMessage(payload) })
 	rightPeer.Attach(func(payload []byte) error { return leftPeer.HandleMessage(payload) })
 	if err := leftPeer.StartHandshake(); err != nil {
-		panic(err)
+		t.Fatalf("start peer capability handshake: %v", err)
 	}
 }
 
 func TestPeerCoordinatorAppliesSharedValuesAndPreservesLocalValues(t *testing.T) {
 	client := peerTestManager(t, 8, 3*time.Second, 30*time.Second, 1*time.Second)
 	server := peerTestManager(t, 2, 5*time.Second, 45*time.Second, 30*time.Second)
-	connectPeerCoordinators(client, server)
+	connectPeerCoordinators(t, client, server)
 
 	next := client.Snapshot().Values
 	next.PoolTarget = 12
