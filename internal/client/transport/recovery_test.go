@@ -77,10 +77,12 @@ func TestReplenishPoolWithRecoveryLaunchesAtMostOneWorker(t *testing.T) {
 		return true
 	}
 
-	if got := replenishPoolWithRecovery(4, &inUse, launch, gate, nil, time.Now()); got != 1 {
+	now := time.Now()
+	if got := replenishPoolWithRecovery(4, &inUse, launch, gate, nil, now); got != 1 {
 		t.Fatalf("initial replenishment launched %d workers, want 1", got)
 	}
-	if got := replenishPoolWithRecovery(4, &inUse, launch, gate, nil, time.Now()); got != 0 {
+	gate.recordFailure(now, nil)
+	if got := replenishPoolWithRecovery(4, &inUse, launch, gate, nil, now.Add(500*time.Millisecond)); got != 0 {
 		t.Fatalf("second replenishment launched %d workers, want 0", got)
 	}
 	if launches != 1 {
