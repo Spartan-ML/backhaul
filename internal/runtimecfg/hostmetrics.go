@@ -39,6 +39,7 @@ type hostMetricsSampler struct {
 	previousInterface hostNetworkCounters
 	hasTCPBaseline bool
 	hasInterfaceBaseline bool
+	hasCPUBaseline bool
 }
 
 func (s *hostMetricsSampler) sample() HostMetrics {
@@ -49,10 +50,14 @@ func (s *hostMetricsSampler) sample() HostMetrics {
 	defer s.mu.Unlock()
 
 	var metrics HostMetrics
-	if values, err := gopsutilcpu.Percent(0, false); err == nil && len(values) > 0 &&
-		!math.IsNaN(values[0]) && !math.IsInf(values[0], 0) && values[0] >= 0 && values[0] <= 100 {
-		metrics.HostCPUPercent = values[0]
-		metrics.HostCPUValid = true
+	if values, err := gopsutilcpu.Percent(0, false); err == nil && len(values) > 0 {
+		// The first zero-interval call establishes gopsutil's CPU baseline.
+		// Do not expose that baseline as a valid zero-load measurement.
+		if s.hasCPUBaseline && !math.IsNaN(values[0]) && !math.IsInf(values[0], 0) && values[0] >= 0 && values[0] <= 100 {
+			metrics.HostCPUPercent = values[0]
+			metrics.HostCPUValid = true
+		}
+		s.hasCPUBaseline = true
 	}
 	if memory, err := gopsutilmem.VirtualMemory(); err == nil &&
 		!math.IsNaN(memory.UsedPercent) && !math.IsInf(memory.UsedPercent, 0) &&
