@@ -3,6 +3,7 @@ package runtimecfg
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 )
@@ -23,7 +24,7 @@ type Telemetry struct {
 	ThroughputValid       bool
 	SampleInterval        time.Duration
 	ActiveConnections     int
-	ConnectionDemand      int
+	ConnectionDemand      float64
 	DemandValid            bool
 	DialAttempts           uint64
 	DialFailures           uint64
@@ -307,7 +308,7 @@ func (c *Controller) seedCounters(sample Telemetry) {
 
 func validateTelemetry(sample Telemetry) error {
 	if sample.ActiveConnections < 0 ||
-		sample.ConnectionDemand < 0 ||
+		sample.ConnectionDemand < 0 || math.IsNaN(sample.ConnectionDemand) || math.IsInf(sample.ConnectionDemand, 0) ||
 		sample.RTT < 0 ||
 		sample.RTTVariation < 0 ||
 		sample.SampleInterval < 0 ||
