@@ -111,8 +111,17 @@ func TestPeerCoordinatorRequiresCapabilityHandshakeBeforeApplying(t *testing.T) 
 	if leftPeer.Connected() || rightPeer.Connected() {
 		t.Fatal("peer coordinators became ready before capability negotiation")
 	}
-	if err := leftPeer.StartHandshake(); err != nil {
-		t.Fatalf("start capability handshake: %v", err)
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		_ = leftPeer.StartHandshake()
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	next := left.Snapshot().Values
+	next.KeepAlive = 45 * time.Second
+	if err := left.ApplyPeerValues(ctx, next); err != nil {
+		t.Fatalf("apply after delayed capability handshake: %v", err)
 	}
 	if !leftPeer.Connected() || !rightPeer.Connected() {
 		t.Fatal("peer coordinators did not become ready after reciprocal capability acknowledgement")
