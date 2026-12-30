@@ -172,6 +172,13 @@ func (c *WsMuxTransport) Restart() {
 }
 
 func (c *WsMuxTransport) channelDialer() {
+	var selectedEndpoint string
+	defer func() {
+		if c.ctx.Err() != nil && c.config.EndpointSelector != nil && selectedEndpoint != "" {
+			c.config.EndpointSelector.ReleaseProbe(selectedEndpoint)
+		}
+	}()
+
 	c.logger.Infof("attempting to establish a new %s control channel connection", c.config.Mode)
 
 	for {
@@ -185,6 +192,7 @@ func (c *WsMuxTransport) channelDialer() {
 			})
 
 			endpoint, endpointOK := selectEndpoint(c.config.RemoteAddr, c.config.EndpointSelector)
+			selectedEndpoint = endpoint
 			if !endpointOK {
 				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
 					return
