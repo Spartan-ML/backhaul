@@ -151,3 +151,49 @@ func TestEndpointSelectorRejectsLateHalfOpenProbeResult(t *testing.T) {
 		t.Fatalf("endpoint after late probe failure = %q, %v; want primary", got, ok)
 	}
 }
+
+
+func TestEndpointSelectorConcurrentAttemptsResolveByHealthGeneration(t *testing.T) {
+	selector := NewEndpointSelector([]string{"primary:3080", "backup:3080"})
+	now := time.Now()
+	first, ok := selector.selectAttemptAt(now)
+	if !ok {
+		t.Fatal("first concurrent attempt was not selected")
+	}
+	second, ok := selector.selectAttemptAt(now)
+	if !ok || second.Address != first.Address || second.Generation != first.Generation {
+		t.Fatalf("second concurrent attempt = %#v, %v; want same endpoint generation", second, ok)
+	}
+
+	if !selector.CompleteFailure(first, now) {
+		t.Fatal("first concurrent failure was not recorded")
+	}
+	if !selector.CompleteSuccess(second) {
+		t.Fatal("later successful concurrent attempt did not recover endpoint")
+	}
+	if selector.CompleteFailure(first, now.Add(time.Second)) {
+		t.Fatal("late failure overrode successful concurrent recovery")
+	}
+	if got, ok := selector.selectAt(now.Add(time.Second)); !ok || got != "primary:3080" {
+		t.Fatalf("endpoint after concurrent recovery = %q, %v; want primary", got, ok)
+	}
+}
+
+func TestEndpointSelectorConcurrentFailuresIncreaseCooldown(t *testing.T) {
+	selector := NewEndpointSelector([]string{"primary:3080", "backup:3080"})
+	now := time.Now()
+	first, _ := selector.selectAttemptAt(now)
+	second, _ := selector.selectAttemptAt(now)
+	if !selector.CompleteFailure(first, now) || !selector.CompleteFailure(second, now.Add(time.Second)) {
+		t.Fatal("both in-flight failures should contribute to endpoint cooldown")
+	}
+	if got, ok := selector.selectAt(now.Add(2 * time.Second)); !ok || got != "backup:3080" {
+		t.Fatalf("selection after concurrent failures = %q, %v; want backup", got, ok)
+	}
+	if got, ok := selector.selectAt(now.Add(3 * time.Second)); !ok || got != "backup:3080" {
+		t.Fatalf("selection before doubled cooldown = %q, %v; want backup", got, ok)
+	}
+	if got, ok := selector.selectAt(now.Add(4 * time.Second)); !ok || got != "primary:3080" {
+		t.Fatalf("selection after doubled cooldown = %q, %v; want primary probe", got, ok)
+	}
+}
