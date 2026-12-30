@@ -147,7 +147,6 @@ func (s *TcpTransport) Start() {
 			}
 			s.launch(s.parsePortMappings)
 			s.launch(s.channelHandler)
-			s.launch(s.channelHandshakeSupervisor)
 			for i := 0; i < numCPU; i++ {
 				s.launch(s.handleLoop)
 			}
@@ -261,17 +260,12 @@ func (s *TcpTransport) channelHandshake() {
 
 
 func (s *TcpTransport) channelHandshakeSupervisor() {
-	for {
-		if s.ctx.Err() != nil {
-			return
-		}
-		s.channelHandshake()
-		if s.ctx.Err() != nil {
-			return
-		}
-		if s.getControlChannel() != nil {
-			s.launch(s.channelHandler)
-		}
+	if s.ctx.Err() != nil {
+		return
+	}
+	s.channelHandshake()
+	if s.ctx.Err() == nil && s.getControlChannel() != nil {
+		s.launch(s.channelHandler)
 	}
 }
 
@@ -288,6 +282,7 @@ func (s *TcpTransport) restartControlChannel(expected net.Conn) {
 	s.controlMu.Unlock()
 	_ = expected.Close()
 	s.logger.Warn("control channel lost; awaiting replacement without restarting tunnel listeners")
+	s.launch(s.channelHandshakeSupervisor)
 }
 
 func (s *TcpTransport) channelHandler() {
