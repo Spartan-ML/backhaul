@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 )
 
 const maxBinaryStringLength = 1<<16 - 1
@@ -135,4 +136,122 @@ func ReceiveBinaryByte(conn net.Conn) (byte, error) {
 		return 0, fmt.Errorf("failed to read byte: %w", err)
 	}
 	return buf[0], nil
+}
+
+const MaxControlPayloadSize = 16 * 1024
+
+type ControlMessage struct {
+	Code    byte
+	Payload []byte
+}
+
+// SendControlPayload writes a framed runtime-update command to a stream
+// connection. The command byte and payload length are emitted atomically.
+func SendControlPayload(conn net.Conn, code byte, payload []byte) error {
+	if code != SG_RuntimeUpdate {
+		return fmt.Errorf("control payload command %d is not a payload command", code)
+	}
+	if len(payload) == 0 || len(payload) > MaxControlPayloadSize {
+		return fmt.Errorf("control payload size must be between 1 and %d bytes", MaxControlPayloadSize)
+	}
+	frame := make([]byte, 3+len(payload))
+	frame[0] = code
+	binary.BigEndian.PutUint16(frame[1:3], uint16(len(payload)))
+	copy(frame[3:], payload)
+	if err := writeFull(conn, frame); err != nil {
+		return fmt.Errorf("failed to send control payload: %w", err)
+	}
+	return nil
+}
+
+func SendControlByteLocked(mu *sync.Mutex, conn net.Conn, code byte) error {
+	if mu != nil {
+		mu.Lock()
+		defer mu.Unlock()
+	}
+	return SendBinaryByte(conn, code)
+}
+
+func SendControlPayloadLocked(mu *sync.Mutex, conn net.Conn, code byte, payload []byte) error {
+	if mu != nil {
+		mu.Lock()
+		defer mu.Unlock()
+	}
+	return SendControlPayload(conn, code, payload)
+}
+
+func ReceiveControlMessage(conn net.Conn) (ControlMessage, error) {
+	code, err := ReceiveBinaryByte(conn)
+	if err != nil {
+		return ControlMessage{}, err
+	}
+	if code != SG_RuntimeUpdate {
+		return ControlMessage{Code: code}, nil
+	}
+	var header [2]byte
+	if _, err := io.ReadFull(conn, header[:]); err != nil {
+		return ControlMessage{}, fmt.Errorf("failed to read control payload length: %w", err)
+	}
+	length := int(binary.BigEndian.Uint16(header[:]))
+	if length == 0 || length > MaxControlPayloadSize {
+		return ControlMessage{}, fmt.Errorf("control payload length %d is invalid", length)
+	}
+	payload := make([]byte, length)
+	if _, err := io.ReadFull(conn, payload); err != nil {
+		return ControlMessage{}, fmt.Errorf("failed to read control payload: %w", err)
+	}
+	return ControlMessage{Code: code, Payload: payload}, nil
+}
+
+// ParseWebSocketControlMessage decodes the equivalent one-frame WebSocket
+// representation: one command byte followed by the optional payload.
+func ParseWebSocketControlMessage(frame []byte) (ControlMessage, error) {
+	if len(frame) == 0 {
+		return ControlMessage{}, fmt.Errorf("empty control message")
+	}
+	message := ControlMessage{Code: frame[0]}
+	if message.Code == SG_RuntimeUpdate {
+		if len(frame) < 2 || len(frame)-1 > MaxControlPayloadSize {
+			return ControlMessage{}, fmt.Errorf("control payload size is invalid")
+		}
+		message.Payload = append([]byte(nil), frame[1:]...)
+		return message, nil
+	}
+	if len(frame) != 1 {
+		return ControlMessage{}, fmt.Errorf("legacy control command %d has unexpected payload", message.Code)
+	}
+	return message, nil
+}
+
+func WebSocketControlFrame(code byte, payload []byte) ([]byte, error) {
+	if code != SG_RuntimeUpdate {
+		return nil, fmt.Errorf("control payload command %d is not a payload command", code)
+	}
+	if len(payload) == 0 || len(payload) > MaxControlPayloadSize {
+		return nil, fmt.Errorf("control payload size must be between 1 and %d bytes", MaxControlPayloadSize)
+	}
+	frame := make([]byte, 1+len(payload))
+	frame[0] = code
+	copy(frame[1:], payload)
+	return frame, nil
+}
+
+func SendWebSocketControlByteLocked(mu *sync.Mutex, conn interface{ WriteMessage(int, []byte) error }, messageType int, code byte) error {
+	if mu != nil {
+		mu.Lock()
+		defer mu.Unlock()
+	}
+	return conn.WriteMessage(messageType, []byte{code})
+}
+
+func SendWebSocketControlPayloadLocked(mu *sync.Mutex, conn interface{ WriteMessage(int, []byte) error }, messageType int, code byte, payload []byte) error {
+	frame, err := WebSocketControlFrame(code, payload)
+	if err != nil {
+		return err
+	}
+	if mu != nil {
+		mu.Lock()
+		defer mu.Unlock()
+	}
+	return conn.WriteMessage(messageType, frame)
 }
