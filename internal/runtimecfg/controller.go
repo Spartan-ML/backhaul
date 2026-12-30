@@ -26,8 +26,7 @@ type Telemetry struct {
 	ActiveConnections     int
 	ActiveStreams         int
 	Multiplexed           bool
-	PeerMuxCapacity       int
-	PeerMuxCapacity       int
+	PeerMuxCapacity        int
 	ConnectionDemand      float64
 	DemandValid            bool
 	DialAttempts           uint64
