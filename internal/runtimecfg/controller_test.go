@@ -893,3 +893,39 @@ func TestAdaptiveSocketBufferGrowthRequiresEligibleSamples(t *testing.T) {
 		t.Fatalf("buffer did not grow after three eligible observations: next=%d changed=%v", next, changed)
 	}
 }
+
+func TestAdaptiveConnectionTimersLengthenAndRecoverWithHysteresis(t *testing.T) {
+	base := Values{KeepAlive: 30 * time.Second, Heartbeat: 40 * time.Second}
+	current := base
+	var growSamples, shrinkSamples int
+
+	for i := 0; i < timerGrowthSamplesToApply-1; i++ {
+		next, changed := adaptTimerValue(current.KeepAlive, 90*time.Second, base.KeepAlive, true, &growSamples, &shrinkSamples)
+		if changed || next != current.KeepAlive {
+			t.Fatalf("keepalive changed before hysteresis completed: %s", next)
+		}
+	}
+	next, changed := adaptTimerValue(current.KeepAlive, 90*time.Second, base.KeepAlive, true, &growSamples, &shrinkSamples)
+	if !changed || next <= current.KeepAlive {
+		t.Fatalf("keepalive did not increase after eligible observations: %s", next)
+	}
+	current.KeepAlive = next
+
+	growSamples, shrinkSamples = 0, 0
+	for i := 0; i < timerReductionSamplesToApply-1; i++ {
+		next, changed = adaptTimerValue(current.KeepAlive, base.KeepAlive, base.KeepAlive, true, &growSamples, &shrinkSamples)
+		if changed || next != current.KeepAlive {
+			t.Fatalf("keepalive recovered before hysteresis completed: %s", next)
+		}
+	}
+	next, changed = adaptTimerValue(current.KeepAlive, base.KeepAlive, base.KeepAlive, true, &growSamples, &shrinkSamples)
+	if !changed || next < base.KeepAlive {
+		t.Fatalf("keepalive did not recover toward baseline: %s", next)
+	}
+
+	growSamples, shrinkSamples = 0, 0
+	next, changed = adaptTimerValue(base.Heartbeat, time.Hour, base.Heartbeat, false, &growSamples, &shrinkSamples)
+	if changed || next != base.Heartbeat || growSamples != 0 {
+		t.Fatalf("blocked heartbeat growth was retained: %s samples=%d", next, growSamples)
+	}
+}
