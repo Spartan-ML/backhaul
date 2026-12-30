@@ -27,6 +27,7 @@ type Telemetry struct {
 	ActiveStreams         int
 	Multiplexed           bool
 	PeerMuxCapacity       int
+	PeerMuxCapacity       int
 	ConnectionDemand      float64
 	DemandValid            bool
 	DialAttempts           uint64
@@ -375,7 +376,7 @@ func (c *Controller) seedCounters(sample Telemetry) {
 }
 
 func validateTelemetry(sample Telemetry) error {
-	if sample.ActiveConnections < 0 || sample.ActiveStreams < 0 ||
+	if sample.ActiveConnections < 0 || sample.ActiveStreams < 0 || sample.PeerMuxCapacity < 0 || sample.PeerMuxCapacity > MaxPeerMuxCapacity ||
 		sample.ConnectionDemand < 0 || math.IsNaN(sample.ConnectionDemand) || math.IsInf(sample.ConnectionDemand, 0) ||
 		sample.RTT < 0 ||
 		sample.RTTVariation < 0 ||
