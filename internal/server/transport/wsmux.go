@@ -38,6 +38,7 @@ type WsMuxTransport struct {
 	localChannel   chan LocalTCPConn
 	reqNewConnChan chan struct{}
 	controlMu      sync.RWMutex
+	controlWriteMu sync.Mutex
 	controlChannel *websocket.Conn
 	usageMonitor   *web.Usage
 	restartMutex   sync.Mutex
@@ -208,6 +209,14 @@ func (s *WsMuxTransport) Restart() {
 }
 
 func (s *WsMuxTransport) channelHandler() {
+	detachPeer := func() {}
+	if manager := s.config.RuntimeSettings; manager != nil {
+		detachPeer = manager.PeerCoordinator().Attach(func(payload []byte) error {
+			return utils.SendWebSocketControlPayloadLocked(&s.controlWriteMu, controlChannel, websocket.BinaryMessage, utils.SG_RuntimeUpdate, payload)
+		})
+	}
+	defer detachPeer()
+
 	controlChannel := s.getControlChannel()
 	if controlChannel == nil {
 		s.Restart()
@@ -222,7 +231,7 @@ func (s *WsMuxTransport) channelHandler() {
 	}
 
 	// Channel to receive the message or error
-	messageChan := make(chan byte, 10)
+	messageChan := make(chan utils.ControlMessage, 10)
 
 	// Separate goroutine to continuously listen for messages
 	if !s.launch(func() {
@@ -232,19 +241,21 @@ func (s *WsMuxTransport) channelHandler() {
 				return
 
 			default:
-				_, msg, err := controlChannel.ReadMessage()
+				_, frame, err := controlChannel.ReadMessage()
 				// Exit if there's an error
 				if err != nil {
 							s.logger.Error("failed to read from channel connection. ", err)
 						s.Restart()
 					return
 				}
-				if len(msg) == 0 {
-					s.logger.Warn("received an empty control message")
-					continue
+				msg, parseErr := utils.ParseWebSocketControlMessage(frame)
+				if parseErr != nil {
+					s.logger.Warnf("invalid control message: %v", parseErr)
+					s.Restart()
+					return
 				}
 				select {
-				case messageChan <- msg[0]:
+				case messageChan <- msg:
 				case <-s.ctx.Done():
 					return
 				}
@@ -266,10 +277,10 @@ func (s *WsMuxTransport) channelHandler() {
 				s.logger.Infof("runtime heartbeat interval applied: %s", heartbeatInterval)
 			}
 		case <-s.ctx.Done():
-			_ = controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_Closed})
+			_ = utils.SendWebSocketControlByteLocked(&s.controlWriteMu, controlChannel, websocket.BinaryMessage, utils.SG_Closed)
 			return
 		case <-s.reqNewConnChan:
-			err := controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_Chan})
+			err := utils.SendWebSocketControlByteLocked(&s.controlWriteMu, controlChannel, websocket.BinaryMessage, utils.SG_Chan)
 			if err != nil {
 				s.logger.Error("failed to send request new connection signal. ", err)
 				s.Restart()
@@ -277,7 +288,7 @@ func (s *WsMuxTransport) channelHandler() {
 			}
 
 		case <-ticker.C:
-			err := controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_HB})
+			err := utils.SendWebSocketControlByteLocked(&s.controlWriteMu, controlChannel, websocket.BinaryMessage, utils.SG_HB)
 			if err != nil {
 				s.logger.Errorf("failed to send heartbeat signal. Error: %v.", err)
 				s.Restart()
@@ -290,7 +301,14 @@ func (s *WsMuxTransport) channelHandler() {
 				s.logger.Error("channel closed, likely due to an error in WebSocket read")
 				return
 			}
-			switch msg {
+			switch msg.Code {
+			case utils.SG_RuntimeUpdate:
+				if s.config.RuntimeSettings == nil {
+					s.logger.Warn("received peer runtime update without runtime settings")
+				} else if err := s.config.RuntimeSettings.PeerCoordinator().HandleMessage(msg.Payload); err != nil {
+					s.logger.Warnf("peer runtime update rejected: %v", err)
+				}
+
 			case utils.SG_HB:
 				s.logger.Trace("heartbeat signal received successfully")
 
@@ -300,7 +318,7 @@ func (s *WsMuxTransport) channelHandler() {
 				return
 
 			case utils.SG_RTT:
-				if err := controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_RTT}); err != nil {
+				if err := utils.SendWebSocketControlByteLocked(&s.controlWriteMu, controlChannel, websocket.BinaryMessage, utils.SG_RTT); err != nil {
 					s.logger.Errorf("failed to reply to RTT probe: %v", err)
 					s.Restart()
 					return
