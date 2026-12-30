@@ -141,6 +141,63 @@ func TestPeerCoordinatorRequiresAnAuthenticatedPeerSession(t *testing.T) {
 	}
 }
 
+func TestPeerCoordinatorRollbackPreservesLocalChanges(t *testing.T) {
+	manager := peerTestManager(t, 2, 5*time.Second, 30*time.Second, 30*time.Second)
+	coordinator := manager.PeerCoordinator()
+	coordinator.Attach(func([]byte) error { return nil })
+
+	id := "abcdef0123456789abcdef0123456789"
+	before := manager.Snapshot().Values
+	proposed := peerValues(before)
+	proposed.KeepAlive = int64(90 * time.Second)
+	prepare, err := encodePeerMessage(PeerMessage{Kind: "prepare", ID: id, Values: proposed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.HandleMessage(prepare); err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+
+	// A local adaptive-controller update between prepare and commit must not
+	// invalidate shared values or be overwritten by the peer commit.
+	local := manager.Snapshot().Values
+	local.PoolTarget = 8
+	local.RetryInterval = 9 * time.Second
+	if _, err := manager.UpdateValues(local); err != nil {
+		t.Fatal(err)
+	}
+	commit, err := encodePeerMessage(PeerMessage{Kind: "commit", ID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.HandleMessage(commit); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	committed := manager.Snapshot().Values
+	if committed.KeepAlive != 90*time.Second || committed.PoolTarget != 8 || committed.RetryInterval != 9*time.Second {
+		t.Fatalf("commit did not preserve local values: %+v", committed)
+	}
+
+	// A later local change must also survive a peer abort.
+	local = manager.Snapshot().Values
+	local.PoolTarget = 12
+	local.RetryInterval = 11 * time.Second
+	if _, err := manager.UpdateValues(local); err != nil {
+		t.Fatal(err)
+	}
+	abort, err := encodePeerMessage(PeerMessage{Kind: "abort", ID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.HandleMessage(abort); err != nil {
+		t.Fatalf("abort: %v", err)
+	}
+	rolledBack := manager.Snapshot().Values
+	if rolledBack.KeepAlive != before.KeepAlive || rolledBack.PoolTarget != 12 || rolledBack.RetryInterval != 11*time.Second {
+		t.Fatalf("rollback did not restore shared values while preserving local updates: %+v", rolledBack)
+	}
+}
+
 func TestPeerCoordinatorAbortRollsBackProvisionalCommit(t *testing.T) {
 	manager := peerTestManager(t, 2, 5*time.Second, 30*time.Second, 30*time.Second)
 	coordinator := manager.PeerCoordinator()
