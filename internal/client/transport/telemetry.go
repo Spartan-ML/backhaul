@@ -45,9 +45,9 @@ func beginDialTelemetry(manager *runtimecfg.Manager, gates ...*recoveryGate) (ma
 			if collector != nil {
 				collector.RecordDialFailure()
 			}
-			if gate != nil {
-				gate.recordFailure(time.Now(), manager)
-			}
+		}
+		if gate != nil {
+			gate.recordFailure(time.Now(), manager)
 		}
 	}
 }
