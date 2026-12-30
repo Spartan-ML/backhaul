@@ -435,7 +435,7 @@ func (s *TcpMuxTransport) channelHandler() {
 			if message.Code == utils.SG_RuntimeUpdate {
 				if s.config.RuntimeSettings == nil {
 					s.logger.Warn("received peer runtime update without runtime settings")
-				} else if err := s.config.RuntimeSettings.PeerCoordinator().HandleMessage(message.Payload); err != nil {
+				} else if err := s.config.RuntimeSettings.PeerCoordinator().HandleMessageForSession(message.Payload, peerSession); err != nil {
 					s.logger.Warnf("peer runtime update rejected: %v", err)
 				}
 
