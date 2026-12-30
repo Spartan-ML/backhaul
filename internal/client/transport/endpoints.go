@@ -11,7 +11,6 @@ import (
 type EndpointSelector struct {
 	mu        sync.Mutex
 	endpoints []endpointHealth
-	next      int
 }
 
 type endpointHealth struct {
@@ -60,7 +59,7 @@ func (s *EndpointSelector) Select() (string, bool) {
 	}
 
 	for offset := 0; offset < len(s.endpoints); offset++ {
-		index := (s.next + offset) % len(s.endpoints)
+		index := offset
 		endpoint := &s.endpoints[index]
 		if endpoint.probing || (!endpoint.retryAt.IsZero() && now.Before(endpoint.retryAt)) {
 			continue
@@ -68,7 +67,6 @@ func (s *EndpointSelector) Select() (string, bool) {
 		if endpoint.failures > 0 {
 			endpoint.probing = true
 		}
-		s.next = (index + 1) % len(s.endpoints)
 		return endpoint.address, true
 	}
 	return "", false
@@ -126,4 +124,11 @@ func (s *EndpointSelector) Addresses() []string {
 		addresses[i] = s.endpoints[i].address
 	}
 	return addresses
+}
+
+func selectEndpoint(primary string, selector *EndpointSelector) (string, bool) {
+	if selector == nil {
+		return primary, primary != ""
+	}
+	return selector.Select()
 }
