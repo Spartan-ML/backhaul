@@ -178,7 +178,7 @@ func (c *WsTransport) restartControlChannel(expected *websocket.Conn) {
 	c.controlReconnectMu.Unlock()
 
 	_ = current.Close()
-	c.logger.Warn("control channel lost; reconnecting without restarting the tunnel pool")
+	c.logger.WithFields(logrus.Fields{"event":"control_channel_lost","transport":"WS"}).Warn("control channel lost; reconnecting without restarting the tunnel pool")
 	c.launch(c.channelDialer)
 }
 
@@ -248,7 +248,7 @@ func (c *WsTransport) channelDialer() {
 			c.controlReconnectPending = false
 			c.controlReconnectMu.Unlock()
 			context.AfterFunc(c.ctx, func() { _ = tunnelWSConn.Close() })
-			c.logger.Info("control channel established successfully")
+			c.logger.WithFields(logrus.Fields{"event":"control_channel_recovered","transport":"WS"}).Info("control channel established successfully")
 
 			c.config.TunnelStatus = fmt.Sprintf("Connected (%s)", c.config.Mode)
 			c.usageMonitor.SetTunnelStatus(fmt.Sprintf("Connected (%s)", c.config.Mode))
@@ -331,7 +331,7 @@ func (c *WsTransport) poolMaintainer() {
 				if _, changed, err := controller.Observe(telemetry); err != nil {
 					c.logger.Warnf("adaptive runtime controller rejected telemetry: %v", err)
 				} else if changed {
-					c.logger.Debug("adaptive runtime controller updated transport settings")
+					c.logger.WithFields(logrus.Fields{"event":"adaptive_settings_updated","transport":"WS","runtime_revision":c.config.RuntimeSettings.Snapshot().Revision}).Info("adaptive runtime controller updated transport settings")
 				}
 				continue
 			}
@@ -505,7 +505,7 @@ func (c *WsTransport) tunnelDialer() {
 		c.logger.Debug("no healthy remote endpoint is currently eligible")
 		return
 	}
-	markDialSuccess, recordDialFailure := beginDialTelemetry(c.config.RuntimeSettings, &c.recovery)
+	markDialSuccess, recordDialFailure := beginDialTelemetry(c.config.RuntimeSettings, &c.recovery, c.logger, "WS")
 	defer recordDialFailure()
 	endpointEstablished := false
 	defer func() {
