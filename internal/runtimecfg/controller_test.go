@@ -53,6 +53,45 @@ func TestControllerUsesThroughputProfileAndRespectsPoolMaximum(t *testing.T) {
 	}
 }
 
+func TestControllerUsesThroughputThresholdInBitsPerSecond(t *testing.T) {
+	policy := testPolicy()
+	policy.Profile = ProfileThroughput
+	policy.MaxPoolTarget = 12
+	values := testValues()
+	values.PoolTarget = 10
+	manager, err := NewManager(policy, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller := NewController(manager)
+	now := time.Unix(600, 0)
+
+	// 20 Mbps is above the old numeric threshold but below 10 MiB/s.
+	lowThroughput := Telemetry{
+		ConnectionDemand: 6, DemandValid: true,
+		ThroughputBPS: 20 << 20, ThroughputValid: true,
+	}
+	for i := 0; i < 3; i++ {
+		if _, _, err := controller.ObserveAt(lowThroughput, now.Add(time.Duration(i)*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := manager.Snapshot().Values.PoolTarget; got != 10 {
+		t.Fatalf("pool target at 20 Mbps = %d, want unchanged target 10", got)
+	}
+
+	highThroughput := lowThroughput
+	highThroughput.ThroughputBPS = 80 << 20 // 10 MiB/s
+	for i := 0; i < 3; i++ {
+		if _, _, err := controller.ObserveAt(highThroughput, now.Add(time.Duration(i+3)*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := manager.Snapshot().Values.PoolTarget; got != 12 {
+		t.Fatalf("pool target at 10 MiB/s = %d, want increased target 12", got)
+	}
+}
+
 func TestControllerReducesPoolAndBacksOffOnRepeatedFailures(t *testing.T) {
 	manager := controllerManager(t, ProfileBalanced, 8, 0)
 	controller := NewController(manager)
