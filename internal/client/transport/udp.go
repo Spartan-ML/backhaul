@@ -211,6 +211,9 @@ func (c *UdpTransport) channelDialer() {
 
 			// Set a read deadline for the token response
 			if err := tunnelTCPConn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+				if c.config.EndpointSelector != nil {
+					c.config.EndpointSelector.MarkFailure(endpoint)
+				}
 				c.logger.Errorf("failed to set read deadline: %v", err)
 				_ = tunnelTCPConn.Close()
 				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
@@ -238,6 +241,9 @@ func (c *UdpTransport) channelDialer() {
 			}
 			// Resetting the deadline (removes any existing deadline)
 			if err := tunnelTCPConn.SetReadDeadline(time.Time{}); err != nil {
+				if c.config.EndpointSelector != nil {
+					c.config.EndpointSelector.MarkFailure(endpoint)
+				}
 				c.logger.Errorf("failed to clear control channel read deadline: %v", err)
 				_ = tunnelTCPConn.Close()
 				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
