@@ -302,6 +302,41 @@ func TestControllerHonorsCooldownAndDisabledPolicy(t *testing.T) {
 	}
 }
 
+func TestControllerRecoversRetryIntervalAfterSustainedHealthySamples(t *testing.T) {
+	policy := testPolicy()
+	policy.Cooldown = 0
+	values := testValues()
+	values.RetryInterval = 2 * time.Second
+	manager, err := NewManager(policy, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller := NewController(manager)
+	sample := healthyTelemetry(2, 0.5)
+	now := time.Unix(650, 0)
+
+	for i := 0; i < healthySamplesToRecover-1; i++ {
+		updated, changed, err := controller.ObserveAt(sample, now.Add(time.Duration(i)*10*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if changed || updated.Values.RetryInterval != values.RetryInterval {
+			t.Fatalf("retry interval recovered before sufficient healthy samples: %#v", updated)
+		}
+	}
+
+	updated, changed, err := controller.ObserveAt(sample, now.Add(time.Duration(healthySamplesToRecover-1)*10*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed || updated.Values.RetryInterval >= values.RetryInterval {
+		t.Fatalf("sustained healthy samples did not recover retry interval: %#v", updated)
+	}
+	if updated.Values.PoolTarget != values.PoolTarget {
+		t.Fatalf("healthy recovery unexpectedly changed pool target: %d", updated.Values.PoolTarget)
+	}
+}
+
 func TestControllerTreatsCounterResetAsNewBaseline(t *testing.T) {
 	manager := controllerManager(t, ProfileBalanced, 8, 0)
 	controller := NewController(manager)
