@@ -37,6 +37,7 @@ type WsTransport struct {
 	usageMonitor    *web.Usage
 	poolConnections int32
 	poolSlotsInUse  int32
+	recovery        recoveryGate
 	loadConnections int32
 	controlFlow     chan struct{}
 }
@@ -244,7 +245,7 @@ func (c *WsTransport) poolMaintainer() {
 					c.logger.Infof("runtime pool target retry applied: %d -> %d", previous, newPoolSize)
 				}
 			}
-			if replenished := replenishPool(newPoolSize, &c.poolSlotsInUse, c.launchTunnelDialer); replenished > 0 {
+			if replenished := replenishPoolWithRecovery(newPoolSize, &c.poolSlotsInUse, c.launchTunnelDialer, &c.recovery, manager, time.Now()); replenished > 0 {
 				c.logger.Warnf("replenished %d tunnel connection(s) after worker exit; pool target: %d", replenished, newPoolSize)
 			}
 			atomic.AddInt32(&poolConnectionsSum, atomic.LoadInt32(&c.poolConnections))
@@ -406,7 +407,7 @@ func (c *WsTransport) channelHandler() {
 }
 
 func (c *WsTransport) tunnelDialer() {
-	markDialSuccess, recordDialFailure := beginDialTelemetry(c.config.RuntimeSettings)
+	markDialSuccess, recordDialFailure := beginDialTelemetry(c.config.RuntimeSettings, &c.recovery)
 	defer recordDialFailure()
 	c.logger.Debugf("initiating new websocket tunnel connection to address %s", c.config.RemoteAddr)
 
