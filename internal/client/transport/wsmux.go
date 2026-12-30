@@ -22,6 +22,9 @@ import (
 )
 
 type WsMuxTransport struct {
+	poolMaintainerOnce sync.Once
+	controlReconnectMu sync.Mutex
+	controlReconnectPending bool
 	controlEndpoint string
 	config          *WsMuxConfig
 	smuxConfig      *smux.Config
@@ -131,6 +134,10 @@ func (c *WsMuxTransport) Start() {
 		c.restartMutex.Unlock()
 
 		c.controlChannel = nil
+		c.poolMaintainerOnce = sync.Once{}
+		c.controlReconnectMu.Lock()
+		c.controlReconnectPending = false
+		c.controlReconnectMu.Unlock()
 		c.poolConnections = 0
 		c.poolSlotsInUse = 0
 		c.loadConnections = 0
@@ -159,16 +166,34 @@ func (c *WsMuxTransport) Start() {
 }
 
 func (c *WsMuxTransport) Restart() {
-	if c.ctx.Err() == nil && c.config.EndpointSelector != nil && c.controlEndpoint != "" {
+	c.restartControlChannel(c.controlChannel)
+}
+
+func (c *WsMuxTransport) restartControlChannel(expected *websocket.Conn) {
+	if c.ctx == nil || c.ctx.Err() != nil || c.parentctx.Err() != nil {
+		return
+	}
+	c.controlReconnectMu.Lock()
+	if c.controlReconnectPending || expected == nil || expected != c.controlChannel {
+		c.controlReconnectMu.Unlock()
+		return
+	}
+	c.controlReconnectPending = true
+	if c.config.EndpointSelector != nil && c.controlEndpoint != "" {
 		c.config.EndpointSelector.MarkFailure(c.controlEndpoint)
 	}
+	current := c.controlChannel
+	c.controlReconnectMu.Unlock()
 
-	c.restartMutex.Lock()
-	cancel := c.cancel
-	c.restartMutex.Unlock()
-	if cancel != nil {
-		cancel()
-	}
+	_ = current.Close()
+	c.logger.Warn("control channel lost; reconnecting without restarting the tunnel pool")
+	c.launch(c.channelDialer)
+}
+
+func (c *WsMuxTransport) startPoolMaintainer() {
+	c.poolMaintainerOnce.Do(func() {
+		c.launch(c.poolMaintainer)
+	})
 }
 
 func (c *WsMuxTransport) channelDialer() {
@@ -226,6 +251,9 @@ func (c *WsMuxTransport) channelDialer() {
 			}
 			network.SetWebSocketReadLimit(tunnelWSConn, "/channel")
 			c.controlChannel = tunnelWSConn
+			c.controlReconnectMu.Lock()
+			c.controlReconnectPending = false
+			c.controlReconnectMu.Unlock()
 			c.controlEndpoint = endpoint
 			// Keep the callback active for the full lifetime of the control channel.
 			closeWhenContextDone(c.ctx, tunnelWSConn)
@@ -234,7 +262,7 @@ func (c *WsMuxTransport) channelDialer() {
 			c.config.TunnelStatus = fmt.Sprintf("Connected (%s)", c.config.Mode)
 			c.usageMonitor.SetTunnelStatus(fmt.Sprintf("Connected (%s)", c.config.Mode))
 
-			c.launch(c.poolMaintainer)
+			c.startPoolMaintainer()
 			c.launch(c.channelHandler)
 
 			return
@@ -332,21 +360,26 @@ func (c *WsMuxTransport) poolMaintainer() {
 }
 
 func (c *WsMuxTransport) channelHandler() {
+	controlChannel := controlChannel
+	if controlChannel == nil {
+		return
+	}
 	detachPeer := func() {}
 	defer func() { detachPeer() }()
 	if manager := c.config.RuntimeSettings; manager != nil && c.peerProtocolVersion > 0 {
 		coordinator := manager.PeerCoordinator()
 		detachPeer = coordinator.AttachWithCapabilities(func(payload []byte) error {
-			return utils.SendWebSocketControlPayloadLocked(&c.controlWriteMu, c.controlChannel, websocket.BinaryMessage, utils.SG_RuntimeUpdate, payload)
+			return utils.SendWebSocketControlPayloadLocked(&c.controlWriteMu, controlChannel, websocket.BinaryMessage, utils.SG_RuntimeUpdate, payload)
 		}, runtimecfg.PeerCapabilities{ProtocolVersion: c.peerProtocolVersion})
 		if err := coordinator.StartHandshake(); err != nil {
 			c.logger.Warnf("peer runtime capability handshake failed: %v", err)
-			c.Restart()
+			c.restartControlChannel(controlChannel)
 			return
 		}
 	}
 
 	msgChan := make(chan utils.ControlMessage, 1000)
+	controlDone := make(chan struct{})
 
 	rttTicker := time.NewTicker(10 * time.Second)
 	defer rttTicker.Stop()
@@ -354,22 +387,26 @@ func (c *WsMuxTransport) channelHandler() {
 
 	// Goroutine to handle the blocking ReceiveBinaryString
 	c.launch(func() {
+		defer close(controlDone)
 		for {
 			select {
-			case <-c.ctx.Done():
+			case <-controlDone:
+			return
+
+		case <-c.ctx.Done():
 				return
 
 			default:
-				_, frame, err := c.controlChannel.ReadMessage()
+				_, frame, err := controlChannel.ReadMessage()
 				if err != nil {
 						c.logger.Error("failed to read from channel connection. ", err)
-						c.Restart()
+						c.restartControlChannel(controlChannel)
 					return
 				}
 				msg, parseErr := utils.ParseWebSocketControlMessage(frame)
 				if parseErr != nil {
 					c.logger.Warnf("invalid control message: %v", parseErr)
-					c.Restart()
+					c.restartControlChannel(controlChannel)
 					return
 				}
 				select {
@@ -384,7 +421,7 @@ func (c *WsMuxTransport) channelHandler() {
 	for {
 		select {
 		case <-c.ctx.Done():
-			_ = utils.SendWebSocketControlByteLocked(&c.controlWriteMu, c.controlChannel, websocket.BinaryMessage, utils.SG_Closed)
+			_ = utils.SendWebSocketControlByteLocked(&c.controlWriteMu, controlChannel, websocket.BinaryMessage, utils.SG_Closed)
 			return
 
 		case <-rttTicker.C:
@@ -399,13 +436,13 @@ func (c *WsMuxTransport) channelHandler() {
 			}
 			c.config.RuntimeSettings.Telemetry().RecordRTTProbeAttempt()
 			pendingRTT = time.Now()
-			err := utils.SendWebSocketControlByteLocked(&c.controlWriteMu, c.controlChannel, websocket.BinaryMessage, utils.SG_RTT)
+			err := utils.SendWebSocketControlByteLocked(&c.controlWriteMu, controlChannel, websocket.BinaryMessage, utils.SG_RTT)
 			if err != nil {
 				if c.config.RuntimeSettings != nil {
 					c.config.RuntimeSettings.Telemetry().RecordRTTProbeFailure()
 				}
 				c.logger.Errorf("failed to send RTT probe: %v", err)
-				c.Restart()
+				c.restartControlChannel(controlChannel)
 				return
 			}
 
@@ -435,17 +472,17 @@ func (c *WsMuxTransport) channelHandler() {
 					pendingRTT = time.Time{}
 				} else {
 					// Older peers may still initiate the legacy server-side RTT probe.
-					err := utils.SendWebSocketControlByteLocked(&c.controlWriteMu, c.controlChannel, websocket.BinaryMessage, utils.SG_RTT)
+					err := utils.SendWebSocketControlByteLocked(&c.controlWriteMu, controlChannel, websocket.BinaryMessage, utils.SG_RTT)
 					if err != nil {
 						c.logger.Errorf("failed to echo legacy RTT probe: %v", err)
-						c.Restart()
+						c.restartControlChannel(controlChannel)
 						return
 					}
 				}
 
 			default:
 				c.logger.Errorf("unexpected response from control channel: %v", msg)
-				c.Restart()
+				c.restartControlChannel(controlChannel)
 				return
 			}
 
