@@ -213,7 +213,7 @@ func (c *WsTransport) channelDialer() {
 			tunnelWSConn, response, err := network.WebSocketDialerWithResponse(c.ctx, endpoint, c.config.EdgeIP, "/channel", c.config.DialTimeOut, values.KeepAlive, true, c.config.Token, c.config.Mode, 3, values.SocketReceiveBuffer, values.SocketSendBuffer, values.MSS, c.config.TLSConfig)
 			if err != nil {
 				if c.config.EndpointSelector != nil {
-					c.config.EndpointSelector.CompleteFailure(endpointAttempt, time.Now())
+					c.config.EndpointSelector.CompleteFailure(endpointAttempt, time.Now(), c.config.RuntimeSettings)
 				}
 				c.logger.Errorf("control channel dialer: %v", err)
 				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
@@ -505,7 +505,7 @@ func (c *WsTransport) tunnelDialer() {
 	defer func() {
 		if !endpointEstablished && c.config.EndpointSelector != nil {
 			if c.ctx.Err() == nil {
-				c.config.EndpointSelector.CompleteFailure(endpointAttempt, time.Now())
+				c.config.EndpointSelector.CompleteFailure(endpointAttempt, time.Now(), c.config.RuntimeSettings)
 			} else {
 				c.config.EndpointSelector.ReleaseAttempt(endpointAttempt)
 			}
