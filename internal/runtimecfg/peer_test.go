@@ -163,7 +163,287 @@ func TestPeerCoordinatorPreservesAdaptiveLocalChangesDuringApply(t *testing.T) {
 	}
 }
 
+func TestPeerCoordinatorRetriesLostCapabilityAcknowledgement(t *testing.T) {
+	client := peerTestManager(t, 4, 3*time.Second, 30*time.Second, 30*time.Second)
+	server := peerTestManager(t, 2, 5*time.Second, 45*time.Second, 30*time.Second)
+	clientPeer := client.PeerCoordinator()
+	serverPeer := server.PeerCoordinator()
+	droppedHelloAck := false
+
+	clientPeer.Attach(func(payload []byte) error {
+		return serverPeer.HandleMessage(payload)
+	})
+	serverPeer.Attach(func(payload []byte) error {
+		message, err := decodePeerMessage(payload)
+		if err != nil {
+			return err
+		}
+		if message.Kind == "hello-ack" && !droppedHelloAck {
+			droppedHelloAck = true
+			return nil
+		}
+		return clientPeer.HandleMessage(payload)
+	})
+	if err := clientPeer.StartHandshake(); err != nil {
+		t.Fatalf("start initial capability handshake: %v", err)
+	}
+	if clientPeer.Connected() {
+		t.Fatal("client became ready despite the dropped acknowledgement")
+	}
+
+	next := client.Snapshot().Values
+	next.KeepAlive = 60 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := client.ApplyPeerValues(ctx, next); err != nil {
+		t.Fatalf("peer update did not recover from the lost capability acknowledgement: %v", err)
+	}
+	if !clientPeer.Connected() || !serverPeer.Connected() {
+		t.Fatal("peer coordinators did not recover capability readiness")
+	}
+}
+
 func TestPeerCoordinatorRetriesAmbiguousConfirmationWrite(t *testing.T) {
+	client := peerTestManager(t, 4, 3*time.Second, 30*time.Second, 30*time.Second)
+	server := peerTestManager(t, 2, 5*time.Second, 45*time.Second, 30*time.Second)
+	clientPeer := client.PeerCoordinator()
+	serverPeer := server.PeerCoordinator()
+	var failFinalizedResponse bool
+
+	clientPeer.Attach(func(payload []byte) error {
+		return serverPeer.HandleMessage(payload)
+	})
+	serverPeer.Attach(func(payload []byte) error {
+		message, err := decodePeerMessage(payload)
+		if err != nil {
+			return err
+		}
+		if err := clientPeer.HandleMessage(payload); err != nil {
+			return err
+		}
+		if message.Kind == "finalized" && !failFinalizedResponse {
+			failFinalizedResponse = true
+			return errors.New("simulated write error after delivering finalized acknowledgement")
+		}
+		return nil
+	})
+	if err := clientPeer.StartHandshake(); err != nil {
+		t.Fatalf("start peer capability handshake: %v", err)
+	}
+
+	next := client.Snapshot().Values
+	next.KeepAlive = 75 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := client.ApplyPeerValues(ctx, next); err != nil {
+		t.Fatalf("peer update should succeed after idempotent confirmation retry: %v", err)
+	}
+	if client.Snapshot().Values.KeepAlive != 75*time.Second ||
+		server.Snapshot().Values.KeepAlive != 75*time.Second {
+		t.Fatal("ambiguous confirmation handling split the peer runtime settings")
+	}
+}
+
+func TestPeerCoordinatorRequiresCapabilityHandshakeBeforeApplying(t *testing.T) {
+	left := peerTestManager(t, 4, 3*time.Second, 30*time.Second, 30*time.Second)
+	right := peerTestManager(t, 4, 3*time.Second, 30*time.Second, 30*time.Second)
+	leftPeer := left.PeerCoordinator()
+	rightPeer := right.PeerCoordinator()
+	leftPeer.Attach(func(payload []byte) error { return rightPeer.HandleMessage(payload) })
+	rightPeer.Attach(func(payload []byte) error { return leftPeer.HandleMessage(payload) })
+
+	if leftPeer.Connected() || rightPeer.Connected() {
+		t.Fatal("peer coordinators became ready before capability negotiation")
+	}
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		_ = leftPeer.StartHandshake()
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	next := left.Snapshot().Values
+	next.KeepAlive = 45 * time.Second
+	if err := left.ApplyPeerValues(ctx, next); err != nil {
+		t.Fatalf("apply after delayed capability handshake: %v", err)
+	}
+	if !leftPeer.Connected() || !rightPeer.Connected() {
+		t.Fatal("peer coordinators did not become ready after reciprocal capability acknowledgement")
+	}
+}
+
+func TestPeerCoordinatorRequiresAnAuthenticatedPeerSession(t *testing.T) {
+	manager := peerTestManager(t, 8, 3*time.Second, 30*time.Second, 30*time.Second)
+	next := manager.Snapshot().Values
+	next.KeepAlive = 60 * time.Second
+	err := manager.ApplyPeerValues(context.Background(), next)
+	if !errors.Is(err, ErrPeerUnavailable) {
+		t.Fatalf("error = %v, want %v", err, ErrPeerUnavailable)
+	}
+	if manager.Snapshot().Values.KeepAlive != 30*time.Second {
+		t.Fatal("values changed without a peer session")
+	}
+}
+
+func TestPeerCoordinatorRollbackPreservesLocalChanges(t *testing.T) {
+	manager := peerTestManager(t, 2, 5*time.Second, 30*time.Second, 30*time.Second)
+	coordinator := manager.PeerCoordinator()
+	coordinator.Attach(func([]byte) error { return nil })
+	markPeerReadyForTest(t, coordinator)
+
+	id := "abcdef0123456789abcdef0123456789"
+	before := manager.Snapshot().Values
+	proposed := peerValues(before)
+	proposed.KeepAlive = int64(90 * time.Second)
+	prepare, err := encodePeerMessage(PeerMessage{Kind: "prepare", ID: id, Values: proposed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.HandleMessage(prepare); err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+
+	// A local adaptive-controller update between prepare and commit must not
+	// invalidate shared values or be overwritten by the peer commit.
+	local := manager.Snapshot().Values
+	local.PoolTarget = 8
+	local.RetryInterval = 9 * time.Second
+	if _, err := manager.UpdateValues(local); err != nil {
+		t.Fatal(err)
+	}
+	commit, err := encodePeerMessage(PeerMessage{Kind: "commit", ID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.HandleMessage(commit); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	committed := manager.Snapshot().Values
+	if committed.KeepAlive != 90*time.Second || committed.PoolTarget != 8 || committed.RetryInterval != 9*time.Second {
+		t.Fatalf("commit did not preserve local values: %+v", committed)
+	}
+
+	// A later local change must also survive a peer abort.
+	local = manager.Snapshot().Values
+	local.PoolTarget = 12
+	local.RetryInterval = 11 * time.Second
+	if _, err := manager.UpdateValues(local); err != nil {
+		t.Fatal(err)
+	}
+	abort, err := encodePeerMessage(PeerMessage{Kind: "abort", ID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.HandleMessage(abort); err != nil {
+		t.Fatalf("abort: %v", err)
+	}
+	rolledBack := manager.Snapshot().Values
+	if rolledBack.KeepAlive != before.KeepAlive || rolledBack.PoolTarget != 12 || rolledBack.RetryInterval != 11*time.Second {
+		t.Fatalf("rollback did not restore shared values while preserving local updates: %+v", rolledBack)
+	}
+}
+
+func TestPeerCoordinatorDisconnectRollsBackProvisionalCommit(t *testing.T) {
+	manager := peerTestManager(t, 2, 5*time.Second, 30*time.Second, 30*time.Second)
+	coordinator := manager.PeerCoordinator()
+	detach := coordinator.Attach(func([]byte) error { return nil })
+	markPeerReadyForTest(t, coordinator)
+
+	before := manager.Snapshot().Values
+	next := peerValues(before)
+	next.KeepAlive = int64(90 * time.Second)
+	id := "1123456789abcdef0123456789abcdef"
+
+	prepare, err := encodePeerMessage(PeerMessage{Kind: "prepare", ID: id, Values: next})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.HandleMessage(prepare); err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	commit, err := encodePeerMessage(PeerMessage{Kind: "commit", ID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.HandleMessage(commit); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	if manager.Snapshot().Values.KeepAlive != 90*time.Second {
+		t.Fatal("provisional commit was not applied")
+	}
+
+	detach()
+	if manager.Snapshot().Values != before {
+		t.Fatalf("disconnect did not rollback provisional values: %+v", manager.Snapshot().Values)
+	}
+}
+
+func TestPeerCoordinatorAbortRollsBackProvisionalCommit(t *testing.T) {
+	manager := peerTestManager(t, 2, 5*time.Second, 30*time.Second, 30*time.Second)
+	coordinator := manager.PeerCoordinator()
+	coordinator.Attach(func([]byte) error { return nil })
+	markPeerReadyForTest(t, coordinator)
+
+	id := "0123456789abcdef0123456789abcdef"
+	before := manager.Snapshot().Values
+	next := peerValues(before)
+	next.KeepAlive = int64(90 * time.Second)
+	prepare, err := encodePeerMessage(PeerMessage{Kind: "prepare", ID: id, Values: next})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.HandleMessage(prepare); err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	commit, err := encodePeerMessage(PeerMessage{Kind: "commit", ID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.HandleMessage(commit); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	if manager.Snapshot().Values.KeepAlive != 90*time.Second {
+		t.Fatal("provisional commit was not applied")
+	}
+	abort, err := encodePeerMessage(PeerMessage{Kind: "abort", ID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.HandleMessage(abort); err != nil {
+		t.Fatalf("abort: %v", err)
+	}
+	if manager.Snapshot().Values != before {
+		t.Fatalf("rollback values = %+v, want %+v", manager.Snapshot().Values, before)
+	}
+}
+(t *testing.T) {
+	left := peerTestManager(t, 4, 3*time.Second, 30*time.Second, 30*time.Second)
+	right := peerTestManager(t, 4, 3*time.Second, 30*time.Second, 30*time.Second)
+	leftPeer := left.PeerCoordinator()
+	rightPeer := right.PeerCoordinator()
+	leftPeer.Attach(func(payload []byte) error { return rightPeer.HandleMessage(payload) })
+	rightPeer.Attach(func(payload []byte) error { return leftPeer.HandleMessage(payload) })
+
+	if leftPeer.Connected() || rightPeer.Connected() {
+		t.Fatal("peer coordinators became ready before capability negotiation")
+	}
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		_ = leftPeer.StartHandshake()
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	next := left.Snapshot().Values
+	next.KeepAlive = 45 * time.Second
+	if err := left.ApplyPeerValues(ctx, next); err != nil {
+		t.Fatalf("apply after delayed capability handshake: %v", err)
+	}
+	if !leftPeer.Connected() || !rightPeer.Connected() {
+		t.Fatal("peer coordinators did not become ready after reciprocal capability acknowledgement")
+	}
+}
+(t *testing.T) {
 	client := peerTestManager(t, 4, 3*time.Second, 30*time.Second, 30*time.Second)
 	server := peerTestManager(t, 2, 5*time.Second, 45*time.Second, 30*time.Second)
 	clientPeer := client.PeerCoordinator()
