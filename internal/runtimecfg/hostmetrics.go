@@ -1,5 +1,14 @@
 package runtimecfg
 
+import (
+	"math"
+	"sync"
+
+	gopsutilcpu "github.com/shirou/gopsutil/v4/cpu"
+	gopsutilmem "github.com/shirou/gopsutil/v4/mem"
+	gopsutilnet "github.com/shirou/gopsutil/v4/net"
+)
+
 type HostMetrics struct {
 	HostCPUPercent        float64
 	HostCPUValid          bool
@@ -13,14 +22,6 @@ type HostMetrics struct {
 	InterfacePackets      uint64
 }
 
-import (
-	"math"
-	"sync"
-
-	gopsutilcpu "github.com/shirou/gopsutil/v4/cpu"
-	gopsutilmem "github.com/shirou/gopsutil/v4/mem"
-	gopsutilnet "github.com/shirou/gopsutil/v4/net"
-)
 
 type hostNetworkCounters struct {
 	tcpRetransmits uint64
@@ -132,7 +133,7 @@ func readInterfaceHostCounters() (hostNetworkCounters, bool) {
 	for _, counter := range counters {
 		dropCount := counter.Dropin + counter.Dropout
 		packetCount := counter.PacketsRecv + counter.PacketsSent
-		if ^uint64(0)-drops < dropCount || math.MaxUint64-packets < packetCount {
+		if ^uint64(0)-drops < dropCount || ^uint64(0)-packets < packetCount {
 			return hostNetworkCounters{}, false
 		}
 		drops += dropCount
