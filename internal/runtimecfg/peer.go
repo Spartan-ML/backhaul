@@ -74,11 +74,21 @@ func newPeerCoordinator(manager *Manager) *PeerCoordinator {
 
 // Attach binds peer coordination to the already authenticated control channel.
 // The returned function detaches only the session it was created for.
+func (c *PeerCoordinator) failWaitingLocked(reason string) {
+	for id, responses := range c.waiting {
+		select {
+		case responses <- PeerMessage{Kind: "rejected", ID: id, Error: reason}:
+		default:
+		}
+	}
+}
+
 func (c *PeerCoordinator) Attach(send func([]byte) error) func() {
 	if c == nil || send == nil {
 		return func() {}
 	}
 	c.mu.Lock()
+	c.failWaitingLocked("peer control channel changed")
 	if c.readyCh != nil {
 		close(c.readyCh)
 	}
@@ -91,6 +101,7 @@ func (c *PeerCoordinator) Attach(send func([]byte) error) func() {
 	return func() {
 		c.mu.Lock()
 		if c.session == session {
+			c.failWaitingLocked("peer control channel disconnected")
 			c.send = nil
 			c.ready = false
 			if c.readyCh != nil {
