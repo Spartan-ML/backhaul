@@ -173,7 +173,7 @@ func (c *TcpMuxTransport) channelDialer() {
 			rawConn, err := network.TcpDialer(c.ctx, c.config.RemoteAddr, "", c.config.DialTimeOut, values.KeepAlive, true, 3, 0, 0, 0)
 			if err != nil {
 				c.logger.Errorf("channel dialer: %v", err)
-				if !network.SleepContext(c.ctx, values.RetryInterval) {
+				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
 					return
 				}
 				continue
@@ -181,7 +181,7 @@ func (c *TcpMuxTransport) channelDialer() {
 			tunnelConn, err := security.ClientTLSConn(c.ctx, rawConn, c.config.TLSConfig)
 			if err != nil {
 				c.logger.Errorf("secure control channel handshake failed: %v", err)
-				if !network.SleepContext(c.ctx, values.RetryInterval) {
+				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
 					return
 				}
 				continue
@@ -192,7 +192,7 @@ func (c *TcpMuxTransport) channelDialer() {
 			if err != nil {
 				c.logger.Errorf("failed to send security token: %v", err)
 				_ = tunnelConn.Close()
-				if !network.SleepContext(c.ctx, values.RetryInterval) {
+				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
 					return
 				}
 				continue
@@ -202,7 +202,7 @@ func (c *TcpMuxTransport) channelDialer() {
 			if err := tunnelConn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
 				c.logger.Errorf("failed to set read deadline: %v", err)
 				_ = tunnelConn.Close()
-				if !network.SleepContext(c.ctx, values.RetryInterval) {
+				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
 					return
 				}
 				continue
@@ -216,7 +216,7 @@ func (c *TcpMuxTransport) channelDialer() {
 					c.logger.Errorf("failed to receive control channel response: %v", err)
 				}
 				tunnelConn.Close() // Close connection on error or timeout
-				if !network.SleepContext(c.ctx, values.RetryInterval) {
+				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
 					return
 				}
 				continue
@@ -225,7 +225,7 @@ func (c *TcpMuxTransport) channelDialer() {
 			if err := tunnelConn.SetReadDeadline(time.Time{}); err != nil {
 				c.logger.Errorf("failed to clear control channel read deadline: %v", err)
 				_ = tunnelConn.Close()
-				if !network.SleepContext(c.ctx, values.RetryInterval) {
+				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
 					return
 				}
 				continue
@@ -248,7 +248,7 @@ func (c *TcpMuxTransport) channelDialer() {
 			} else {
 				c.logger.Error("invalid authentication token received; reconnecting")
 				tunnelConn.Close() // Close connection if the token is invalid
-				if !network.SleepContext(c.ctx, values.RetryInterval) {
+				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
 					return
 				}
 				continue
