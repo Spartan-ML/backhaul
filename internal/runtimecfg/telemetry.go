@@ -83,9 +83,6 @@ func (c *TelemetryCollector) AddActiveConnections(delta int) {
 	}
 }
 
-// SetConnectionDemand records the normalized remote connection-request demand
-// observed by the pool supervisor during its latest sampling window. Callers
-// provide the average request rate (requests per second), not a user count.
 // AddActiveStreams adjusts the number of currently active multiplexed streams.
 // Negative deltas are clamped so duplicate cleanup cannot underflow the gauge.
 func (c *TelemetryCollector) AddActiveStreams(delta int) {
@@ -112,6 +109,9 @@ func (c *TelemetryCollector) SetMultiplexed(enabled bool) {
 	}
 }
 
+// SetConnectionDemand records the normalized remote connection-request demand
+// observed by the pool supervisor during its latest sampling window. Callers
+// provide the average request rate (requests per second), not a user count.
 func (c *TelemetryCollector) SetConnectionDemand(demand float64) {
 	if c == nil {
 		return
@@ -173,7 +173,7 @@ func (c *TelemetryCollector) Snapshot(at time.Time) Telemetry {
 		at = time.Now()
 	}
 
-receivedBytes := c.bytesReceived.Load()
+	receivedBytes := c.bytesReceived.Load()
 	sentBytes := c.bytesSent.Load()
 	sample := Telemetry{
 		ActiveConnections: int(c.activeConnections.Load()),
