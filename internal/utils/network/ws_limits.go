@@ -2,13 +2,16 @@ package network
 
 import "github.com/gorilla/websocket"
 
-const MaxWebSocketMessageSize int64 = 2 * 1024 * 1024
+const (
+	MaxWebSocketMessageSize int64 = 2 * 1024 * 1024
+	MaxWebSocketControlSize int64 = 16*1024 + 1
+)
 
-// SetWebSocketReadLimit bounds control messages to one byte and tunnel data
-// messages to a bounded size compatible with the transport's framing.
+// SetWebSocketReadLimit bounds control messages, including versioned peer
+// runtime payloads, and tunnel data messages to their respective limits.
 func SetWebSocketReadLimit(conn *websocket.Conn, path string) {
 	if path == "/channel" {
-		conn.SetReadLimit(1)
+		conn.SetReadLimit(MaxWebSocketControlSize)
 		return
 	}
 	conn.SetReadLimit(MaxWebSocketMessageSize)
