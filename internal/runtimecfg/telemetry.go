@@ -72,8 +72,9 @@ func (c *TelemetryCollector) AddActiveConnections(delta int) {
 	}
 }
 
-// SetConnectionDemand records the rolling number of remote connection requests
-// observed by the pool supervisor during its latest sampling window.
+// SetConnectionDemand records the normalized remote connection-request demand
+// observed by the pool supervisor during its latest sampling window. Callers
+// provide the average request rate (requests per second), not a user count.
 func (c *TelemetryCollector) SetConnectionDemand(demand int) {
 	if c == nil {
 		return
