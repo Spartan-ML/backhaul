@@ -299,10 +299,7 @@ func (c *TcpTransport) poolMaintainer() {
 			atomic.StoreInt32(&poolConnectionsSum, 0)
 
 			if manager != nil && manager.Snapshot().Policy.Enabled {
-				telemetry := runtimecfg.Telemetry{
-					// loadConnections is the rolling demand signal; poolSlotsInUse is only a safety reservation count.
-					ActiveConnections: loadConnections,
-				}
+				telemetry := sampleTransportTelemetry(manager, loadConnections)
 				if _, changed, err := controller.Observe(telemetry); err != nil {
 					c.logger.Warnf("adaptive runtime controller rejected telemetry: %v", err)
 				} else if changed {
@@ -397,6 +394,8 @@ func (c *TcpTransport) channelHandler() {
 
 // Dialing to the tunnel server, chained functions, without retry
 func (c *TcpTransport) tunnelDialer() {
+	markDialSuccess, recordDialFailure := beginDialTelemetry(c.config.RuntimeSettings)
+	defer recordDialFailure()
 	c.logger.Debugf("initiating new connection to tunnel server at %s", c.config.RemoteAddr)
 
 	values := currentRuntimeValues(c.config.RuntimeSettings, runtimecfg.Values{KeepAlive: c.config.KeepAlive, SocketReceiveBuffer: c.config.SO_RCVBUF, SocketSendBuffer: c.config.SO_SNDBUF, MSS: c.config.MSS})
@@ -406,18 +405,20 @@ func (c *TcpTransport) tunnelDialer() {
 		c.logger.Error("tunnel server dialer: ", err)
 		return
 	}
-	tcpConn, err := security.ClientTLSConn(c.ctx, rawConn, c.config.TLSConfig)
+	meteredRawConn := runtimecfg.NewMeteredConn(rawConn, c.config.RuntimeSettings.Telemetry())
+		tcpConn, err := security.ClientTLSConn(c.ctx, rawConn, c.config.TLSConfig)
 	if err != nil {
 		c.logger.Errorf("secure tunnel handshake failed: %v", err)
 		return
 	}
+	markDialSuccess()
 	stopClose := context.AfterFunc(c.ctx, func() { _ = tcpConn.Close() })
 	defer stopClose()
 
 	// Track the established tunnel for its entire lifetime. Pool
 	// telemetry must not drop the connection while it is forwarding traffic.
-	atomic.AddInt32(&c.poolConnections, 1)
-	defer atomic.AddInt32(&c.poolConnections, -1)
+	updatePoolConnection(c.config.RuntimeSettings, &c.poolConnections, 1)
+	defer updatePoolConnection(c.config.RuntimeSettings, &c.poolConnections, -1)
 
 	// Attempt to receive the remote address from the tunnel server
 	remoteAddr, transport, err := utils.ReceiveBinaryTransportString(tcpConn)
