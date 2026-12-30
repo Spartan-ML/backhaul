@@ -1,17 +1,3 @@
-package network
-
-import (
-	"context"
-	"crypto/tls"
-	"fmt"
-	"net"
-	"net/http"
-	"time"
-
-	"github.com/gorilla/websocket"
-	"github.com/musix/backhaul/config"
-)
-
 func WebSocketDialer(
 	ctx context.Context,
 	addr string,
@@ -27,9 +13,42 @@ func WebSocketDialer(
 	soSndBuf int,
 	tlsConfig *tls.Config,
 ) (*websocket.Conn, error) {
+	conn, _, err := WebSocketDialerWithResponse(ctx, addr, edgeIP, path, timeout, keepalive, nodelay, token, mode, retry, soRcvBuf, soSndBuf, tlsConfig)
+	return conn, err
+}
+
+package network
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+	"net"
+	"net/http"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/musix/backhaul/config"
+)
+
+func WebSocketDialerWithResponse(
+	ctx context.Context,
+	addr string,
+	edgeIP string,
+	path string,
+	timeout time.Duration,
+	keepalive time.Duration,
+	nodelay bool,
+	token string,
+	mode config.TransportType,
+	retry int,
+	soRcvBuf int,
+	soSndBuf int,
+	tlsConfig *tls.Config,
+) (*websocket.Conn, *http.Response, error) {
 	_ = mode // WS and WSS are both TLS-only transports.
 	if tlsConfig == nil {
-		return nil, fmt.Errorf("TLS client configuration is required")
+		return nil, nil, fmt.Errorf("TLS client configuration is required")
 	}
 	if retry < 1 {
 		retry = 1
@@ -42,7 +61,7 @@ func WebSocketDialer(
 	if edgeIP != "" {
 		_, port, err := net.SplitHostPort(addr)
 		if err != nil {
-			return nil, fmt.Errorf("invalid WebSocket address: %w", err)
+			return nil, nil, fmt.Errorf("invalid WebSocket address: %w", err)
 		}
 		dialAddress = net.JoinHostPort(edgeIP, port)
 	}
@@ -67,14 +86,14 @@ func WebSocketDialer(
 		conn, response, err := dialer.DialContext(ctx, wsURL, headers)
 		if err == nil {
 			SetWebSocketReadLimit(conn, path)
-			return conn, nil
+			return conn, response, nil
 		}
 		if response != nil && response.Body != nil {
 			_ = response.Body.Close()
 		}
 		lastErr = err
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, nil, ctx.Err()
 		}
 		if attempt+1 == retry {
 			break
@@ -95,5 +114,5 @@ func WebSocketDialer(
 			backoff *= 2
 		}
 	}
-	return nil, fmt.Errorf("WebSocket TLS dial failed: %w", lastErr)
+	return nil, nil, fmt.Errorf("WebSocket TLS dial failed: %w", lastErr)
 }
