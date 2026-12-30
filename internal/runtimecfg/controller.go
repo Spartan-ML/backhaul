@@ -142,6 +142,9 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 	current := c.manager.Snapshot()
 	if !c.policyInitialized || c.lastPolicy != current.Policy {
 		c.resetSamples()
+		c.dialWindow.reset()
+		c.probeWindow.reset()
+		c.seedCounters(sample)
 		c.lastPolicy = current.Policy
 		c.policyInitialized = true
 	}
@@ -157,7 +160,7 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 	if !health.known {
 		// Absence of measurements is not evidence of a healthy network. Wait for
 		// a valid RTT sample or a sufficiently large counter window.
-		c.resetLoadSamples()
+		c.resetSamples()
 		return current, false, nil
 	}
 
@@ -371,7 +374,13 @@ func (c *Controller) resetLoadSamples() {
 }
 
 func (c *Controller) cooldownElapsed(policy Policy, now time.Time) bool {
-	return c.lastChange.IsZero() || (now.After(c.lastChange) && now.Sub(c.lastChange) >= policy.Cooldown) || now.Equal(c.lastChange)
+	if c.lastChange.IsZero() {
+		return true
+	}
+	if now.Before(c.lastChange) {
+		return false
+	}
+	return now.Sub(c.lastChange) >= policy.Cooldown
 }
 
 func increaseDuration(value, maximum time.Duration) time.Duration {
