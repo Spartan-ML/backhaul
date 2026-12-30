@@ -355,7 +355,7 @@ func (c *TcpMuxTransport) poolMaintainer() {
 
 func (c *TcpMuxTransport) channelHandler() {
 	detachPeer := func() {}
-	defer detachPeer()
+	defer func() { detachPeer() }()
 	if manager := c.config.RuntimeSettings; manager != nil && c.peerProtocol {
 		coordinator := manager.PeerCoordinator()
 		detachPeer = coordinator.Attach(func(payload []byte) error {
