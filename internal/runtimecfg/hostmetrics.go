@@ -1,0 +1,142 @@
+package runtimecfg
+
+import (
+	"math"
+	"sync"
+
+	gopsutilcpu "github.com/shirou/gopsutil/v4/cpu"
+	gopsutilmem "github.com/shirou/gopsutil/v4/mem"
+	gopsutilnet "github.com/shirou/gopsutil/v4/net"
+)
+
+type hostNetworkCounters struct {
+	tcpRetransmits uint64
+	tcpOutSegments uint64
+	interfaceDrops uint64
+	interfacePackets uint64
+	tcpValid bool
+	interfaceValid bool
+}
+
+// hostMetricsSampler reads system-wide counters. Counter deltas are kept per
+// runtime manager so resets or unavailable platform APIs never look like zero
+// packet loss.
+type hostMetricsSampler struct {
+	mu sync.Mutex
+
+	previousTCP hostNetworkCounters
+	previousInterface hostNetworkCounters
+	hasTCPBaseline bool
+	hasInterfaceBaseline bool
+}
+
+func (s *hostMetricsSampler) sample() HostMetrics {
+	if s == nil {
+		return HostMetrics{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var metrics HostMetrics
+	if values, err := gopsutilcpu.Percent(0, false); err == nil && len(values) > 0 &&
+		!math.IsNaN(values[0]) && !math.IsInf(values[0], 0) && values[0] >= 0 && values[0] <= 100 {
+		metrics.HostCPUPercent = values[0]
+		metrics.HostCPUValid = true
+	}
+	if memory, err := gopsutilmem.VirtualMemory(); err == nil &&
+		!math.IsNaN(memory.UsedPercent) && !math.IsInf(memory.UsedPercent, 0) &&
+		memory.UsedPercent >= 0 && memory.UsedPercent <= 100 {
+		metrics.HostMemoryUsedPercent = memory.UsedPercent
+		metrics.HostMemoryValid = true
+	}
+
+	if current, ok := readTCPHostCounters(); ok {
+		if s.hasTCPBaseline {
+			rate, packets, valid := counterRatio(
+				current.tcpRetransmits, current.tcpOutSegments,
+				s.previousTCP.tcpRetransmits, s.previousTCP.tcpOutSegments,
+			)
+			if valid {
+				metrics.TCPRetransmitRate = rate
+				metrics.TCPOutSegments = packets
+				metrics.TCPRetransmitValid = true
+			}
+		}
+		s.previousTCP = current
+		s.hasTCPBaseline = true
+	}
+
+	if current, ok := readInterfaceHostCounters(); ok {
+		if s.hasInterfaceBaseline {
+			rate, packets, valid := counterRatio(
+				current.interfaceDrops, current.interfacePackets,
+				s.previousInterface.interfaceDrops, s.previousInterface.interfacePackets,
+			)
+			if valid {
+				metrics.InterfaceDropRate = rate
+				metrics.InterfacePackets = packets
+				metrics.InterfaceDropValid = true
+			}
+		}
+		s.previousInterface = current
+		s.hasInterfaceBaseline = true
+	}
+	return metrics
+}
+
+func readTCPHostCounters() (hostNetworkCounters, bool) {
+	counters, err := gopsutilnet.ProtoCounters([]string{"tcp"})
+	if err != nil {
+		return hostNetworkCounters{}, false
+	}
+	for _, counter := range counters {
+		if counter.Protocol != "tcp" {
+			continue
+		}
+		retransmits, retransmitsOK := counter.Stats["RetransSegs"]
+		outSegments, outSegmentsOK := counter.Stats["OutSegs"]
+		if !retransmitsOK || !outSegmentsOK || retransmits < 0 || outSegments < 0 {
+			return hostNetworkCounters{}, false
+		}
+		return hostNetworkCounters{
+			tcpRetransmits: uint64(retransmits),
+			tcpOutSegments: uint64(outSegments),
+			tcpValid: true,
+		}, true
+	}
+	return hostNetworkCounters{}, false
+}
+
+func readInterfaceHostCounters() (hostNetworkCounters, bool) {
+	counters, err := gopsutilnet.IOCounters(false)
+	if err != nil || len(counters) == 0 {
+		return hostNetworkCounters{}, false
+	}
+	var drops, packets uint64
+	for _, counter := range counters {
+		dropCount := counter.Dropin + counter.Dropout
+		packetCount := counter.PacketsRecv + counter.PacketsSent
+		if math.MaxUint64-drops < dropCount || math.MaxUint64-packets < packetCount {
+			return hostNetworkCounters{}, false
+		}
+		drops += dropCount
+		packets += packetCount
+	}
+	return hostNetworkCounters{
+		interfaceDrops: drops,
+		interfacePackets: packets,
+		interfaceValid: true,
+	}, true
+}
+
+func counterRatio(currentNumerator, currentDenominator, previousNumerator, previousDenominator uint64) (float64, uint64, bool) {
+	if currentNumerator < previousNumerator || currentDenominator < previousDenominator {
+		return 0, 0, false
+	}
+	numeratorDelta := currentNumerator - previousNumerator
+	denominatorDelta := currentDenominator - previousDenominator
+	if denominatorDelta == 0 || numeratorDelta > denominatorDelta {
+		return 0, 0, false
+	}
+	return float64(numeratorDelta) / float64(denominatorDelta), denominatorDelta, true
+}
