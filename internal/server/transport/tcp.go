@@ -263,7 +263,10 @@ func (s *TcpTransport) channelHandler() {
 		controlChannel := s.getControlChannel()
 		detachPeer = manager.PeerCoordinator().AttachWithCapabilities(func(payload []byte) error {
 			return utils.SendControlPayloadLocked(&s.controlWriteMu, controlChannel, utils.SG_RuntimeUpdate, payload)
-		}, runtimecfg.PeerCapabilities{ProtocolVersion: runtimecfg.PeerProtocolVersionV2})
+		}, runtimecfg.PeerCapabilities{ProtocolVersion: runtimecfg.PeerProtocolVersionV3})
+	}
+	if manager := s.config.RuntimeSettings; manager != nil {
+		startPeerHostMetricsPublisher(s.ctx, manager, s.logger)
 	}
 	defer detachPeer()
 
