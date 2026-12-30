@@ -79,11 +79,15 @@ func ClientValues(cfg config.ClientConfig, policy Policy) Values {
 	if keepAlive <= 0 {
 		keepAlive = policy.MinKeepAlive
 	}
+	heartbeat := time.Duration(cfg.Heartbeat) * time.Second
+	if heartbeat <= 0 {
+		heartbeat = 40 * time.Second
+	}
 	return Values{
 		PoolTarget:          poolTarget,
 		RetryInterval:       retryInterval,
 		KeepAlive:           keepAlive,
-		Heartbeat:           policy.MinHeartbeat,
+		Heartbeat:           heartbeat,
 		SocketReceiveBuffer: cfg.SO_RCVBUF,
 		SocketSendBuffer:    cfg.SO_SNDBUF,
 		MSS:                 cfg.MSS,
