@@ -299,10 +299,7 @@ func (c *UdpTransport) poolMaintainer() {
 			atomic.StoreInt32(&poolConnectionsSum, 0)
 
 			if manager != nil && manager.Snapshot().Policy.Enabled {
-				telemetry := runtimecfg.Telemetry{
-					// loadConnections is the rolling demand signal; poolSlotsInUse is only a safety reservation count.
-					ActiveConnections: loadConnections,
-				}
+				telemetry := sampleTransportTelemetry(manager, loadConnections)
 				if _, changed, err := controller.Observe(telemetry); err != nil {
 					c.logger.Warnf("adaptive runtime controller rejected telemetry: %v", err)
 				} else if changed {
@@ -396,6 +393,8 @@ func (c *UdpTransport) channelHandler() {
 }
 
 func (c *UdpTransport) tunnelDialer() {
+	markDialSuccess, recordDialFailure := beginDialTelemetry(c.config.RuntimeSettings)
+	defer recordDialFailure()
 	c.logger.Debugf("initiating new DTLS tunnel connection to %s", c.config.RemoteAddr)
 	remoteAddrs, err := network.ResolveUDPAddrCandidatesContext(c.ctx, c.config.RemoteAddr)
 	if err != nil {
@@ -447,12 +446,13 @@ func (c *UdpTransport) tunnelDialer() {
 	if c.ctx.Err() != nil {
 		return
 	}
-	c.handleTunnelConn(tunConn)
+	markDialSuccess()
+	c.handleTunnelConn(runtimecfg.NewMeteredConn(tunConn, c.config.RuntimeSettings.Telemetry()))
 }
 
 func (c *UdpTransport) handleTunnelConn(tunConn net.Conn) {
-	atomic.AddInt32(&c.poolConnections, 1)
-	defer atomic.AddInt32(&c.poolConnections, -1)
+	updatePoolConnection(c.config.RuntimeSettings, &c.poolConnections, 1)
+	defer updatePoolConnection(c.config.RuntimeSettings, &c.poolConnections, -1)
 	buffer := make([]byte, 16*1024)
 	for {
 		if err := tunConn.SetReadDeadline(time.Now().Add(90 * time.Second)); err != nil {
