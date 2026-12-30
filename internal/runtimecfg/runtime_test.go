@@ -246,3 +246,38 @@ func TestManagerRejectsStaleRevisionUpdates(t *testing.T) {
 		t.Fatalf("stale update overwrote current values: %#v", got)
 	}
 }
+
+func TestManagerValidatesAdaptiveSocketBufferBounds(t *testing.T) {
+	policy := testPolicy()
+	policy.MinSocketBufferSize = 128 << 10
+	policy.MaxSocketBufferSize = 4 << 20
+	if _, err := NewManager(policy, testValues()); err != nil {
+		t.Fatalf("valid adaptive socket-buffer bounds were rejected: %v", err)
+	}
+
+	invalid := []Policy{
+		func() Policy {
+			p := testPolicy()
+			p.MinSocketBufferSize = 4 << 20
+			p.MaxSocketBufferSize = 1 << 20
+			return p
+		}(),
+		func() Policy {
+			p := testPolicy()
+			p.MinSocketBufferSize = 1 << 10
+			p.MaxSocketBufferSize = MaxSocketBufferSize + 1
+			return p
+		}(),
+		func() Policy {
+			p := testPolicy()
+			p.MinSocketBufferSize = 512
+			p.MaxSocketBufferSize = 1 << 20
+			return p
+		}(),
+	}
+	for i, candidate := range invalid {
+		if _, err := NewManager(candidate, testValues()); err == nil {
+			t.Fatalf("invalid adaptive socket-buffer bounds case %d was accepted", i)
+		}
+	}
+}
