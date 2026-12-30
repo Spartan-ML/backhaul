@@ -1,6 +1,7 @@
 package runtimecfg
 
 import (
+	"math"
 	"testing"
 	"time"
 )
@@ -18,73 +19,94 @@ func controllerManager(t *testing.T, profile Profile, maxPool int, cooldown time
 	return manager
 }
 
-func TestControllerIncreasesPoolAfterSustainedHighUtilization(t *testing.T) {
+func healthyTelemetry(active int, demand float64) Telemetry {
+	return Telemetry{
+		RTT:               80 * time.Millisecond,
+		RTTValid:          true,
+		ActiveConnections: active,
+		ConnectionDemand:  demand,
+		DemandValid:       true,
+	}
+}
+
+func TestControllerIncreasesPoolAfterSustainedHealthyHighPressure(t *testing.T) {
 	manager := controllerManager(t, ProfileBalanced, 8, 0)
 	controller := NewController(manager)
-	sample := Telemetry{ActiveConnections: 4}
+	sample := healthyTelemetry(4, 1.0)
 	now := time.Unix(100, 0)
-	for i := 0; i < 2; i++ {
-		if _, changed, err := controller.ObserveAt(sample, now.Add(time.Duration(i)*time.Second)); err != nil || changed {
+
+	for i := 0; i < highLoadSamplesToGrow-1; i++ {
+		if _, changed, err := controller.ObserveAt(sample, now.Add(time.Duration(i)*10*time.Second)); err != nil || changed {
 			t.Fatalf("sample %d changed settings unexpectedly: changed=%v err=%v", i, changed, err)
 		}
 	}
-	updated, changed, err := controller.ObserveAt(sample, now.Add(2*time.Second))
+	updated, changed, err := controller.ObserveAt(sample, now.Add(20*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !changed || updated.Values.PoolTarget != 5 {
-		t.Fatalf("high utilization update = %#v, changed=%v; want pool target 5", updated, changed)
+		t.Fatalf("high pressure update = %#v, changed=%v; want pool target 5", updated, changed)
 	}
 }
 
-func TestControllerUsesThroughputProfileAndRespectsPoolMaximum(t *testing.T) {
-	manager := controllerManager(t, ProfileThroughput, 5, 0)
+func TestControllerDoesNotGrowWhenNetworkHealthIsUnknown(t *testing.T) {
+	manager := controllerManager(t, ProfileBalanced, 8, 0)
 	controller := NewController(manager)
-	sample := Telemetry{ActiveConnections: 4, ThroughputBPS: 20 << 20}
-	now := time.Unix(200, 0)
-	for i := 0; i < 3; i++ {
-		_, _, err := controller.ObserveAt(sample, now.Add(time.Duration(i)*time.Second))
+	sample := Telemetry{
+		ActiveConnections: 4,
+		ConnectionDemand:  4,
+		DemandValid:       true,
+	}
+	now := time.Unix(150, 0)
+
+	for i := 0; i < 8; i++ {
+		updated, changed, err := controller.ObserveAt(sample, now.Add(time.Duration(i)*10*time.Second))
 		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	if got := manager.Snapshot().Values.PoolTarget; got != 5 {
-		t.Fatalf("pool target = %d, want policy maximum 5", got)
+		if changed || updated.Values.PoolTarget != testValues().PoolTarget {
+			t.Fatalf("controller adapted without valid health measurements: %#v", updated)
+		}
 	}
 }
 
-func TestControllerUsesThroughputThresholdInBitsPerSecond(t *testing.T) {
+func TestControllerUsesDirectionalThroughputThresholdAndPoolMaximum(t *testing.T) {
 	policy := testPolicy()
 	policy.Profile = ProfileThroughput
 	policy.MaxPoolTarget = 12
+	policy.MinRetryInterval = testValues().RetryInterval
 	values := testValues()
 	values.PoolTarget = 10
-	policy.MinRetryInterval = values.RetryInterval
 	manager, err := NewManager(policy, values)
 	if err != nil {
 		t.Fatal(err)
 	}
 	controller := NewController(manager)
-	now := time.Unix(600, 0)
+	now := time.Unix(200, 0)
 
-	// 20 Mbps is above the old numeric threshold but below 10 MiB/s.
-	lowThroughput := Telemetry{
-		ConnectionDemand: 6, DemandValid: true,
-		ThroughputBPS: 20 << 20, ThroughputValid: true,
-	}
+	sample := healthyTelemetry(6, 1.0)
+	sample.ThroughputValid = true
+	sample.SampleInterval = 10 * time.Second
+	sample.ReceiveThroughputBPS = 15 << 20
+	sample.SendThroughputBPS = 5 << 20
+	sample.ThroughputBPS = sample.ReceiveThroughputBPS + sample.SendThroughputBPS
+
 	for i := 0; i < 3; i++ {
-		if _, _, err := controller.ObserveAt(lowThroughput, now.Add(time.Duration(i)*time.Second)); err != nil {
-			t.Fatal(err)
+		if _, changed, err := controller.ObserveAt(sample, now.Add(time.Duration(i)*10*time.Second)); err != nil || changed {
+			t.Fatalf("20 Mbps sample %d changed settings unexpectedly: changed=%v err=%v", i, changed, err)
 		}
 	}
 	if got := manager.Snapshot().Values.PoolTarget; got != 10 {
 		t.Fatalf("pool target at 20 Mbps = %d, want unchanged target 10", got)
 	}
 
-	highThroughput := lowThroughput
-	highThroughput.ThroughputBPS = 80 << 20 // 10 MiB/s
+	// 10 MiB/s aggregate is 80 Mib/s; it lowers the throughput profile
+	// occupancy threshold from 70% to 60%.
+	sample.ReceiveThroughputBPS = 64 << 20
+	sample.SendThroughputBPS = 16 << 20
+	sample.ThroughputBPS = 80 << 20
 	for i := 0; i < 3; i++ {
-		if _, _, err := controller.ObserveAt(highThroughput, now.Add(time.Duration(i+3)*time.Second)); err != nil {
+		if _, _, err := controller.ObserveAt(sample, now.Add(time.Duration(i+3)*10*time.Second)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -93,47 +115,133 @@ func TestControllerUsesThroughputThresholdInBitsPerSecond(t *testing.T) {
 	}
 }
 
-func TestControllerReducesPoolAndBacksOffOnRepeatedFailures(t *testing.T) {
+func TestControllerBacksOffRetryAfterRepeatedDialFailures(t *testing.T) {
 	manager := controllerManager(t, ProfileBalanced, 8, 0)
 	controller := NewController(manager)
 	now := time.Unix(300, 0)
-	highFailure := Telemetry{ActiveConnections: 4, DialAttempts: 4, DialFailures: 2}
-	if _, changed, err := controller.ObserveAt(highFailure, now); err != nil || changed {
-		t.Fatalf("first failure sample changed settings: changed=%v err=%v", changed, err)
+
+	baseline := healthyTelemetry(2, 0.5)
+	if _, changed, err := controller.ObserveAt(baseline, now); err != nil || changed {
+		t.Fatalf("baseline sample changed settings: changed=%v err=%v", changed, err)
 	}
-	updated, changed, err := controller.ObserveAt(
-		Telemetry{ActiveConnections: 4, DialAttempts: 8, DialFailures: 4},
-		now.Add(time.Second),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !changed {
-		t.Fatal("repeated dial failures did not change runtime settings")
-	}
-	if updated.Values.PoolTarget != 3 {
-		t.Fatalf("pool target = %d, want 3 after sustained failures", updated.Values.PoolTarget)
-	}
-	if updated.Values.RetryInterval <= testValues().RetryInterval {
-		t.Fatalf("retry interval did not back off: %s", updated.Values.RetryInterval)
+
+	for i := uint64(1); i <= 2; i++ {
+		sample := healthyTelemetry(2, 0.5)
+		sample.DialAttempts = i * 4
+		sample.DialFailures = i // 25% failures over each window
+		updated, changed, err := controller.ObserveAt(sample, now.Add(time.Duration(i)*10*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 1 && changed {
+			t.Fatal("one degraded window should not trigger backoff")
+		}
+		if i == 2 {
+			if !changed || updated.Values.RetryInterval <= testValues().RetryInterval {
+				t.Fatalf("repeated failures did not increase retry interval: %#v", updated)
+			}
+			if updated.Values.PoolTarget != testValues().PoolTarget {
+				t.Fatalf("moderate failures changed pool size: %d", updated.Values.PoolTarget)
+			}
+		}
 	}
 }
 
-func TestControllerDecreasesPoolAfterSustainedLowUtilization(t *testing.T) {
-	manager := controllerManager(t, ProfileBalanced, 8, 0)
-	controller := NewController(manager)
-	now := time.Unix(400, 0)
-	for i := 0; i < 4; i++ {
-		if _, changed, err := controller.ObserveAt(Telemetry{}, now.Add(time.Duration(i)*time.Second)); err != nil || changed {
-			t.Fatalf("low-load sample %d changed settings unexpectedly: changed=%v err=%v", i, changed, err)
-		}
-	}
-	updated, changed, err := controller.ObserveAt(Telemetry{}, now.Add(4*time.Second))
+func TestControllerShrinksPoolOnlyAfterPersistentSevereFailures(t *testing.T) {
+	policy := testPolicy()
+	policy.Cooldown = 0
+	values := testValues()
+	values.RetryInterval = policy.MaxRetryInterval
+	manager, err := NewManager(policy, values)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !changed || updated.Values.PoolTarget != 3 {
-		t.Fatalf("low utilization update = %#v, changed=%v; want pool target 3", updated, changed)
+	controller := NewController(manager)
+	now := time.Unix(350, 0)
+
+	baseline := healthyTelemetry(2, 1)
+	if _, _, err := controller.ObserveAt(baseline, now); err != nil {
+		t.Fatal(err)
+	}
+	for i := uint64(1); i <= severeSamplesToShrink; i++ {
+		sample := healthyTelemetry(2, 1)
+		sample.DialAttempts = i * 4
+		sample.DialFailures = i * 3
+		updated, changed, err := controller.ObserveAt(sample, now.Add(time.Duration(i)*10*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i < severeSamplesToShrink && changed {
+			t.Fatalf("severe failure window %d changed settings too early", i)
+		}
+		if i == severeSamplesToShrink {
+			if !changed || updated.Values.PoolTarget != values.PoolTarget-1 {
+				t.Fatalf("persistent severe failure response = %#v, changed=%v", updated, changed)
+			}
+		}
+	}
+}
+
+func TestControllerUsesRTTAndProbeLossAsDegradationSignals(t *testing.T) {
+	manager := controllerManager(t, ProfileLatency, 8, 0)
+	controller := NewController(manager)
+	now := time.Unix(375, 0)
+
+	// RTT thresholds are profile-specific and should independently trigger
+	// retry backoff after consecutive degraded observations.
+	slowRTT := healthyTelemetry(2, 0)
+	slowRTT.RTT = 400 * time.Millisecond
+	for i := 0; i < degradedSamplesToBackoff; i++ {
+		updated, changed, err := controller.ObserveAt(slowRTT, now.Add(time.Duration(i)*10*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == degradedSamplesToBackoff-1 && (!changed || updated.Values.RetryInterval <= testValues().RetryInterval) {
+			t.Fatalf("high RTT did not trigger retry backoff: %#v", updated)
+		}
+	}
+
+	// Use a fresh controller to isolate a cumulative probe-loss window.
+	manager, err := NewManager(testPolicy(), testValues())
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller = NewController(manager)
+	baseline := Telemetry{ActiveConnections: 2, ConnectionDemand: 0.1, DemandValid: true}
+	if _, _, err := controller.ObserveAt(baseline, now); err != nil {
+		t.Fatal(err)
+	}
+	for i := uint64(1); i <= 2; i++ {
+		sample := baseline
+		sample.RTTProbeAttempts = i * 2
+		sample.RTTProbeFailures = i * 2
+		updated, changed, err := controller.ObserveAt(sample, now.Add(time.Duration(i)*10*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 2 && (!changed || updated.Values.RetryInterval <= testValues().RetryInterval) {
+			t.Fatalf("repeated RTT probe loss did not trigger backoff: %#v", updated)
+		}
+	}
+}
+
+func TestControllerDecreasesPoolAfterSustainedLowDemandAndUtilization(t *testing.T) {
+	manager := controllerManager(t, ProfileBalanced, 8, 0)
+	controller := NewController(manager)
+	now := time.Unix(400, 0)
+	sample := healthyTelemetry(0, 0)
+
+	for i := 0; i < lowLoadSamplesToShrink-1; i++ {
+		if _, changed, err := controller.ObserveAt(sample, now.Add(time.Duration(i)*10*time.Second)); err != nil || changed {
+			t.Fatalf("low-load sample %d changed settings unexpectedly: changed=%v err=%v", i, changed, err)
+		}
+	}
+	updated, changed, err := controller.ObserveAt(sample, now.Add(time.Duration(lowLoadSamplesToShrink-1)*10*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed || updated.Values.PoolTarget != testValues().PoolTarget-1 {
+		t.Fatalf("low utilization update = %#v, changed=%v", updated, changed)
 	}
 }
 
@@ -141,15 +249,20 @@ func TestControllerHonorsCooldownAndDisabledPolicy(t *testing.T) {
 	manager := controllerManager(t, ProfileBalanced, 8, 10*time.Second)
 	controller := NewController(manager)
 	now := time.Unix(500, 0)
-	sample := Telemetry{ActiveConnections: 4}
-	for i := 0; i < 3; i++ {
+	sample := healthyTelemetry(4, 1)
+
+	for i := 0; i < highLoadSamplesToGrow; i++ {
 		_, _, err := controller.ObserveAt(sample, now.Add(time.Duration(i)*time.Second))
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
 	first := manager.Snapshot().Values.PoolTarget
-	for i := 3; i < 6; i++ {
+	if first != testValues().PoolTarget+1 {
+		t.Fatalf("initial pool target = %d, want %d", first, testValues().PoolTarget+1)
+	}
+
+	for i := 3; i < 12; i++ {
 		_, changed, err := controller.ObserveAt(sample, now.Add(time.Duration(i)*time.Second))
 		if err != nil {
 			t.Fatal(err)
@@ -158,8 +271,12 @@ func TestControllerHonorsCooldownAndDisabledPolicy(t *testing.T) {
 			t.Fatal("controller changed settings inside cooldown")
 		}
 	}
-	if got := manager.Snapshot().Values.PoolTarget; got != first {
-		t.Fatalf("pool target changed inside cooldown: %d -> %d", first, got)
+	_, changed, err := controller.ObserveAt(sample, now.Add(12*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed {
+		t.Fatal("controller did not resume adaptation after cooldown and sustained high pressure")
 	}
 
 	policy := manager.Snapshot().Policy
@@ -168,7 +285,7 @@ func TestControllerHonorsCooldownAndDisabledPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 5; i++ {
-		_, changed, err := controller.ObserveAt(Telemetry{ActiveConnections: 8}, now.Add(20*time.Second+time.Duration(i)*time.Second))
+		_, changed, err := controller.ObserveAt(healthyTelemetry(8, 4), now.Add(30*time.Second+time.Duration(i)*10*time.Second))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -178,12 +295,42 @@ func TestControllerHonorsCooldownAndDisabledPolicy(t *testing.T) {
 	}
 }
 
+func TestControllerTreatsCounterResetAsNewBaseline(t *testing.T) {
+	manager := controllerManager(t, ProfileBalanced, 8, 0)
+	controller := NewController(manager)
+	now := time.Unix(700, 0)
+
+	first := healthyTelemetry(2, 0.1)
+	first.DialAttempts = 100
+	first.DialFailures = 90
+	if _, _, err := controller.ObserveAt(first, now); err != nil {
+		t.Fatal(err)
+	}
+
+	reset := healthyTelemetry(2, 0.1)
+	updated, changed, err := controller.ObserveAt(reset, now.Add(10*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed || updated.Values.RetryInterval != testValues().RetryInterval || updated.Values.PoolTarget != testValues().PoolTarget {
+		t.Fatalf("counter reset was misread as a failure window: %#v", updated)
+	}
+}
+
 func TestControllerRejectsInvalidTelemetry(t *testing.T) {
 	controller := NewController(controllerManager(t, ProfileBalanced, 8, 0))
-	if _, _, err := controller.ObserveAt(Telemetry{ActiveConnections: -1}, time.Now()); err == nil {
-		t.Fatal("negative active connection count was accepted")
+	invalid := []Telemetry{
+		{ActiveConnections: -1},
+		{ConnectionDemand: -1},
+		{ConnectionDemand: math.NaN()},
+		{ConnectionDemand: math.Inf(1)},
+		{DialAttempts: 1, DialFailures: 2},
+		{RTTProbeAttempts: 1, RTTProbeFailures: 2},
+		{ThroughputValid: true},
 	}
-	if _, _, err := controller.ObserveAt(Telemetry{DialAttempts: 1, DialFailures: 2}, time.Now()); err == nil {
-		t.Fatal("dial failures greater than attempts were accepted")
+	for i, sample := range invalid {
+		if _, _, err := controller.ObserveAt(sample, time.Unix(int64(800+i), 0)); err == nil {
+			t.Fatalf("invalid telemetry case %d was accepted: %#v", i, sample)
+		}
 	}
 }
