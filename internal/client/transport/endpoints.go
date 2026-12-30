@@ -94,7 +94,7 @@ func (s *EndpointSelector) selectAttemptAt(now time.Time) (EndpointAttempt, bool
 		}
 		return EndpointAttempt{Address: endpoint.address, ID: attempt, Generation: endpoint.generation, Probe: probe}, true
 	}
-	return "", false
+	return EndpointAttempt{}, false
 }
 
 func (s *EndpointSelector) MarkSuccess(address string) {
@@ -235,11 +235,8 @@ func (s *EndpointSelector) ReleaseAttempt(attempt EndpointAttempt) {
 		if endpoint.address != attempt.Address {
 			continue
 		}
-		if endpoint.generation == attempt.Generation {
-			endpoint.generation++
-			if endpoint.probingAttempt == attempt.ID {
-				endpoint.probingAttempt = 0
-			}
+		if attempt.Probe && endpoint.generation == attempt.Generation && endpoint.probingAttempt == attempt.ID {
+			endpoint.probingAttempt = 0
 		}
 		return
 	}
