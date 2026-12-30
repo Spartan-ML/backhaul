@@ -360,7 +360,7 @@ func (c *WsMuxTransport) poolMaintainer() {
 }
 
 func (c *WsMuxTransport) channelHandler() {
-	controlChannel := controlChannel
+	controlChannel := c.controlChannel
 	if controlChannel == nil {
 		return
 	}
@@ -390,10 +390,7 @@ func (c *WsMuxTransport) channelHandler() {
 		defer close(controlDone)
 		for {
 			select {
-			case <-controlDone:
-			return
-
-		case <-c.ctx.Done():
+			case <-c.ctx.Done():
 				return
 
 			default:
@@ -420,6 +417,9 @@ func (c *WsMuxTransport) channelHandler() {
 
 	for {
 		select {
+		case <-controlDone:
+			return
+
 		case <-c.ctx.Done():
 			_ = utils.SendWebSocketControlByteLocked(&c.controlWriteMu, controlChannel, websocket.BinaryMessage, utils.SG_Closed)
 			return
