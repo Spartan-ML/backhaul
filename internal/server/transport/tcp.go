@@ -267,6 +267,8 @@ func (s *TcpTransport) channelHandshakeSupervisor() {
 	}
 	s.channelHandshake()
 	if s.ctx.Err() == nil && s.getControlChannel() != nil {
+		s.config.TunnelStatus = "Connected (TCP)"
+		s.usageMonitor.SetTunnelStatus("Connected (TCP)")
 		s.launch(s.channelHandler)
 	}
 }
@@ -282,6 +284,8 @@ func (s *TcpTransport) restartControlChannel(expected net.Conn) {
 	}
 	s.controlChannel = nil
 	s.controlMu.Unlock()
+	s.config.TunnelStatus = "Disconnected (TCP)"
+	s.usageMonitor.SetTunnelStatus(s.config.TunnelStatus)
 	_ = expected.Close()
 	s.logger.Warn("control channel lost; awaiting replacement without restarting tunnel listeners")
 	s.launch(s.channelHandshakeSupervisor)
