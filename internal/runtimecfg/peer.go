@@ -460,6 +460,9 @@ func (c *PeerCoordinator) Apply(ctx context.Context, values Values) error {
 		// Retrying the same transaction is safe; rolling back here could split
 		// the two endpoints if the peer already finalized the first confirm.
 		if retryErr := c.sendMessageForSession(confirmMessage, session); retryErr != nil {
+			if waitErr := c.waitResponse(ctx, responses, "finalized"); waitErr == nil {
+				return nil
+			}
 			return fmt.Errorf("%w: confirmation write failed: %v; retry failed: %v", ErrPeerCommitUnconfirmed, err, retryErr)
 		}
 	}
@@ -467,10 +470,13 @@ func (c *PeerCoordinator) Apply(ctx context.Context, values Values) error {
 		// Confirmation may have reached the peer even when its response was
 		// lost. Retry idempotently; do not overwrite concurrent local changes
 		// or guess whether the remote side committed after an ambiguous timeout.
-		if retryErr := c.sendMessageForSession(confirmMessage, session); retryErr == nil {
+		retryErr := c.sendMessageForSession(confirmMessage, session)
+		if retryErr == nil {
 			if retryErr = c.waitResponse(ctx, responses, "finalized"); retryErr == nil {
 				return nil
 			}
+		} else if waitErr := c.waitResponse(ctx, responses, "finalized"); waitErr == nil {
+			return nil
 		}
 		return fmt.Errorf("%w: %v", ErrPeerCommitUnconfirmed, err)
 	}
