@@ -394,6 +394,13 @@ func hostResourcePressure(sample Telemetry) bool {
 			(sample.PeerHostMetrics.HostMemoryValid && sample.PeerHostMetrics.HostMemoryUsedPercent >= hostMemoryHighWatermark))
 }
 
+// MaxRecoveryHostNetworkRate exposes the controller's validated local/peer
+// network-rate selection to transport recovery. Peer freshness is supplied by
+// the telemetry snapshot, which validates receipt-time TTL.
+func MaxRecoveryHostNetworkRate(localRate float64, localValid bool, localSamples uint64, peerRate float64, peerValid bool, peerSamples uint64, peerFresh bool) (float64, bool) {
+	return maxHostNetworkRate(localRate, localValid, localSamples, peerRate, peerValid, peerSamples, peerFresh)
+}
+
 func maxHostNetworkRate(localRate float64, localValid bool, localSamples uint64, peerRate float64, peerValid bool, peerSamples uint64, peerFresh bool) (float64, bool) {
 	valid := localValid && localSamples >= minHostNetworkSamples
 	rate := 0.0
