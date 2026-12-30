@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -432,5 +433,21 @@ func TestValidateClientRemoteEndpoints(t *testing.T) {
 	}
 	if cfg.Client.RemoteAddr != "backup.example.test:3080" {
 		t.Fatalf("primary endpoint = %q, want first remote_addrs entry", cfg.Client.RemoteAddr)
+	}
+
+	cfg = validClientConfig()
+	cfg.Client.RemoteAddrs = []string{"tunnel.example.test:3081"}
+	if err := validateConfig(cfg); err != nil {
+		t.Fatalf("same-host fallback without tls_server_name rejected: %v", err)
+	}
+
+	cfg = validClientConfig()
+	cfg.Client.RemoteAddrs = make([]string, maxClientRemoteEndpoints)
+	for i := range cfg.Client.RemoteAddrs {
+		cfg.Client.RemoteAddrs[i] = fmt.Sprintf("backup-%d.example.test:3080", i)
+	}
+	cfg.Client.TLSServerName = "tunnel.example.test"
+	if err := validateConfig(cfg); err == nil {
+		t.Fatal("more than the supported total endpoint count was accepted")
 	}
 }
