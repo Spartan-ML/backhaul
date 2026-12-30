@@ -26,6 +26,7 @@ type Telemetry struct {
 	ActiveConnections     int
 	ActiveStreams         int
 	Multiplexed           bool
+	PeerMuxCapacity       int
 	ConnectionDemand      float64
 	DemandValid            bool
 	DialAttempts           uint64
@@ -179,9 +180,15 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 			changed = next != current.Values
 		}
 
-		// Do not resize a MUX session pool from session occupancy: the remote
-		// per-session stream limit is not yet negotiated to this client.
-		if health.severe && !sample.Multiplexed && c.degradedSamples >= severeSamplesToShrink && c.cooldownElapsed(current.Policy, now) && target > current.Policy.MinPoolTarget {
+		// For MUX, shrink only when the authenticated peer capacity is known
+		// and the remaining pool still has substantial headroom. A severe network
+		// signal alone must not remove capacity from a busy multiplexed pool.
+		severeShrinkSafe := !sample.Multiplexed
+		if sample.Multiplexed && sample.PeerMuxCapacity > 0 && target > current.Policy.MinPoolTarget && sample.DemandValid && sample.ConnectionDemand <= maxIdleDemandPerSec {
+			remainingCapacity := float64(target-1) * float64(sample.PeerMuxCapacity)
+			severeShrinkSafe = remainingCapacity > 0 && float64(sample.ActiveStreams)/remainingCapacity <= 0.25
+		}
+		if health.severe && severeShrinkSafe && c.degradedSamples >= severeSamplesToShrink && c.cooldownElapsed(current.Policy, now) && target > current.Policy.MinPoolTarget {
 			next.PoolTarget = target - 1
 			changed = changed || next != current.Values
 		}
@@ -189,12 +196,22 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 		c.degradedSamples = 0
 		c.healthySamples++
 
-		// Non-MUX tunnels use one pool slot per active flow. MUX sessions are
-		// persistent and multiplex streams, so their session count is not a
-		// busy-slot ratio; keep their pool target unchanged until peer capacity
-		// is known.
-		if !sample.Multiplexed {
-			occupancy := float64(sample.ActiveConnections) / float64(target)
+		// MUX sessions carry multiple streams. Normalize active stream count by
+		// the aggregate capacity advertised by the authenticated peer. Without
+		// that capability, keep the session pool fixed rather than guessing.
+		occupancy := 0.0
+		capacityKnown := true
+		if sample.Multiplexed {
+			if sample.PeerMuxCapacity <= 0 {
+				capacityKnown = false
+			} else {
+				capacity := float64(target) * float64(sample.PeerMuxCapacity)
+				occupancy = float64(sample.ActiveStreams) / capacity
+			}
+		} else {
+			occupancy = float64(sample.ActiveConnections) / float64(target)
+		}
+		if capacityKnown {
 			highThreshold := poolHighWatermark(current.Policy.Profile, sample)
 			demandAllowsGrowth := !sample.DemandValid || sample.ConnectionDemand >= minDemandRequestsPerSec
 			highPressure := occupancy >= highThreshold && demandAllowsGrowth
@@ -231,6 +248,8 @@ func (c *Controller) ObserveAt(sample Telemetry, now time.Time) (Snapshot, bool,
 					changed = next != current.Values
 				}
 			}
+		} else {
+			c.resetLoadSamples()
 		}
 
 		if c.cooldownElapsed(current.Policy, now) && c.healthySamples >= healthySamplesToRecover {
