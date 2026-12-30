@@ -33,6 +33,7 @@ type Telemetry struct {
 const (
 	minDialSamplesForRate  = 2
 	minProbeSamplesForRate = 2
+	counterWindowSize      = 6
 
 	degradedSamplesToBackoff = 2
 	severeSamplesToShrink    = 3
@@ -54,6 +55,44 @@ type counterRates struct {
 	probeValid       bool
 }
 
+type counterDelta struct {
+	attempts uint64
+	failures uint64
+}
+
+type counterWindow struct {
+	samples [counterWindowSize]counterDelta
+	next    int
+	count   int
+}
+
+func (w *counterWindow) add(delta counterDelta) {
+	w.samples[w.next] = delta
+	w.next = (w.next + 1) % len(w.samples)
+	if w.count < len(w.samples) {
+		w.count++
+	}
+}
+
+func (w *counterWindow) reset() {
+	*w = counterWindow{}
+}
+
+func (w *counterWindow) rate(minimumAttempts uint64) (float64, uint64, bool) {
+	var attempts, failures uint64
+	for i := 0; i < w.count; i++ {
+		attempts += w.samples[i].attempts
+		failures += w.samples[i].failures
+	}
+	if attempts < minimumAttempts {
+		return 0, attempts, false
+	}
+	if failures > attempts {
+		failures = attempts
+	}
+	return float64(failures) / float64(attempts), attempts, true
+}
+
 type Controller struct {
 	manager *Manager
 
@@ -71,6 +110,8 @@ type Controller struct {
 	previousProbeAttempts uint64
 	previousProbeFailures uint64
 	countersInitialized   bool
+	dialWindow            counterWindow
+	probeWindow           counterWindow
 
 	lastPolicy        Policy
 	policyInitialized bool
@@ -263,41 +304,37 @@ func (c *Controller) observeCounterRates(sample Telemetry) counterRates {
 		return counterRates{}
 	}
 
-	rates := counterRates{}
-	if sample.DialAttempts >= c.previousDialAttempts && sample.DialFailures >= c.previousDialFailures {
-		rates.dialAttempts = sample.DialAttempts - c.previousDialAttempts
-		dialFailures := sample.DialFailures - c.previousDialFailures
-		if rates.dialAttempts >= minDialSamplesForRate {
-			if dialFailures > rates.dialAttempts {
-				dialFailures = rates.dialAttempts
-			}
-			rates.dialFailureRate = float64(dialFailures) / float64(rates.dialAttempts)
-			rates.dialValid = true
-		}
+	if sample.DialAttempts < c.previousDialAttempts || sample.DialFailures < c.previousDialFailures {
+		c.dialWindow.reset()
+	} else {
+		c.dialWindow.add(counterDelta{
+			attempts: sample.DialAttempts - c.previousDialAttempts,
+			failures: sample.DialFailures - c.previousDialFailures,
+		})
 	}
 
-	if sample.RTTProbeAttempts >= c.previousProbeAttempts && sample.RTTProbeFailures >= c.previousProbeFailures {
-		rates.probeAttempts = sample.RTTProbeAttempts - c.previousProbeAttempts
-		probeFailures := sample.RTTProbeFailures - c.previousProbeFailures
-		if rates.probeAttempts >= minProbeSamplesForRate {
-			if probeFailures > rates.probeAttempts {
-				probeFailures = rates.probeAttempts
-			}
-			rates.probeFailureRate = float64(probeFailures) / float64(rates.probeAttempts)
-			rates.probeValid = true
-		}
+	if sample.RTTProbeAttempts < c.previousProbeAttempts || sample.RTTProbeFailures < c.previousProbeFailures {
+		c.probeWindow.reset()
+	} else {
+		c.probeWindow.add(counterDelta{
+			attempts: sample.RTTProbeAttempts - c.previousProbeAttempts,
+			failures: sample.RTTProbeFailures - c.previousProbeFailures,
+		})
 	}
 
-	// Counters may restart with the transport manager. A decrease invalidates
-	// this window and establishes a fresh baseline instead of treating the new
-	// cumulative total as failures in one sample.
+	// Keep six consecutive sampling windows. This allows a low-volume link that
+	// produces fewer than two attempts per 10-second tick to still contribute a
+	// valid failure rate, while old failures naturally age out after one minute.
 	c.previousDialAttempts = sample.DialAttempts
 	c.previousDialFailures = sample.DialFailures
 	c.previousProbeAttempts = sample.RTTProbeAttempts
 	c.previousProbeFailures = sample.RTTProbeFailures
+
+	rates := counterRates{}
+	rates.dialFailureRate, rates.dialAttempts, rates.dialValid = c.dialWindow.rate(minDialSamplesForRate)
+	rates.probeFailureRate, rates.probeAttempts, rates.probeValid = c.probeWindow.rate(minProbeSamplesForRate)
 	return rates
 }
-
 func (c *Controller) seedCounters(sample Telemetry) {
 	c.previousDialAttempts = sample.DialAttempts
 	c.previousDialFailures = sample.DialFailures
