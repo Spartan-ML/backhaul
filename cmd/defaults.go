@@ -28,9 +28,11 @@ const ( // Default values
 	defaultRuntimeMaxRetry  = 3600
 	defaultRuntimeMinKeep   = 1
 	defaultRuntimeMaxKeep   = 86400
-	defaultRuntimeMinHeart  = 1
-	defaultRuntimeMaxHeart  = 3600
-	defaultRuntimeCooldown  = 15
+	defaultRuntimeMinHeart        = 1
+	defaultRuntimeMaxHeart        = 3600
+	defaultRuntimeMinSocketBuffer = 64 << 10
+	defaultRuntimeMaxSocketBuffer = 8 << 20
+	defaultRuntimeCooldown        = 15
 )
 
 func applyDefaults(cfg *config.Config) {
