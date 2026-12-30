@@ -344,7 +344,7 @@ func TestLoadConfigRejectsUnknownTOMLKeys(t *testing.T) {
 
 func TestLoadConfigAcceptsKnownTOMLKeys(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "backhaul.toml")
-	contents := "[client]\nremote_addr = \"127.0.0.1:3080\"\ntransport = \"tcp\"\n"
+	contents := "[client]\nremote_addr = \"127.0.0.1:3080\"\nremote_addrs = [\"127.0.0.1:3081\"]\ntransport = \"tcp\"\n"
 	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
 		t.Fatal(err)
 	}
