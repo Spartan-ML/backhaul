@@ -226,9 +226,16 @@ func (s *EndpointSelector) ReleaseAttempt(attempt EndpointAttempt) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.endpoints {
-		if s.endpoints[i].address == attempt.Address && s.endpoints[i].probingAttempt == attempt.ID {
-			s.endpoints[i].probingAttempt = 0
-			return
+		endpoint := &s.endpoints[i]
+		if endpoint.address != attempt.Address {
+			continue
 		}
+		if endpoint.probingAttempt == attempt.ID {
+			endpoint.probingAttempt = 0
+		}
+		if endpoint.latestAttemptID == attempt.ID {
+			endpoint.latestAttemptID = 0
+		}
+		return
 	}
 }
