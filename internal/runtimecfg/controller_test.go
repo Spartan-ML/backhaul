@@ -809,7 +809,7 @@ func TestAdaptiveSocketBufferTargetUsesDirectionalBDPAndBounds(t *testing.T) {
 		RTTValid:            true,
 		ThroughputValid:     true,
 		SampleInterval:      10 * time.Second,
-		ReceiveThroughputBPS: 10 << 20,
+		ReceiveThroughputBPS: 10_000_000,
 		SendThroughputBPS:    5 << 20,
 	}
 	target, valid := adaptiveSocketBufferTarget(policy, sample)
@@ -822,7 +822,7 @@ func TestAdaptiveSocketBufferTargetUsesDirectionalBDPAndBounds(t *testing.T) {
 		t.Fatalf("socket-buffer target = %d bytes; want 253952", target)
 	}
 
-	sample.SendThroughputBPS = 100 << 20
+	sample.SendThroughputBPS = 640 << 20
 	target, valid = adaptiveSocketBufferTarget(policy, sample)
 	if !valid || target != policy.MaxSocketBufferSize {
 		t.Fatalf("socket-buffer target did not respect maximum: %d, valid=%v", target, valid)
