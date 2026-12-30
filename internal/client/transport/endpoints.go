@@ -212,6 +212,34 @@ func (s *EndpointSelector) CompleteFailure(attempt EndpointAttempt, now time.Tim
 	return false
 }
 
+// Diagnostics returns endpoint health without exposing configured addresses.
+func (s *EndpointSelector) Diagnostics(now time.Time) []EndpointRecoveryDiagnostic {
+	if s == nil { return nil }
+	if now.IsZero() { now = time.Now() }
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result := make([]EndpointRecoveryDiagnostic, 0, len(s.endpoints))
+	for index := range s.endpoints {
+		e := &s.endpoints[index]
+		state := "healthy"
+		remaining := int64(0)
+		if e.probingAttempt != 0 {
+			state = "half_open"
+		} else if !e.retryAt.IsZero() && now.Before(e.retryAt) {
+			state = "cooldown"
+			remaining = e.retryAt.Sub(now).Milliseconds()
+		} else if e.failures > 0 {
+			state = "probe_ready"
+		}
+		result = append(result, EndpointRecoveryDiagnostic{
+			Index: index, State: state, ConsecutiveFailures: e.failures,
+			CooldownRemainingMS: remaining, HalfOpenProbe: e.probingAttempt != 0,
+			InFlightDials: len(e.inFlight),
+		})
+	}
+	return result
+}
+
 func (s *EndpointSelector) Addresses() []string {
 	if s == nil {
 		return nil
