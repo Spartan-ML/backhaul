@@ -150,6 +150,9 @@ func applyDefaults(cfg *config.Config) {
 	if cfg.Server.Heartbeat == 0 { // Minimum accepted interval is 1 second
 		cfg.Server.Heartbeat = deafultHeartbeat
 	}
+	if cfg.Client.Heartbeat == 0 {
+		cfg.Client.Heartbeat = deafultHeartbeat
+	}
 
 	// Timeout
 	if cfg.Client.DialTimeout == 0 { // Minimum accepted value is 1 second
