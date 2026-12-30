@@ -258,7 +258,7 @@ func (s *UdpTransport) handleControlConnection(conn net.Conn, listener net.Liste
 	if s.ctx.Err() != nil {
 		return
 	}
-	if err := utils.SendBinaryTransportString(conn, s.config.Token, utils.SG_Chan); err != nil {
+	if err := utils.SendBinaryTransportString(conn, s.config.Token, controlHandshakeCapability(s.config.RuntimeSettings)); err != nil {
 		s.logger.Warnf("failed to complete control-channel handshake: %v", err)
 		return
 	}
