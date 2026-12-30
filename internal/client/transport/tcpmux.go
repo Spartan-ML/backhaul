@@ -487,7 +487,18 @@ func (c *TcpMuxTransport) tunnelDialer() {
 
 	values := currentRuntimeValues(c.config.RuntimeSettings, runtimecfg.Values{KeepAlive: c.config.KeepAlive, SocketReceiveBuffer: c.config.SO_RCVBUF, SocketSendBuffer: c.config.SO_SNDBUF, MSS: c.config.MSS})
 	// Dial to the tunnel server
-	rawConn, err := network.TcpDialer(c.ctx, c.config.RemoteAddr, "", c.config.DialTimeOut, values.KeepAlive, c.config.Nodelay, 3, values.SocketReceiveBuffer, values.SocketSendBuffer, values.MSS)
+	endpoint, endpointOK := selectEndpoint(c.config.RemoteAddr, c.config.EndpointSelector)
+	if !endpointOK {
+		c.logger.Debug("no healthy remote endpoint is currently eligible")
+		return
+	}
+	endpointEstablished := false
+	defer func() {
+		if !endpointEstablished && c.ctx.Err() == nil && c.config.EndpointSelector != nil {
+			c.config.EndpointSelector.MarkFailure(endpoint)
+		}
+	}()
+	rawConn, err := network.TcpDialer(c.ctx, endpoint, "", c.config.DialTimeOut, values.KeepAlive, c.config.Nodelay, 3, values.SocketReceiveBuffer, values.SocketSendBuffer, values.MSS)
 	if err != nil {
 		c.logger.Errorf("tunnel server dialer: %v", err)
 		return
@@ -499,6 +510,10 @@ func (c *TcpMuxTransport) tunnelDialer() {
 		return
 	}
 	markDialSuccess()
+	endpointEstablished = true
+	if c.config.EndpointSelector != nil {
+		c.config.EndpointSelector.MarkSuccess(endpoint)
+	}
 	stopClose := context.AfterFunc(c.ctx, func() { _ = tunnelConn.Close() })
 	defer stopClose()
 
