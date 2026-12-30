@@ -95,6 +95,32 @@ func TestManagerSeparatesBaseValuesAndResetsEffectiveValues(t *testing.T) {
 	}
 }
 
+func TestManagerUpdatesPolicyAndValuesAtomically(t *testing.T) {
+	manager, err := NewManager(testPolicy(), testValues())
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := manager.Snapshot()
+	policy := testPolicy()
+	policy.MaxPoolTarget = 8
+	values := testValues()
+	values.PoolTarget = 8
+
+	updated, err := manager.UpdateAtRevision(initial.Revision, policy, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Revision != initial.Revision+1 || updated.Policy != policy || updated.Values != values {
+		t.Fatalf("atomic runtime update = %#v", updated)
+	}
+	if updated.BaseValues != initial.BaseValues {
+		t.Fatalf("atomic runtime update changed startup baseline: %#v", updated.BaseValues)
+	}
+	if _, err := manager.UpdateAtRevision(initial.Revision, testPolicy(), testValues()); !errors.Is(err, ErrRevisionConflict) {
+		t.Fatalf("stale atomic update error = %v, want ErrRevisionConflict", err)
+	}
+}
+
 func TestManagerPolicyMustContainStartupBaseline(t *testing.T) {
 	manager, err := NewManager(testPolicy(), testValues())
 	if err != nil {
