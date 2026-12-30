@@ -23,6 +23,20 @@ func peerTestManager(t *testing.T, pool int, retry, keepAlive, heartbeat time.Du
 	return manager
 }
 
+func markPeerReadyForTest(t *testing.T, coordinator *PeerCoordinator) {
+	t.Helper()
+	payload, err := encodePeerMessage(PeerMessage{
+		Kind: "hello-ack",
+		ID:   "00000000000000000000000000000000",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.HandleMessage(payload); err != nil {
+		t.Fatalf("complete peer capability handshake: %v", err)
+	}
+}
+
 func connectPeerCoordinators(t *testing.T, left, right *Manager) {
 	t.Helper()
 	leftPeer := left.PeerCoordinator()
@@ -145,6 +159,7 @@ func TestPeerCoordinatorRollbackPreservesLocalChanges(t *testing.T) {
 	manager := peerTestManager(t, 2, 5*time.Second, 30*time.Second, 30*time.Second)
 	coordinator := manager.PeerCoordinator()
 	coordinator.Attach(func([]byte) error { return nil })
+	markPeerReadyForTest(t, coordinator)
 
 	id := "abcdef0123456789abcdef0123456789"
 	before := manager.Snapshot().Values
@@ -198,10 +213,46 @@ func TestPeerCoordinatorRollbackPreservesLocalChanges(t *testing.T) {
 	}
 }
 
+func TestPeerCoordinatorDisconnectRollsBackProvisionalCommit(t *testing.T) {
+	manager := peerTestManager(t, 2, 5*time.Second, 30*time.Second, 30*time.Second)
+	coordinator := manager.PeerCoordinator()
+	detach := coordinator.Attach(func([]byte) error { return nil })
+	markPeerReadyForTest(t, coordinator)
+
+	before := manager.Snapshot().Values
+	next := peerValues(before)
+	next.KeepAlive = int64(90 * time.Second)
+	id := "1123456789abcdef0123456789abcdef"
+
+	prepare, err := encodePeerMessage(PeerMessage{Kind: "prepare", ID: id, Values: next})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.HandleMessage(prepare); err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	commit, err := encodePeerMessage(PeerMessage{Kind: "commit", ID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.HandleMessage(commit); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	if manager.Snapshot().Values.KeepAlive != 90*time.Second {
+		t.Fatal("provisional commit was not applied")
+	}
+
+	detach()
+	if manager.Snapshot().Values != before {
+		t.Fatalf("disconnect did not rollback provisional values: %+v", manager.Snapshot().Values)
+	}
+}
+
 func TestPeerCoordinatorAbortRollsBackProvisionalCommit(t *testing.T) {
 	manager := peerTestManager(t, 2, 5*time.Second, 30*time.Second, 30*time.Second)
 	coordinator := manager.PeerCoordinator()
 	coordinator.Attach(func([]byte) error { return nil })
+	markPeerReadyForTest(t, coordinator)
 
 	id := "0123456789abcdef0123456789abcdef"
 	before := manager.Snapshot().Values
