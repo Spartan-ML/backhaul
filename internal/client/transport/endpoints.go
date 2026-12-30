@@ -48,10 +48,13 @@ func NewEndpointSelector(addresses []string) *EndpointSelector {
 // Select returns one currently eligible endpoint. A recovering endpoint gets
 // a single half-open probe; concurrent workers continue using healthy backups.
 func (s *EndpointSelector) Select() (string, bool) {
+	return s.selectAt(time.Now())
+}
+
+func (s *EndpointSelector) selectAt(now time.Time) (string, bool) {
 	if s == nil {
 		return "", false
 	}
-	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.endpoints) == 0 {
