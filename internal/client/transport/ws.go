@@ -232,11 +232,11 @@ func (c *WsTransport) channelDialer() {
 				}
 			}
 			network.SetWebSocketReadLimit(tunnelWSConn, "/channel")
-			c.controlChannel = tunnelWSConn
 			c.controlReconnectMu.Lock()
+			c.controlChannel = tunnelWSConn
+			c.controlEndpoint = endpoint
 			c.controlReconnectPending = false
 			c.controlReconnectMu.Unlock()
-			c.controlEndpoint = endpoint
 			context.AfterFunc(c.ctx, func() { _ = tunnelWSConn.Close() })
 			c.logger.Info("control channel established successfully")
 
