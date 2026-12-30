@@ -154,6 +154,13 @@ func (c *UdpTransport) Restart() {
 }
 
 func (c *UdpTransport) channelDialer() {
+	var selectedEndpoint string
+	defer func() {
+		if c.ctx.Err() != nil && c.config.EndpointSelector != nil && selectedEndpoint != "" {
+			c.config.EndpointSelector.ReleaseProbe(selectedEndpoint)
+		}
+	}()
+
 	c.logger.Info("attempting to establish a new control channel connection...")
 
 	for {
@@ -166,6 +173,7 @@ func (c *UdpTransport) channelDialer() {
 				SocketReceiveBuffer: c.config.SO_RCVBUF, SocketSendBuffer: c.config.SO_SNDBUF, MSS: c.config.MSS,
 			})
 			endpoint, endpointOK := selectEndpoint(c.config.RemoteAddr, c.config.EndpointSelector)
+			selectedEndpoint = endpoint
 			if !endpointOK {
 				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
 					return
