@@ -85,7 +85,13 @@ func (c *Client) ApplyRuntimeSettings(values runtimecfg.Values) error {
 	}
 	ctx, cancel := context.WithTimeout(c.ctx, runtimecfg.PeerOperationTimeout*6)
 	defer cancel()
-	return c.runtimeSettings.ApplyPeerValues(ctx, values)
+	coordinator := c.runtimeSettings.PeerCoordinator()
+	if !coordinator.Connected() {
+		if err := coordinator.StartHandshake(); err != nil {
+			return err
+		}
+	}
+	return coordinator.Apply(ctx, values)
 }
 
 func (c *Client) RuntimeSnapshot() (runtimecfg.Snapshot, bool) {
