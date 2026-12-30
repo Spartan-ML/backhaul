@@ -27,6 +27,7 @@ type endpointHealth struct {
 	probingAttempt uint64
 	nextAttemptID  uint64
 	generation     uint64
+	inFlight       map[uint64]struct{}
 }
 
 const (
@@ -88,6 +89,10 @@ func (s *EndpointSelector) selectAttemptAt(now time.Time) (EndpointAttempt, bool
 		}
 		endpoint.nextAttemptID++
 		attempt := endpoint.nextAttemptID
+		if endpoint.inFlight == nil {
+			endpoint.inFlight = make(map[uint64]struct{})
+		}
+		endpoint.inFlight[attempt] = struct{}{}
 		probe := endpoint.failures > 0
 		if probe {
 			endpoint.probingAttempt = attempt
@@ -124,6 +129,10 @@ func (s *EndpointSelector) beginAttempt(address string) EndpointAttempt {
 			endpoint.generation++
 			endpoint.probingAttempt = 0
 			endpoint.nextAttemptID++
+			if endpoint.inFlight == nil {
+				endpoint.inFlight = make(map[uint64]struct{})
+			}
+			endpoint.inFlight[endpoint.nextAttemptID] = struct{}{}
 			return EndpointAttempt{Address: address, ID: endpoint.nextAttemptID, Generation: endpoint.generation}
 		}
 	}
@@ -144,7 +153,12 @@ func (s *EndpointSelector) CompleteSuccess(attempt EndpointAttempt) bool {
 		if endpoint.address != attempt.Address || attempt.Generation != endpoint.generation || (attempt.Probe && endpoint.probingAttempt != attempt.ID) {
 			continue
 		}
+		if _, active := endpoint.inFlight[attempt.ID]; !active {
+			continue
+		}
+		delete(endpoint.inFlight, attempt.ID)
 		endpoint.generation++
+		endpoint.inFlight = make(map[uint64]struct{})
 		endpoint.probingAttempt = 0
 		endpoint.failures = 0
 		endpoint.retryAt = time.Time{}
@@ -167,8 +181,10 @@ func (s *EndpointSelector) CompleteFailure(attempt EndpointAttempt, now time.Tim
 		if endpoint.address != attempt.Address || attempt.Generation != endpoint.generation || (attempt.Probe && endpoint.probingAttempt != attempt.ID) {
 			continue
 		}
+		delete(endpoint.inFlight, attempt.ID)
 		if attempt.Probe {
 			endpoint.generation++
+			endpoint.inFlight = make(map[uint64]struct{})
 			endpoint.probingAttempt = 0
 		}
 		endpoint.failures++
@@ -235,8 +251,11 @@ func (s *EndpointSelector) ReleaseAttempt(attempt EndpointAttempt) {
 		if endpoint.address != attempt.Address {
 			continue
 		}
-		if attempt.Probe && endpoint.generation == attempt.Generation && endpoint.probingAttempt == attempt.ID {
-			endpoint.probingAttempt = 0
+		if endpoint.generation == attempt.Generation {
+			delete(endpoint.inFlight, attempt.ID)
+			if attempt.Probe && endpoint.probingAttempt == attempt.ID {
+				endpoint.probingAttempt = 0
+			}
 		}
 		return
 	}
