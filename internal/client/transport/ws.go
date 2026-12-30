@@ -262,6 +262,10 @@ func (c *WsTransport) poolMaintainer() {
 func (c *WsTransport) channelHandler() {
 	msgChan := make(chan byte, 1000)
 
+	rttTicker := time.NewTicker(10 * time.Second)
+	defer rttTicker.Stop()
+	var pendingRTT time.Time
+
 	// Goroutine to handle the blocking ReceiveBinaryString
 	c.launch(func() {
 		for {
@@ -297,6 +301,27 @@ func (c *WsTransport) channelHandler() {
 			_ = c.controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_Closed})
 			return
 
+		case <-rttTicker.C:
+			if !pendingRTT.IsZero() {
+				if time.Since(pendingRTT) < 30*time.Second {
+					continue
+				}
+				if c.config.RuntimeSettings != nil {
+					c.config.RuntimeSettings.Telemetry().RecordRTTProbeFailure()
+				}
+				pendingRTT = time.Time{}
+			}
+			pendingRTT = time.Now()
+			err := c.controlChannel.WriteMessage(websocket.BinaryMessage, []byte{utils.SG_RTT})
+			if err != nil {
+				if c.config.RuntimeSettings != nil {
+					c.config.RuntimeSettings.Telemetry().RecordRTTProbeFailure()
+				}
+				c.logger.Errorf("failed to send RTT probe: %v", err)
+				c.Restart()
+				return
+			}
+
 		case msg := <-msgChan:
 			switch msg {
 			case utils.SG_Chan:
@@ -304,7 +329,15 @@ func (c *WsTransport) channelHandler() {
 				select {
 				case <-c.controlFlow: // Do nothing
 
-				default:
+				case utils.SG_RTT:
+				if !pendingRTT.IsZero() {
+					if c.config.RuntimeSettings != nil {
+						c.config.RuntimeSettings.Telemetry().RecordRTT(time.Since(pendingRTT), time.Now())
+					}
+					pendingRTT = time.Time{}
+				}
+
+			default:
 					c.logger.Debug("channel signal received, initiating tunnel dialer")
 					c.launchTunnelDialer()
 				}
