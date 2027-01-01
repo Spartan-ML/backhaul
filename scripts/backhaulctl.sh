@@ -234,7 +234,7 @@ PY
   (cd "$tmp" && grep -E "[[:space:]]${asset//./\\.}$" checksums.txt | sha256sum -c --status) || fail "Checksum verification failed."
   tar -xzf "$tmp/$asset" -C "$tmp"
   [[ -x "$tmp/backhaul" ]] || fail "Archive missing executable."
-  backup="$BIN.backhaul-backup.$"
+  backup="$BIN.backhaul-backup-$(date +%s)"
   cp -a "$BIN" "$backup"
   install -m 0755 "$tmp/backhaul" "$BIN.new"
   mv -f "$BIN.new" "$BIN"
