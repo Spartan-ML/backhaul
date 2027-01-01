@@ -216,7 +216,8 @@ remove_instance() {
 }
 update_binary() {
   need_root
-  local arch asset tmp api urls old
+  local arch asset tmp api backup name d
+  local -a urls active
   case "$(uname -m)" in x86_64|amd64) asset=backhaul_linux_amd64.tar.gz ;; aarch64|arm64) asset=backhaul_linux_arm64.tar.gz ;; *) fail "Unsupported architecture." ;; esac
   tmp="$(mktemp -d)"
   api="$tmp/release.json"
@@ -233,17 +234,28 @@ PY
   (cd "$tmp" && grep -E "[[:space:]]${asset//./\\.}$" checksums.txt | sha256sum -c --status) || fail "Checksum verification failed."
   tar -xzf "$tmp/$asset" -C "$tmp"
   [[ -x "$tmp/backhaul" ]] || fail "Archive missing executable."
-  old="$tmp/backhaul.old"
-  cp -a "$BIN" "$old"
+  backup="$BIN.backhaul-backup.$"
+  cp -a "$BIN" "$backup"
   install -m 0755 "$tmp/backhaul" "$BIN.new"
   mv -f "$BIN.new" "$BIN"
   for d in "$INSTANCES"/*; do
     [[ -d "$d" ]] || continue
     name="${d##*/}"
     if systemctl is-active --quiet "backhaul@$name.service"; then
-      systemctl restart "backhaul@$name.service"
+      active+=("$name")
+      if ! systemctl restart "backhaul@$name.service"; then
+        install -m 0755 "$backup" "$BIN.rollback"
+        mv -f "$BIN.rollback" "$BIN"
+        for rollback_name in "${active[@]}"; do
+          systemctl restart "backhaul@$rollback_name.service" 2>/dev/null || true
+        done
+        rm -f "$backup"
+        rm -rf "$tmp"
+        fail "An instance failed to restart. The previous binary was restored."
+      fi
     fi
   done
+  rm -f "$backup"
   printf 'Updated Backhaul binary: '; "$BIN" -v
   rm -rf "$tmp"
 }
