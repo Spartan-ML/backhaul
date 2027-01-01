@@ -107,6 +107,6 @@ install -m 0644 "$tmp_dir/server.crt" "$out_dir/server.crt"
 install -m 0644 "$tmp_dir/client.crt" "$out_dir/client.crt"
 
 echo "Created Backhaul CA, server identity, and client identity in: $out_dir"
-echo "Keep ca.key offline. Do not copy it to either VPS."
+echo "Keep ca.key protected on the server (mode 0600). Never include it in a client enrollment bundle or copy it to the client VPS."
 echo "Server files: server.crt, server.key, ca.crt"
 echo "Client files: client.crt, client.key, ca.crt"
