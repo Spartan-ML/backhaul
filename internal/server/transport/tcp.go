@@ -436,11 +436,7 @@ func (s *TcpTransport) channelHandler(controlChannel net.Conn) {
 				return
 
 			} else if message.Code == utils.SG_RTT {
-				ackCode := utils.SG_RTT
-				if rttAckNegotiated {
-					ackCode = utils.SG_Ping
-				}
-				if err := utils.SendControlByteLocked(&s.controlWriteMu, controlChannel, ackCode); err != nil {
+				if err := utils.SendControlByteLocked(&s.controlWriteMu, controlChannel, tcpRTTAcknowledgementCode(rttAckNegotiated)); err != nil {
 					s.logger.Errorf("failed to acknowledge RTT probe: %v", err)
 					s.restartControlChannel(controlChannel)
 					return
