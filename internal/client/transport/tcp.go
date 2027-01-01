@@ -22,6 +22,21 @@ import (
 
 const maxConsecutiveMissedRTTProbes = 3
 
+func peerCapabilitiesFromHandshake(responseCode byte) (protocolVersion int, supportsRTTAck bool) {
+	switch responseCode {
+	case utils.SG_RuntimeUpdateV4:
+		return runtimecfg.PeerProtocolVersionV3, true
+	case utils.SG_RuntimeUpdateV3:
+		return runtimecfg.PeerProtocolVersionV3, false
+	case utils.SG_RuntimeUpdateV2:
+		return runtimecfg.PeerProtocolVersionV2, false
+	case utils.SG_RuntimeUpdate:
+		return runtimecfg.PeerProtocolVersion, false
+	default:
+		return 0, false
+	}
+}
+
 type TcpTransport struct {
 	poolMaintainerOnce      sync.Once
 	controlReconnectMu      sync.Mutex
@@ -305,21 +320,7 @@ func (c *TcpTransport) channelDialer() {
 				if c.config.EndpointSelector != nil {
 					c.config.EndpointSelector.CompleteSuccess(endpointAttempt)
 				}
-				peerProtocolVersion := 0
-				peerSupportsRTTAck := false
-				switch responseCode {
-				case utils.SG_RuntimeUpdateV4:
-					peerProtocolVersion = runtimecfg.PeerProtocolVersionV3
-					peerSupportsRTTAck = true
-				case utils.SG_RuntimeUpdateV3:
-					peerProtocolVersion = runtimecfg.PeerProtocolVersionV3
-				case utils.SG_RuntimeUpdateV2:
-					peerProtocolVersion = runtimecfg.PeerProtocolVersionV2
-				case utils.SG_RuntimeUpdate:
-					peerProtocolVersion = runtimecfg.PeerProtocolVersion
-				default:
-					peerProtocolVersion = 0
-				}
+				peerProtocolVersion, peerSupportsRTTAck := peerCapabilitiesFromHandshake(responseCode)
 				c.controlReconnectMu.Lock()
 				c.controlChannel = tunnelTCPConn
 				c.controlEndpoint = endpoint
