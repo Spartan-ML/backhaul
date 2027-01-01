@@ -154,8 +154,8 @@ EOF
   fi
   printf ']\n' >> "$d/config.toml"
   write_runtime "$d/config.toml"
-  make_bundle "$d" "$endpoint" "$transport" "$host" "$token"
   systemctl enable --now "backhaul@$name.service"
+  make_bundle "$d" "$endpoint" "$transport" "$host" "$token"
   printf '\nServer instance %s created and started.\n' "$name"
   printf 'The CA private key remains at %s/pki/ca.key. Do not copy it.\n' "$d"
 }
