@@ -315,12 +315,13 @@ func (s *TcpTransport) channelHandler(controlChannel net.Conn) {
 	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
 
-	// Probe the control channel independently of heartbeat writes. A successful
-	// write does not prove that the peer can still receive or respond.
+	// RTT probes are bidirectional only after the peer explicitly negotiates
+	// SG_Ping acknowledgements. Legacy peers keep the original echo protocol.
 	rttTicker := time.NewTicker(10 * time.Second)
 	defer rttTicker.Stop()
 	var pendingRTT time.Time
 	missedRTTProbes := 0
+	rttAckNegotiated := false
 	var runtimeUpdates <-chan runtimecfg.Snapshot
 	if s.config.RuntimeSettings != nil {
 		runtimeUpdates = s.config.RuntimeSettings.Subscribe(s.ctx)
@@ -394,6 +395,9 @@ func (s *TcpTransport) channelHandler(controlChannel net.Conn) {
 			s.logger.Trace("heartbeat signal sent successfully")
 
 		case <-rttTicker.C:
+			if !rttAckNegotiated {
+				continue
+			}
 			if !pendingRTT.IsZero() {
 				if time.Since(pendingRTT) < 30*time.Second {
 					continue
@@ -432,13 +436,30 @@ func (s *TcpTransport) channelHandler(controlChannel net.Conn) {
 				return
 
 			} else if message.Code == utils.SG_RTT {
-				if !pendingRTT.IsZero() {
-					pendingRTT = time.Time{}
-					missedRTTProbes = 0
-				} else if err := utils.SendControlByteLocked(&s.controlWriteMu, controlChannel, utils.SG_RTT); err != nil {
-					s.logger.Errorf("failed to reply to RTT probe: %v", err)
+				ackCode := utils.SG_RTT
+				if rttAckNegotiated {
+					ackCode = utils.SG_Ping
+				}
+				if err := utils.SendControlByteLocked(&s.controlWriteMu, controlChannel, ackCode); err != nil {
+					s.logger.Errorf("failed to acknowledge RTT probe: %v", err)
 					s.restartControlChannel(controlChannel)
 					return
+				}
+
+			} else if message.Code == utils.SG_Ping {
+				if !rttAckNegotiated {
+					// The client's first SG_Ping advertises support for distinct
+					// probe acknowledgements. Echo it to complete negotiation.
+					rttAckNegotiated = true
+					if err := utils.SendControlByteLocked(&s.controlWriteMu, controlChannel, utils.SG_Ping); err != nil {
+						s.logger.Errorf("failed to acknowledge RTT protocol negotiation: %v", err)
+						s.restartControlChannel(controlChannel)
+						return
+					}
+					s.logger.Debug("distinct RTT probe acknowledgements negotiated")
+				} else if !pendingRTT.IsZero() {
+					pendingRTT = time.Time{}
+					missedRTTProbes = 0
 				}
 			}
 		}
