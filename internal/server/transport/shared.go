@@ -212,6 +212,13 @@ func tcpRTTAcknowledgementCode(negotiated bool) byte {
 
 func controlHandshakeCapability(manager *runtimecfg.Manager) byte {
 	if manager != nil {
+		return utils.SG_RuntimeUpdateV3
+	}
+	return utils.SG_Chan
+}
+
+func tcpControlHandshakeCapability(manager *runtimecfg.Manager) byte {
+	if manager != nil {
 		// V4 advertises the distinct SG_Ping RTT acknowledgement protocol.
 		return utils.SG_RuntimeUpdateV4
 	}
