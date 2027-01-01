@@ -34,6 +34,7 @@ type TcpTransport struct {
 	logger                  *logrus.Logger
 	controlChannel          net.Conn
 	peerProtocolVersion     int
+	peerSupportsRTTAck      bool
 	controlWriteMu          sync.Mutex
 	usageMonitor            *web.Usage
 	restartMutex            sync.Mutex
@@ -120,6 +121,8 @@ func (c *TcpTransport) Start() {
 		c.controlChannel = nil
 		c.controlEndpoint = ""
 		c.controlReconnectPending = false
+		c.peerProtocolVersion = 0
+		c.peerSupportsRTTAck = false
 		c.controlReconnectMu.Unlock()
 		c.poolMaintainerOnce = sync.Once{}
 		c.poolConnections = 0
@@ -302,19 +305,26 @@ func (c *TcpTransport) channelDialer() {
 				if c.config.EndpointSelector != nil {
 					c.config.EndpointSelector.CompleteSuccess(endpointAttempt)
 				}
+				peerProtocolVersion := 0
+				peerSupportsRTTAck := false
 				switch responseCode {
+				case utils.SG_RuntimeUpdateV4:
+					peerProtocolVersion = runtimecfg.PeerProtocolVersionV3
+					peerSupportsRTTAck = true
 				case utils.SG_RuntimeUpdateV3:
-					c.peerProtocolVersion = runtimecfg.PeerProtocolVersionV3
+					peerProtocolVersion = runtimecfg.PeerProtocolVersionV3
 				case utils.SG_RuntimeUpdateV2:
-					c.peerProtocolVersion = runtimecfg.PeerProtocolVersionV2
+					peerProtocolVersion = runtimecfg.PeerProtocolVersionV2
 				case utils.SG_RuntimeUpdate:
-					c.peerProtocolVersion = runtimecfg.PeerProtocolVersion
+					peerProtocolVersion = runtimecfg.PeerProtocolVersion
 				default:
-					c.peerProtocolVersion = 0
+					peerProtocolVersion = 0
 				}
 				c.controlReconnectMu.Lock()
 				c.controlChannel = tunnelTCPConn
 				c.controlEndpoint = endpoint
+				c.peerProtocolVersion = peerProtocolVersion
+				c.peerSupportsRTTAck = peerSupportsRTTAck
 				c.controlReconnectPending = false
 				c.controlReconnectMu.Unlock()
 				stopClose := closeWhenContextDone(c.ctx, tunnelTCPConn)
@@ -454,6 +464,7 @@ func (c *TcpTransport) channelHandler(controlChannel net.Conn) {
 	}
 	peerSession := uint64(0)
 	detachPeer := func() {}
+	peerSupportsRTTAck := c.peerSupportsRTTAck
 	var coordinator *runtimecfg.PeerCoordinator
 	if manager := c.config.RuntimeSettings; manager != nil && c.peerProtocolVersion > 0 {
 		coordinator = manager.PeerCoordinator()
@@ -463,6 +474,17 @@ func (c *TcpTransport) channelHandler(controlChannel net.Conn) {
 	}
 	c.controlReconnectMu.Unlock()
 	defer func() { detachPeer() }()
+
+	rttAckNegotiated := false
+	if peerSupportsRTTAck {
+		// The server advertises this capability in the control handshake.
+		// Echoing SG_Ping completes negotiation before either side probes.
+		if err := utils.SendControlByteLocked(&c.controlWriteMu, controlChannel, utils.SG_Ping); err != nil {
+			c.logger.Errorf("failed to negotiate distinct RTT acknowledgements: %v", err)
+			c.restartControlChannel(controlChannel)
+			return
+		}
+	}
 	if coordinator != nil {
 		if err := coordinator.StartHandshakeForSession(peerSession); err != nil {
 			c.logger.Warnf("peer runtime capability handshake failed: %v", err)
@@ -527,6 +549,9 @@ func (c *TcpTransport) channelHandler(controlChannel net.Conn) {
 			}
 
 		case <-rttTicker.C:
+			if peerSupportsRTTAck && !rttAckNegotiated {
+				continue
+			}
 			if !pendingRTT.IsZero() {
 				if time.Since(pendingRTT) < 30*time.Second {
 					continue
@@ -585,20 +610,44 @@ func (c *TcpTransport) channelHandler(controlChannel net.Conn) {
 				return
 
 			case utils.SG_RTT:
-				if !pendingRTT.IsZero() {
+				if peerSupportsRTTAck {
+					// In the negotiated protocol, SG_RTT is always a probe.
+					// SG_Ping is its unambiguous acknowledgement.
+					if err := utils.SendControlByteLocked(&c.controlWriteMu, controlChannel, utils.SG_Ping); err != nil {
+						c.logger.Errorf("failed to acknowledge RTT probe: %v", err)
+						c.restartControlChannel(controlChannel)
+						return
+					}
+				} else if !pendingRTT.IsZero() {
 					if c.config.RuntimeSettings != nil {
 						c.config.RuntimeSettings.Telemetry().RecordRTT(time.Since(pendingRTT), time.Now())
 					}
 					missedRTTProbes = 0
 					pendingRTT = time.Time{}
 				} else {
-					// Older peers may still initiate the legacy server-side RTT probe.
-					err := utils.SendControlByteLocked(&c.controlWriteMu, controlChannel, utils.SG_RTT)
-					if err != nil {
+					// Legacy peers use SG_RTT as both probe and acknowledgement.
+					if err := utils.SendControlByteLocked(&c.controlWriteMu, controlChannel, utils.SG_RTT); err != nil {
 						c.logger.Errorf("failed to echo legacy RTT probe: %v", err)
 						c.restartControlChannel(controlChannel)
 						return
 					}
+				}
+
+			case utils.SG_Ping:
+				if !peerSupportsRTTAck {
+					c.logger.Warn("received RTT acknowledgement without negotiated support")
+					c.restartControlChannel(controlChannel)
+					return
+				}
+				if !rttAckNegotiated {
+					rttAckNegotiated = true
+					c.logger.Debug("distinct RTT probe acknowledgements negotiated")
+				} else if !pendingRTT.IsZero() {
+					if c.config.RuntimeSettings != nil {
+						c.config.RuntimeSettings.Telemetry().RecordRTT(time.Since(pendingRTT), time.Now())
+					}
+					missedRTTProbes = 0
+					pendingRTT = time.Time{}
 				}
 
 			default:
