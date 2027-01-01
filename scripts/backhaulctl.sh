@@ -37,7 +37,7 @@ check_control_port() {
   local bind="$1" transport="$2" port="${1##*:}" proto="tcp"
   [[ "$transport" == "udp" ]] && proto="udp"
   if command -v ss >/dev/null 2>&1; then
-    if ss -H -ln "$proto" 2>/dev/null | awk -v suffix=":$port" '$4 ~ (suffix "$") { found=1 } END { exit !found }'; then
+    if { if [[ "$proto" == "udp" ]]; then ss -H -lnu; else ss -H -lnt; fi; } 2>/dev/null | awk -v suffix=":$port" '$4 ~ (suffix "$") { found=1 } END { exit !found }'; then
       fail "The $proto control port $port is already in use. Choose another port."
     fi
   fi
