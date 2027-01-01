@@ -203,6 +203,13 @@ func (c *TunnelUDPConn) Close() {
 	})
 }
 
+func tcpRTTAcknowledgementCode(negotiated bool) byte {
+	if negotiated {
+		return utils.SG_Ping
+	}
+	return utils.SG_RTT
+}
+
 func controlHandshakeCapability(manager *runtimecfg.Manager) byte {
 	if manager != nil {
 		// V4 advertises the distinct SG_Ping RTT acknowledgement protocol.
