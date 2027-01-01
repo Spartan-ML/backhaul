@@ -17,7 +17,7 @@ import (
 
 var logger = utils.NewLogger("info")
 
-const version = "v0.7.2"
+var version = "dev"
 
 func main() {
 	configPath := flag.String("c", "", "path to the configuration file (TOML format)")
