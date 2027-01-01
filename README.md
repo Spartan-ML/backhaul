@@ -62,7 +62,7 @@ Generate a private CA and server/client certificates with:
 ./scripts/generate-pki.sh ./pki tunnel.example.net
 ```
 
-Keep `pki/ca.key` offline. Provision the server with `server.crt`, `server.key`, and `ca.crt`; provision the client with `client.crt`, `client.key`, and `ca.crt`. See [SECURITY.md](SECURITY.md) for full provisioning, firewall, and certificate rotation instructions, and the [TCP example](examples/server.toml) / [UDP examples](examples/server-udp.toml).
+For manual provisioning, keep `pki/ca.key` offline. The managed installer keeps the CA private key in the server instance directory with restrictive permissions and never includes it in the client bundle. Provision the server with `server.crt`, `server.key`, and `ca.crt`; provision the client with `client.crt`, `client.key`, and `ca.crt`. See [SECURITY.md](SECURITY.md) for full provisioning, firewall, and certificate rotation instructions, and the [TCP example](examples/server.toml) / [UDP examples](examples/server-udp.toml).
 
 ## Installation
 
