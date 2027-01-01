@@ -35,6 +35,9 @@ jobs:
           go test -race ./...
           go build ./...
 
+      - name: Validate installer and manager shell syntax
+        run: bash -n install.sh scripts/backhaulctl.sh scripts/generate-pki.sh
+
       - name: Validate GoReleaser configuration
         uses: goreleaser/goreleaser-action@v6
         with:
