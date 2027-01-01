@@ -14,19 +14,19 @@ import (
 )
 
 const (
-	PeerProtocolVersion   = 1
-	PeerProtocolVersionV2 = 2
-	PeerProtocolVersionV3 = 3
-	PeerOperationTimeout  = 4 * time.Second
-	peerTransactionTimeout = 30 * time.Second
-	maxPeerTransactions   = 1
+	PeerProtocolVersion      = 1
+	PeerProtocolVersionV2    = 2
+	PeerProtocolVersionV3    = 3
+	PeerOperationTimeout     = 4 * time.Second
+	peerTransactionTimeout   = 30 * time.Second
+	maxPeerTransactions      = 1
 	peerHostMetricsMessageID = "00000000000000000000000000000000"
 )
 
 var (
-	ErrPeerUnavailable         = errors.New("authenticated peer control channel is unavailable")
-	ErrPeerTimeout             = errors.New("peer runtime update timed out")
-	ErrPeerCommitUnconfirmed   = errors.New("peer runtime update could not be confirmed")
+	ErrPeerUnavailable       = errors.New("authenticated peer control channel is unavailable")
+	ErrPeerTimeout           = errors.New("peer runtime update timed out")
+	ErrPeerCommitUnconfirmed = errors.New("peer runtime update could not be confirmed")
 )
 
 type PeerValues struct {
@@ -41,7 +41,7 @@ type PeerValues struct {
 // MuxCapacity is zero for peers that do not serve multiplexed sessions.
 type PeerCapabilities struct {
 	ProtocolVersion int
-	MuxCapacity    int
+	MuxCapacity     int
 }
 
 type PeerMessage struct {
@@ -63,20 +63,20 @@ type peerTransaction struct {
 }
 
 type PeerCoordinator struct {
-	manager         *Manager
-	mu              sync.Mutex
-	messageMu       sync.RWMutex
-	send            func([]byte) error
-	ready           bool
-	readyCh         chan struct{}
-	session         uint64
-	protocolVersion int
+	manager          *Manager
+	mu               sync.Mutex
+	messageMu        sync.RWMutex
+	send             func([]byte) error
+	ready            bool
+	readyCh          chan struct{}
+	session          uint64
+	protocolVersion  int
 	localMuxCapacity int
-	peerMuxCapacity int
-	waiting         map[string]chan PeerMessage
-	inbound         map[string]*peerTransaction
-	done            map[string]string
-	doneIDs         []string
+	peerMuxCapacity  int
+	waiting          map[string]chan PeerMessage
+	inbound          map[string]*peerTransaction
+	done             map[string]string
+	doneIDs          []string
 }
 
 func newPeerCoordinator(manager *Manager) *PeerCoordinator {

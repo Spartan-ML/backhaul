@@ -678,10 +678,10 @@ func TestControllerDoesNotInferNetworkHealthFromHostPressureAlone(t *testing.T) 
 	manager := controllerManager(t, ProfileBalanced, 8, 0)
 	controller := NewController(manager)
 	sample := Telemetry{
-		HostCPUPercent: 95,
-		HostCPUValid: true,
+		HostCPUPercent:        95,
+		HostCPUValid:          true,
 		HostMemoryUsedPercent: 95,
-		HostMemoryValid: true,
+		HostMemoryValid:       true,
 	}
 	now := time.Unix(930, 0)
 
@@ -742,9 +742,9 @@ func TestControllerUsesPeerRetransmissionsForNetworkDegradation(t *testing.T) {
 	sample := healthyTelemetry(2, 1)
 	sample.PeerHostMetricsValid = true
 	sample.PeerHostMetrics = HostMetrics{
-		TCPRetransmitRate: 0.08,
+		TCPRetransmitRate:  0.08,
 		TCPRetransmitValid: true,
-		TCPOutSegments:    100,
+		TCPOutSegments:     100,
 	}
 	now := time.Unix(950, 0)
 
@@ -773,15 +773,13 @@ func TestControllerRejectsInvalidPeerHostTelemetry(t *testing.T) {
 	}
 }
 
-
-
 func TestAdaptiveSocketBufferTargetUsesDirectionalBDPAndBounds(t *testing.T) {
 	policy := controllerManager(t, ProfileBalanced, 8, 0).Snapshot().Policy
 	sample := Telemetry{
-		RTT:                 100 * time.Millisecond,
-		RTTValid:            true,
-		ThroughputValid:     true,
-		SampleInterval:      10 * time.Second,
+		RTT:                  100 * time.Millisecond,
+		RTTValid:             true,
+		ThroughputValid:      true,
+		SampleInterval:       10 * time.Second,
 		ReceiveThroughputBPS: 10_000_000,
 		SendThroughputBPS:    5 << 20,
 	}

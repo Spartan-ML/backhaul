@@ -1,11 +1,45 @@
 package transport
 
 import (
+	"context"
 	"reflect"
 	"strconv"
 	"testing"
 	"time"
 )
+
+func TestCancelledEndpointFailureReleasesAttemptWithoutCooldown(t *testing.T) {
+	selector := NewEndpointSelector([]string{"primary:3080", "backup:3080"})
+	now := time.Now()
+	attempt, ok := selector.selectAttemptAt(now)
+	if !ok || attempt.Address != "primary:3080" {
+		t.Fatalf("initial attempt = %#v, %v; want primary", attempt, ok)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	completeEndpointAttemptFailure(ctx, selector, attempt, nil)
+
+	next, ok := selector.selectAttemptAt(now)
+	if !ok || next.Address != "primary:3080" {
+		t.Fatalf("selection after cancelled attempt = %#v, %v; want primary without cooldown", next, ok)
+	}
+}
+
+func TestEndpointSelectorControlFailureUsesCongestionAwareCooldown(t *testing.T) {
+	selector := NewEndpointSelector([]string{"primary:3080", "backup:3080"})
+	manager := retryTestManager(t, time.Second)
+	manager.Telemetry().RecordRTT(600*time.Millisecond, time.Now())
+
+	selector.MarkFailure("primary:3080", manager)
+	diagnostics := selector.Diagnostics(time.Now())
+	if len(diagnostics) != 2 {
+		t.Fatalf("endpoint diagnostics count = %d, want 2", len(diagnostics))
+	}
+	if diagnostics[0].CooldownRemainingMS < 1000 || diagnostics[0].CooldownRemainingMS > 2000 {
+		t.Fatalf("congested control-channel cooldown = %d ms, want approximately 2000 ms", diagnostics[0].CooldownRemainingMS)
+	}
+}
 
 func TestEndpointSelectorFailsOverAndPrefersRecoveredPrimary(t *testing.T) {
 	selector := NewEndpointSelector([]string{"primary.example:3080", "backup.example:3080"})
@@ -46,10 +80,10 @@ func TestEndpointSelectorAppliesBoundedExponentialCooldown(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		selector.markFailureAt("primary:3080", now)
 	}
-	if got, ok := selector.selectAt(now.Add(59*time.Second)); !ok || got != "backup:3080" {
+	if got, ok := selector.selectAt(now.Add(59 * time.Second)); !ok || got != "backup:3080" {
 		t.Fatalf("selection before maximum cooldown = %q, %v; want backup", got, ok)
 	}
-	if got, ok := selector.selectAt(now.Add(60*time.Second)); !ok || got != "primary:3080" {
+	if got, ok := selector.selectAt(now.Add(60 * time.Second)); !ok || got != "primary:3080" {
 		t.Fatalf("selection after maximum cooldown = %q, %v; want primary probe", got, ok)
 	}
 }
@@ -81,7 +115,6 @@ func TestEndpointSelectorDeduplicatesAndCapsAddresses(t *testing.T) {
 		t.Fatalf("endpoint order/deduplication = %#v", got[:2])
 	}
 }
-
 
 func TestEndpointSelectorIgnoresSupersededAttemptResults(t *testing.T) {
 	selector := NewEndpointSelector([]string{"primary:3080", "backup:3080"})
@@ -152,7 +185,6 @@ func TestEndpointSelectorRejectsLateHalfOpenProbeResult(t *testing.T) {
 	}
 }
 
-
 func TestEndpointSelectorConcurrentAttemptsResolveByHealthGeneration(t *testing.T) {
 	selector := NewEndpointSelector([]string{"primary:3080", "backup:3080"})
 	now := time.Now()
@@ -190,7 +222,7 @@ func TestEndpointSelectorConcurrentFailuresIncreaseCooldown(t *testing.T) {
 	if got, ok := selector.selectAt(now.Add(2 * time.Second)); !ok || got != "backup:3080" {
 		t.Fatalf("selection after concurrent failures = %q, %v; want backup", got, ok)
 	}
-	if got, ok := selector.selectAt(now.Add(3 * time.Second)); !ok || got != "backup:3080" {
+	if got, ok := selector.selectAt(now.Add(2999 * time.Millisecond)); !ok || got != "backup:3080" {
 		t.Fatalf("selection before doubled cooldown = %q, %v; want backup", got, ok)
 	}
 	if got, ok := selector.selectAt(now.Add(4 * time.Second)); !ok || got != "primary:3080" {

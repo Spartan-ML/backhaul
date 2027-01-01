@@ -3,12 +3,35 @@ package transport
 import (
 	"context"
 	"math/rand/v2"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/musix/backhaul/internal/runtimecfg"
 	"github.com/sirupsen/logrus"
 )
+
+// telemetryCollector returns nil when adaptive runtime settings are not
+// configured, keeping optional telemetry transparent to transport operation.
+func telemetryCollector(manager *runtimecfg.Manager) *runtimecfg.TelemetryCollector {
+	if manager == nil {
+		return nil
+	}
+	return manager.Telemetry()
+}
+
+// completeEndpointAttemptFailure does not penalize an endpoint when a dial
+// failed because the owning transport was cancelled or shut down.
+func completeEndpointAttemptFailure(ctx context.Context, selector *EndpointSelector, attempt EndpointAttempt, manager *runtimecfg.Manager) {
+	if selector == nil {
+		return
+	}
+	if ctx != nil && ctx.Err() != nil {
+		selector.ReleaseAttempt(attempt)
+		return
+	}
+	selector.CompleteFailure(attempt, time.Now(), manager)
+}
 
 // updatePoolConnection keeps the legacy local pool gauge and the shared
 // runtime telemetry gauge in sync.
@@ -27,22 +50,20 @@ func beginDialTelemetry(manager *runtimecfg.Manager, gate *recoveryGate, logger 
 		collector = manager.Telemetry()
 		collector.RecordDialAttempt()
 	}
-	succeeded := false
-	return func() {
-		if succeeded {
-			return
-		}
-		succeeded = true
-		if gate != nil {
-			previous := gate.diagnostics(time.Now())
-			gate.recordSuccess()
-			if previous.ConsecutiveFailures > 0 && logger != nil {
-				logger.WithFields(logrus.Fields{"event":"pool_recovery_reset","transport":transport,"previous_failures":previous.ConsecutiveFailures}).Info("pool recovery backoff cleared after successful connection")
+	var outcome sync.Once
+	markSuccess = func() {
+		outcome.Do(func() {
+			if gate != nil {
+				previous := gate.diagnostics(time.Now())
+				gate.recordSuccess()
+				if previous.ConsecutiveFailures > 0 && logger != nil {
+					logger.WithFields(logrus.Fields{"event": "pool_recovery_reset", "transport": transport, "previous_failures": previous.ConsecutiveFailures}).Info("pool recovery backoff cleared after successful connection")
+				}
 			}
-		}
-	}, func() {
-		if !succeeded {
-			succeeded = true
+		})
+	}
+	recordFailure = func() {
+		outcome.Do(func() {
 			if collector != nil {
 				collector.RecordDialFailure()
 			}
@@ -50,7 +71,7 @@ func beginDialTelemetry(manager *runtimecfg.Manager, gate *recoveryGate, logger 
 				gate.recordFailure(time.Now(), manager)
 			}
 			if logger != nil {
-				fields := logrus.Fields{"event":"pool_dial_failed","transport":transport}
+				fields := logrus.Fields{"event": "pool_dial_failed", "transport": transport}
 				if gate != nil {
 					snapshot := gate.diagnostics(time.Now())
 					fields["consecutive_failures"] = snapshot.ConsecutiveFailures
@@ -59,8 +80,19 @@ func beginDialTelemetry(manager *runtimecfg.Manager, gate *recoveryGate, logger 
 				}
 				logger.WithFields(fields).Warn("tunnel pool dial failed")
 			}
-		}
+		})
 	}
+	return markSuccess, recordFailure
+}
+
+// recordDialFailureIfActive ignores pool dial failures caused by normal
+// transport cancellation so shutdown does not extend the next lifecycle's
+// recovery backoff.
+func recordDialFailureIfActive(ctx context.Context, recordFailure func()) {
+	if recordFailure == nil || (ctx != nil && ctx.Err() != nil) {
+		return
+	}
+	recordFailure()
 }
 
 // adaptiveDialTimeout uses a fresh measured RTT to extend slow-path

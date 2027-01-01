@@ -10,9 +10,13 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/musix/backhaul/internal/utils"
 	"github.com/sirupsen/logrus"
 )
@@ -163,4 +167,131 @@ func TestTCPClientReconnectsAfterControlChannelDrop(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("control server did not stop")
 	}
+}
+
+func newClientControlWebSocketPair(t *testing.T) (*websocket.Conn, *websocket.Conn) {
+	t.Helper()
+	upgraded := make(chan *websocket.Conn, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		upgraded <- conn
+	}))
+	t.Cleanup(server.Close)
+	client, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("dial test websocket: %v", err)
+	}
+	serverConn := <-upgraded
+	t.Cleanup(func() {
+		_ = client.Close()
+		_ = serverConn.Close()
+	})
+	return serverConn, client
+}
+
+func assertClientHandlerKeepsReplacement(t *testing.T, handler func(), closeOldPeer func() error, replacementStillCurrent func() bool) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		handler()
+		close(done)
+	}()
+	if err := closeOldPeer(); err != nil {
+		t.Fatalf("close old control peer: %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler did not exit after its original control connection closed")
+	}
+	if !replacementStillCurrent() {
+		t.Fatal("old control handler disturbed the replacement connection")
+	}
+}
+
+func TestClientControlHandlersRemainBoundToOriginalConnection(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("TCP", func(t *testing.T) {
+		oldConn, oldPeer := net.Pipe()
+		newConn, newPeer := net.Pipe()
+		defer newConn.Close()
+		defer newPeer.Close()
+		client := &TcpTransport{ctx: ctx, config: &TcpConfig{}, logger: logrus.New()}
+		client.controlReconnectMu.Lock()
+		client.controlChannel = newConn
+		client.controlReconnectMu.Unlock()
+		assertClientHandlerKeepsReplacement(t, func() { client.channelHandler(oldConn) }, oldPeer.Close, func() bool {
+			client.controlReconnectMu.Lock()
+			defer client.controlReconnectMu.Unlock()
+			return client.controlChannel == newConn
+		})
+	})
+
+	t.Run("TCPMUX", func(t *testing.T) {
+		oldConn, oldPeer := net.Pipe()
+		newConn, newPeer := net.Pipe()
+		defer newConn.Close()
+		defer newPeer.Close()
+		client := &TcpMuxTransport{ctx: ctx, config: &TcpMuxConfig{}, logger: logrus.New()}
+		client.controlReconnectMu.Lock()
+		client.controlChannel = newConn
+		client.controlReconnectMu.Unlock()
+		assertClientHandlerKeepsReplacement(t, func() { client.channelHandler(oldConn) }, oldPeer.Close, func() bool {
+			client.controlReconnectMu.Lock()
+			defer client.controlReconnectMu.Unlock()
+			return client.controlChannel == newConn
+		})
+	})
+
+	t.Run("UDP", func(t *testing.T) {
+		oldConn, oldPeer := net.Pipe()
+		newConn, newPeer := net.Pipe()
+		defer newConn.Close()
+		defer newPeer.Close()
+		client := &UdpTransport{ctx: ctx, config: &UdpConfig{}, logger: logrus.New()}
+		client.controlReconnectMu.Lock()
+		client.controlChannel = newConn
+		client.controlReconnectMu.Unlock()
+		assertClientHandlerKeepsReplacement(t, func() { client.channelHandler(oldConn) }, oldPeer.Close, func() bool {
+			client.controlReconnectMu.Lock()
+			defer client.controlReconnectMu.Unlock()
+			return client.controlChannel == newConn
+		})
+	})
+
+	t.Run("WS", func(t *testing.T) {
+		oldConn, oldPeer := newClientControlWebSocketPair(t)
+		newConn, newPeer := newClientControlWebSocketPair(t)
+		defer newConn.Close()
+		defer newPeer.Close()
+		client := &WsTransport{ctx: ctx, config: &WsConfig{}, logger: logrus.New()}
+		client.controlReconnectMu.Lock()
+		client.controlChannel = newConn
+		client.controlReconnectMu.Unlock()
+		assertClientHandlerKeepsReplacement(t, func() { client.channelHandler(oldConn) }, oldPeer.Close, func() bool {
+			client.controlReconnectMu.Lock()
+			defer client.controlReconnectMu.Unlock()
+			return client.controlChannel == newConn
+		})
+	})
+
+	t.Run("WSMUX", func(t *testing.T) {
+		oldConn, oldPeer := newClientControlWebSocketPair(t)
+		newConn, newPeer := newClientControlWebSocketPair(t)
+		defer newConn.Close()
+		defer newPeer.Close()
+		client := &WsMuxTransport{ctx: ctx, config: &WsMuxConfig{}, logger: logrus.New()}
+		client.controlReconnectMu.Lock()
+		client.controlChannel = newConn
+		client.controlReconnectMu.Unlock()
+		assertClientHandlerKeepsReplacement(t, func() { client.channelHandler(oldConn) }, oldPeer.Close, func() bool {
+			client.controlReconnectMu.Lock()
+			defer client.controlReconnectMu.Unlock()
+			return client.controlChannel == newConn
+		})
+	})
 }

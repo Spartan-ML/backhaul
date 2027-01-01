@@ -25,25 +25,25 @@ import (
 
 type TcpTransport struct {
 	controlHandshakeChannel chan net.Conn
-	config         *TcpConfig
-	parentctx      context.Context
-	ctx            context.Context
-	cancel         context.CancelFunc
-	logger         *logrus.Logger
-	tunnelChannel  chan net.Conn
-	localChannel   chan LocalTCPConn
-	reqNewConnChan chan struct{}
-	controlMu      sync.RWMutex
-	controlWriteMu sync.Mutex
-	controlChannel net.Conn
-	restartMutex   sync.Mutex
-	launchMu       sync.Mutex
-	stopping       bool
-	wg             sync.WaitGroup
-	usageMonitor   *web.Usage
-	activeUDPFlows atomic.Int32
-	rtt            atomic.Int64 // in ms, for UDP
-	liveSockets    network.TCPConnRegistry
+	config                  *TcpConfig
+	parentctx               context.Context
+	ctx                     context.Context
+	cancel                  context.CancelFunc
+	logger                  *logrus.Logger
+	tunnelChannel           chan net.Conn
+	localChannel            chan LocalTCPConn
+	reqNewConnChan          chan struct{}
+	controlMu               sync.RWMutex
+	controlWriteMu          sync.Mutex
+	controlChannel          net.Conn
+	restartMutex            sync.Mutex
+	launchMu                sync.Mutex
+	stopping                bool
+	wg                      sync.WaitGroup
+	usageMonitor            *web.Usage
+	activeUDPFlows          atomic.Int32
+	rtt                     atomic.Int64 // in ms, for UDP
+	liveSockets             network.TCPConnRegistry
 }
 
 type TcpConfig struct {
@@ -126,6 +126,8 @@ func (s *TcpTransport) Start() {
 		s.cancel = cycleCancel
 		s.restartMutex.Unlock()
 
+		s.launch(func() { runPeerHostMetricsPublisher(cycleCtx, s.config.RuntimeSettings, s.logger) })
+
 		s.tunnelChannel = make(chan net.Conn, s.config.ChannelSize)
 		s.controlHandshakeChannel = make(chan net.Conn, 1)
 		s.localChannel = make(chan LocalTCPConn, s.config.ChannelSize)
@@ -139,8 +141,8 @@ func (s *TcpTransport) Start() {
 		}
 
 		s.launch(s.tunnelListener)
-		s.channelHandshake()
-		if cycleCtx.Err() == nil && s.getControlChannel() != nil {
+		controlChannel := s.channelHandshake()
+		if cycleCtx.Err() == nil && controlChannel != nil {
 			s.config.TunnelStatus = "Connected (TCP)"
 			s.usageMonitor.SetTunnelStatus("Connected (TCP)")
 			numCPU := runtime.NumCPU()
@@ -148,7 +150,7 @@ func (s *TcpTransport) Start() {
 				numCPU = 4
 			}
 			s.launch(s.parsePortMappings)
-			s.launch(s.channelHandler)
+			s.launch(func() { s.channelHandler(controlChannel) })
 			for i := 0; i < numCPU; i++ {
 				s.launch(s.handleLoop)
 			}
@@ -205,11 +207,11 @@ func (s *TcpTransport) Restart() {
 	}
 }
 
-func (s *TcpTransport) channelHandshake() {
+func (s *TcpTransport) channelHandshake() net.Conn {
 	for {
 		select {
 		case <-s.ctx.Done():
-			return
+			return nil
 		case conn := <-s.controlHandshakeChannel:
 			stopConnClose := context.AfterFunc(s.ctx, func() { _ = conn.Close() })
 			if err := conn.SetReadDeadline(time.Now().Add(15 * time.Second)); err != nil {
@@ -255,21 +257,20 @@ func (s *TcpTransport) channelHandshake() {
 			s.setControlChannel(conn)
 			stopConnClose()
 			s.logger.Info("control channel successfully established")
-			return
+			return conn
 		}
 	}
 }
-
 
 func (s *TcpTransport) channelHandshakeSupervisor() {
 	if s.ctx.Err() != nil {
 		return
 	}
-	s.channelHandshake()
-	if s.ctx.Err() == nil && s.getControlChannel() != nil {
+	controlChannel := s.channelHandshake()
+	if s.ctx.Err() == nil && controlChannel != nil {
 		s.config.TunnelStatus = "Connected (TCP)"
 		s.usageMonitor.SetTunnelStatus("Connected (TCP)")
-		s.launch(s.channelHandler)
+		s.launch(func() { s.channelHandler(controlChannel) })
 	}
 }
 
@@ -291,22 +292,23 @@ func (s *TcpTransport) restartControlChannel(expected net.Conn) {
 	s.launch(s.channelHandshakeSupervisor)
 }
 
-func (s *TcpTransport) channelHandler() {
-	controlChannel := s.getControlChannel()
+func (s *TcpTransport) channelHandler(controlChannel net.Conn) {
 	if controlChannel == nil {
+		return
+	}
+	s.controlMu.Lock()
+	if s.controlChannel != controlChannel {
+		s.controlMu.Unlock()
 		return
 	}
 	peerSession := uint64(0)
 	detachPeer := func() {}
 	if manager := s.config.RuntimeSettings; manager != nil {
-		controlChannel := s.getControlChannel()
 		peerSession, detachPeer = manager.PeerCoordinator().AttachWithCapabilitiesSession(func(payload []byte) error {
 			return utils.SendControlPayloadLocked(&s.controlWriteMu, controlChannel, utils.SG_RuntimeUpdate, payload)
 		}, runtimecfg.PeerCapabilities{ProtocolVersion: runtimecfg.PeerProtocolVersionV3})
 	}
-	if manager := s.config.RuntimeSettings; manager != nil {
-		startPeerHostMetricsPublisher(s.ctx, manager, s.logger)
-	}
+	s.controlMu.Unlock()
 	defer detachPeer()
 
 	heartbeatInterval := effectiveHeartbeatInterval(s.config.Heartbeat)
@@ -330,8 +332,8 @@ func (s *TcpTransport) channelHandler() {
 			default:
 				message, err := utils.ReceiveControlMessage(controlChannel)
 				if err != nil {
-							s.logger.Error("failed to read from channel connection. ", err)
-						s.restartControlChannel(controlChannel)
+					s.logger.Error("failed to read from channel connection. ", err)
+					s.restartControlChannel(controlChannel)
 					return
 				}
 				select {
@@ -342,7 +344,6 @@ func (s *TcpTransport) channelHandler() {
 			}
 		}
 	})
-
 
 	for {
 		select {

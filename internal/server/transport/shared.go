@@ -212,33 +212,32 @@ func controlHandshakeCapability(manager *runtimecfg.Manager) byte {
 
 const peerHostMetricsSampleInterval = 10 * time.Second
 
-// startPeerHostMetricsPublisher sends fresh server-host measurements to the
-// authenticated client. Its lifetime is bound to the control-channel cycle.
-func startPeerHostMetricsPublisher(ctx context.Context, manager *runtimecfg.Manager, logger *logrus.Logger) {
+// runPeerHostMetricsPublisher sends fresh server-host measurements to the
+// authenticated client until the owning transport cycle is cancelled. The
+// caller runs it in the transport's tracked worker group.
+func runPeerHostMetricsPublisher(ctx context.Context, manager *runtimecfg.Manager, logger *logrus.Logger) {
 	if ctx == nil || manager == nil {
 		return
 	}
-	go func() {
-		ticker := time.NewTicker(peerHostMetricsSampleInterval)
-		defer ticker.Stop()
-		coordinator := manager.PeerCoordinator()
-		telemetry := manager.Telemetry()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if !coordinator.Connected() {
-					continue
-				}
-				telemetry.SampleHostMetrics()
-				if err := coordinator.PublishHostMetrics(telemetry.HostMetricsSnapshot()); err != nil &&
-					!errors.Is(err, runtimecfg.ErrPeerUnavailable) && logger != nil {
-					logger.Warnf("failed to publish server host telemetry: %v", err)
-				}
+	ticker := time.NewTicker(peerHostMetricsSampleInterval)
+	defer ticker.Stop()
+	coordinator := manager.PeerCoordinator()
+	telemetry := manager.Telemetry()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if !coordinator.Connected() {
+				continue
+			}
+			telemetry.SampleHostMetrics()
+			if err := coordinator.PublishHostMetrics(telemetry.HostMetricsSnapshot()); err != nil &&
+				!errors.Is(err, runtimecfg.ErrPeerUnavailable) && logger != nil {
+				logger.Warnf("failed to publish server host telemetry: %v", err)
 			}
 		}
-	}()
+	}
 }
 
 func applyRuntimeTCPOptions(conn net.Conn, manager *runtimecfg.Manager, fallback runtimecfg.Values) error {

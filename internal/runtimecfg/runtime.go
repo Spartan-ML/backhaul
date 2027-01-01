@@ -25,14 +25,14 @@ const (
 )
 
 type Policy struct {
-	Enabled          bool
-	Profile          Profile
-	MinPoolTarget    int
-	MaxPoolTarget    int
-	MinRetryInterval time.Duration
-	MaxRetryInterval time.Duration
-	MinKeepAlive     time.Duration
-	MaxKeepAlive     time.Duration
+	Enabled             bool
+	Profile             Profile
+	MinPoolTarget       int
+	MaxPoolTarget       int
+	MinRetryInterval    time.Duration
+	MaxRetryInterval    time.Duration
+	MinKeepAlive        time.Duration
+	MaxKeepAlive        time.Duration
 	MinHeartbeat        time.Duration
 	MaxHeartbeat        time.Duration
 	MinSocketBufferSize int

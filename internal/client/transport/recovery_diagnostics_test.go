@@ -5,8 +5,27 @@ import (
 	"strings"
 	"testing"
 	"time"
-
 )
+
+func TestControlChannelConnectedReflectsReconnectState(t *testing.T) {
+	tests := []struct {
+		name             string
+		channelPresent   bool
+		reconnectPending bool
+		want             bool
+	}{
+		{name: "connected", channelPresent: true, want: true},
+		{name: "reconnecting", channelPresent: true, reconnectPending: true, want: false},
+		{name: "disconnected", want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := controlChannelConnected(test.channelPresent, test.reconnectPending); got != test.want {
+				t.Fatalf("controlChannelConnected(%t, %t) = %t, want %t", test.channelPresent, test.reconnectPending, got, test.want)
+			}
+		})
+	}
+}
 
 func TestRecoveryDiagnosticsSanitizesEndpointIdentity(t *testing.T) {
 	now := time.Now()
@@ -64,4 +83,3 @@ func TestRecoveryGateDiagnosticsIsReadOnly(t *testing.T) {
 		t.Fatalf("diagnostic read mutated recovery gate: before %#v after %#v", before, after)
 	}
 }
-

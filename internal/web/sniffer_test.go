@@ -255,7 +255,6 @@ func TestIndependentUsageStoresSerializePersistence(t *testing.T) {
 	}
 }
 
-
 func TestRecoveryDiagnosticsHandlerAndMethodRestrictions(t *testing.T) {
 	usage := newTestUsage(filepath.Join(t.TempDir(), "usage.json"))
 	usage.SetRecoveryDiagnosticsProvider(func() any {
@@ -291,5 +290,8 @@ func TestRecoveryDiagnosticsHandlerUnavailableWithoutProvider(t *testing.T) {
 	usage.recoveryHandler(response, httptest.NewRequest(http.MethodGet, "/recovery", nil))
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("GET /recovery without provider = %d, want 503", response.Code)
+	}
+	if response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("Cache-Control = %q for unavailable diagnostics, want no-store", response.Header().Get("Cache-Control"))
 	}
 }

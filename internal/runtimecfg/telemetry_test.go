@@ -14,9 +14,9 @@ func (a telemetryTestAddr) String() string  { return string(a) }
 
 type telemetryTestConn struct {
 	net.Conn
-	readData       []byte
-	written        int
-	writeClosed    bool
+	readData    []byte
+	written     int
+	writeClosed bool
 }
 
 func (c *telemetryTestConn) Read(buffer []byte) (int, error) {
@@ -172,11 +172,11 @@ func TestTelemetryCollectorExpiresAndClearsPeerHostMetrics(t *testing.T) {
 	collector := NewTelemetryCollector()
 	start := time.Unix(1200, 0)
 	metrics := HostMetrics{
-		HostCPUPercent:    88,
-		HostCPUValid:      true,
-		TCPRetransmitRate: 0.04,
+		HostCPUPercent:     88,
+		HostCPUValid:       true,
+		TCPRetransmitRate:  0.04,
 		TCPRetransmitValid: true,
-		TCPOutSegments:    100,
+		TCPOutSegments:     100,
 	}
 	collector.SetPeerHostMetrics(metrics, start)
 
@@ -195,4 +195,3 @@ func TestTelemetryCollectorExpiresAndClearsPeerHostMetrics(t *testing.T) {
 		t.Fatalf("cleared peer metrics remained visible: %#v", cleared)
 	}
 }
-

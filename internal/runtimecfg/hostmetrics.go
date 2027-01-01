@@ -25,10 +25,10 @@ type HostMetrics struct {
 }
 
 type hostNetworkCounters struct {
-	tcpRetransmits    uint64
-	tcpOutSegments    uint64
-	interfaceDrops    uint64
-	interfacePackets  uint64
+	tcpRetransmits   uint64
+	tcpOutSegments   uint64
+	interfaceDrops   uint64
+	interfacePackets uint64
 }
 
 // hostMetricsSampler reads system-wide counters. Counter deltas are kept per
@@ -37,8 +37,8 @@ type hostNetworkCounters struct {
 type hostMetricsSampler struct {
 	mu sync.Mutex
 
-	previousTCP       hostNetworkCounters
-	previousInterface hostNetworkCounters
+	previousTCP          hostNetworkCounters
+	previousInterface    hostNetworkCounters
 	hasTCPBaseline       bool
 	hasInterfaceBaseline bool
 	hasCPUBaseline       bool

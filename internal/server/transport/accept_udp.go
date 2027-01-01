@@ -208,7 +208,7 @@ func (s *TcpTransport) handleUDPLoop(udpChan chan *LocalAcceptUDPConn, activeCon
 						mu.Lock()
 						if current, ok := (*activeConnections)[localConn.clientAddr.String()]; ok && current == localConn {
 							delete(*activeConnections, localConn.clientAddr.String())
-					}
+						}
 						localConn.Close()
 						mu.Unlock()
 						assigned = true

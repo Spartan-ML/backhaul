@@ -120,6 +120,11 @@ func validateRuntimeConfig(runtime config.RuntimeConfig, isServer bool, clientPo
 	if runtime.Cooldown < 0 || runtime.Cooldown > 86400 {
 		return fmt.Errorf("runtime.cooldown must be between 0 and 86400 seconds")
 	}
+	if runtime.MinSocketBufferSize < 1024 ||
+		runtime.MaxSocketBufferSize < runtime.MinSocketBufferSize ||
+		runtime.MaxSocketBufferSize > maxConfigSocketBufferBytes {
+		return fmt.Errorf("runtime socket buffer bounds must satisfy 1024 <= min_socket_buffer_size <= max_socket_buffer_size <= %d bytes", maxConfigSocketBufferBytes)
+	}
 	if isServer {
 		if serverKeepAlive < runtime.MinKeepAlive || serverKeepAlive > runtime.MaxKeepAlive {
 			return fmt.Errorf("server.keepalive_period must be within runtime keepalive bounds")
@@ -193,7 +198,6 @@ func validateRemoteAddress(address string) error {
 	}
 	return nil
 }
-
 
 const maxClientRemoteEndpoints = 8
 

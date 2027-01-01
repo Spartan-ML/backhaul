@@ -2,11 +2,11 @@ package runtimecfg
 
 import (
 	"context"
-
-	"github.com/musix/backhaul/config"
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/musix/backhaul/config"
 )
 
 func testPolicy() Policy {
@@ -16,7 +16,8 @@ func testPolicy() Policy {
 		MinRetryInterval: 100 * time.Millisecond, MaxRetryInterval: 30 * time.Second,
 		MinKeepAlive: time.Second, MaxKeepAlive: 10 * time.Minute,
 		MinHeartbeat: time.Second, MaxHeartbeat: 2 * time.Minute,
-		Cooldown: 15 * time.Second,
+		Cooldown:            15 * time.Second,
+		MinSocketBufferSize: DefaultMinAdaptiveSocketBuffer, MaxSocketBufferSize: DefaultMaxAdaptiveSocketBuffer,
 	}
 }
 

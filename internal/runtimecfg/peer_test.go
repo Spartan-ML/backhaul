@@ -26,8 +26,9 @@ func peerTestManager(t *testing.T, pool int, retry, keepAlive, heartbeat time.Du
 func markPeerReadyForTest(t *testing.T, coordinator *PeerCoordinator) {
 	t.Helper()
 	payload, err := encodePeerMessage(PeerMessage{
-		Kind: "hello-ack",
-		ID:   "00000000000000000000000000000000",
+		Kind:    "hello-ack",
+		Version: PeerProtocolVersionV3,
+		ID:      "00000000000000000000000000000000",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +98,7 @@ func TestPeerCoordinatorRejectsPeerPolicyWithoutChangingEitherSide(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	connectPeerCoordinators(client, server)
+	connectPeerCoordinators(t, client, server)
 
 	next := client.Snapshot().Values
 	next.KeepAlive = 5 * time.Second
@@ -289,14 +290,14 @@ func TestPeerCoordinatorRequiresAnAuthenticatedPeerSession(t *testing.T) {
 func TestPeerCoordinatorRollbackPreservesLocalChanges(t *testing.T) {
 	manager := peerTestManager(t, 2, 5*time.Second, 30*time.Second, 30*time.Second)
 	coordinator := manager.PeerCoordinator()
-	coordinator.Attach(func([]byte) error { return nil })
+	coordinator.AttachWithCapabilities(func([]byte) error { return nil }, PeerCapabilities{ProtocolVersion: PeerProtocolVersionV3})
 	markPeerReadyForTest(t, coordinator)
 
 	id := "abcdef0123456789abcdef0123456789"
 	before := manager.Snapshot().Values
 	proposed := peerValues(before)
 	proposed.KeepAlive = int64(90 * time.Second)
-	prepare, err := encodePeerMessage(PeerMessage{Kind: "prepare", ID: id, Values: proposed})
+	prepare, err := encodePeerMessage(PeerMessage{Version: PeerProtocolVersionV3, Kind: "prepare", ID: id, Values: proposed})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +313,7 @@ func TestPeerCoordinatorRollbackPreservesLocalChanges(t *testing.T) {
 	if _, err := manager.UpdateValues(local); err != nil {
 		t.Fatal(err)
 	}
-	commit, err := encodePeerMessage(PeerMessage{Kind: "commit", ID: id})
+	commit, err := encodePeerMessage(PeerMessage{Version: PeerProtocolVersionV3, Kind: "commit", ID: id})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +332,7 @@ func TestPeerCoordinatorRollbackPreservesLocalChanges(t *testing.T) {
 	if _, err := manager.UpdateValues(local); err != nil {
 		t.Fatal(err)
 	}
-	abort, err := encodePeerMessage(PeerMessage{Kind: "abort", ID: id})
+	abort, err := encodePeerMessage(PeerMessage{Version: PeerProtocolVersionV3, Kind: "abort", ID: id})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +348,7 @@ func TestPeerCoordinatorRollbackPreservesLocalChanges(t *testing.T) {
 func TestPeerCoordinatorDisconnectRollsBackProvisionalCommit(t *testing.T) {
 	manager := peerTestManager(t, 2, 5*time.Second, 30*time.Second, 30*time.Second)
 	coordinator := manager.PeerCoordinator()
-	detach := coordinator.Attach(func([]byte) error { return nil })
+	detach := coordinator.AttachWithCapabilities(func([]byte) error { return nil }, PeerCapabilities{ProtocolVersion: PeerProtocolVersionV3})
 	markPeerReadyForTest(t, coordinator)
 
 	before := manager.Snapshot().Values
@@ -355,14 +356,14 @@ func TestPeerCoordinatorDisconnectRollsBackProvisionalCommit(t *testing.T) {
 	next.KeepAlive = int64(90 * time.Second)
 	id := "1123456789abcdef0123456789abcdef"
 
-	prepare, err := encodePeerMessage(PeerMessage{Kind: "prepare", ID: id, Values: next})
+	prepare, err := encodePeerMessage(PeerMessage{Version: PeerProtocolVersionV3, Kind: "prepare", ID: id, Values: next})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := coordinator.HandleMessage(prepare); err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	commit, err := encodePeerMessage(PeerMessage{Kind: "commit", ID: id})
+	commit, err := encodePeerMessage(PeerMessage{Version: PeerProtocolVersionV3, Kind: "commit", ID: id})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,21 +383,21 @@ func TestPeerCoordinatorDisconnectRollsBackProvisionalCommit(t *testing.T) {
 func TestPeerCoordinatorAbortRollsBackProvisionalCommit(t *testing.T) {
 	manager := peerTestManager(t, 2, 5*time.Second, 30*time.Second, 30*time.Second)
 	coordinator := manager.PeerCoordinator()
-	coordinator.Attach(func([]byte) error { return nil })
+	coordinator.AttachWithCapabilities(func([]byte) error { return nil }, PeerCapabilities{ProtocolVersion: PeerProtocolVersionV3})
 	markPeerReadyForTest(t, coordinator)
 
 	id := "0123456789abcdef0123456789abcdef"
 	before := manager.Snapshot().Values
 	next := peerValues(before)
 	next.KeepAlive = int64(90 * time.Second)
-	prepare, err := encodePeerMessage(PeerMessage{Kind: "prepare", ID: id, Values: next})
+	prepare, err := encodePeerMessage(PeerMessage{Version: PeerProtocolVersionV3, Kind: "prepare", ID: id, Values: next})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := coordinator.HandleMessage(prepare); err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	commit, err := encodePeerMessage(PeerMessage{Kind: "commit", ID: id})
+	commit, err := encodePeerMessage(PeerMessage{Version: PeerProtocolVersionV3, Kind: "commit", ID: id})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -406,7 +407,7 @@ func TestPeerCoordinatorAbortRollsBackProvisionalCommit(t *testing.T) {
 	if manager.Snapshot().Values.KeepAlive != 90*time.Second {
 		t.Fatal("provisional commit was not applied")
 	}
-	abort, err := encodePeerMessage(PeerMessage{Kind: "abort", ID: id})
+	abort, err := encodePeerMessage(PeerMessage{Version: PeerProtocolVersionV3, Kind: "abort", ID: id})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -565,8 +566,6 @@ func TestPeerProtocolV3RejectsInvalidHostMetrics(t *testing.T) {
 	}
 }
 
-
-
 func TestPeerCoordinatorRejectsMessagesFromReplacedControlSession(t *testing.T) {
 	manager := peerTestManager(t, 4, 3*time.Second, 30*time.Second, 30*time.Second)
 	coordinator := manager.PeerCoordinator()
@@ -582,8 +581,9 @@ func TestPeerCoordinatorRejectsMessagesFromReplacedControlSession(t *testing.T) 
 	defer detachNew()
 
 	helloAck, err := encodePeerMessage(PeerMessage{
-		Kind: "hello-ack",
-		ID:   "00000000000000000000000000000000",
+		Kind:    "hello-ack",
+		Version: PeerProtocolVersionV3,
+		ID:      "00000000000000000000000000000000",
 	})
 	if err != nil {
 		t.Fatal(err)

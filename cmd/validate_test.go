@@ -389,6 +389,35 @@ func TestValidateRuntimeAdaptivePolicy(t *testing.T) {
 	}
 }
 
+func TestValidateRuntimeSocketBufferBounds(t *testing.T) {
+	base := validClientConfig()
+	base.Runtime.MinSocketBufferSize = 64 << 10
+	base.Runtime.MaxSocketBufferSize = 8 << 20
+	if err := validateConfig(base); err != nil {
+		t.Fatalf("valid runtime socket-buffer bounds rejected: %v", err)
+	}
+
+	tests := []struct {
+		name string
+		min  int
+		max  int
+	}{
+		{name: "minimum below one kibibyte", min: 512, max: 8 << 20},
+		{name: "maximum below minimum", min: 2 << 20, max: 1 << 20},
+		{name: "maximum above supported cap", min: 64 << 10, max: maxConfigSocketBufferBytes + 1},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := validClientConfig()
+			cfg.Runtime.MinSocketBufferSize = test.min
+			cfg.Runtime.MaxSocketBufferSize = test.max
+			if err := validateConfig(cfg); err == nil {
+				t.Fatal("invalid runtime socket-buffer bounds were accepted")
+			}
+		})
+	}
+}
+
 func TestValidateServerRuntimeHeartbeatBounds(t *testing.T) {
 	cfg := validServerConfig()
 	cfg.Runtime.MinHeartbeat = 30

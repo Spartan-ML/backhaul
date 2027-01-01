@@ -67,7 +67,7 @@ func TestCompleteServerTLSHandshake(t *testing.T) {
 		clientDone <- clientTLS.Handshake()
 	}()
 
-	serverConn, err := completeServerTLSHandshake(context.Background(), serverTLS)
+	serverConn, err := completeServerTLSHandshake(context.Background(), serverTLS, &tls.Config{MinVersion: tls.VersionTLS13})
 	if err != nil {
 		t.Fatalf("complete server TLS handshake: %v", err)
 	}
@@ -91,7 +91,7 @@ func TestCompleteServerTLSHandshakeStopsOnCancellation(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		close(started)
-		_, err := completeServerTLSHandshake(ctx, serverTLS)
+		_, err := completeServerTLSHandshake(ctx, serverTLS, &tls.Config{MinVersion: tls.VersionTLS13})
 		done <- err
 	}()
 
@@ -111,7 +111,8 @@ func TestCompleteServerTLSHandshakeRejectsNonTLSConnection(t *testing.T) {
 	server, peer := net.Pipe()
 	defer peer.Close()
 
-	if _, err := completeServerTLSHandshake(context.Background(), server); err == nil {
+	go func() { _, _ = peer.Write([]byte("GET / HTTP/1.1\r\n\r\n")) }()
+	if _, err := completeServerTLSHandshake(context.Background(), server, &tls.Config{MinVersion: tls.VersionTLS13}); err == nil {
 		t.Fatal("non-TLS connection was accepted as an authenticated tunnel")
 	}
 }

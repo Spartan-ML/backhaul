@@ -22,50 +22,50 @@ import (
 )
 
 type WsTransport struct {
-	poolMaintainerOnce sync.Once
-	controlReconnectMu sync.Mutex
+	poolMaintainerOnce      sync.Once
+	controlReconnectMu      sync.Mutex
 	controlReconnectPending bool
-	controlEndpoint string
-	config          *WsConfig
-	parentctx       context.Context
-	ctx             context.Context
-	cancel          context.CancelFunc
-	logger          *logrus.Logger
-	controlChannel  *websocket.Conn
-	controlWriteMu sync.Mutex
-	peerProtocolVersion int
-	restartMutex    sync.Mutex
-	launchMu        sync.Mutex
-	stopping        bool
-	wg              sync.WaitGroup
-	usageMonitor    *web.Usage
-	poolConnections int32
-	poolSlotsInUse  int32
-	recovery        recoveryGate
-	loadConnections int32
-	controlFlow     chan struct{}
+	controlEndpoint         string
+	config                  *WsConfig
+	parentctx               context.Context
+	ctx                     context.Context
+	cancel                  context.CancelFunc
+	logger                  *logrus.Logger
+	controlChannel          *websocket.Conn
+	controlWriteMu          sync.Mutex
+	peerProtocolVersion     int
+	restartMutex            sync.Mutex
+	launchMu                sync.Mutex
+	stopping                bool
+	wg                      sync.WaitGroup
+	usageMonitor            *web.Usage
+	poolConnections         int32
+	poolSlotsInUse          int32
+	recovery                recoveryGate
+	loadConnections         int32
+	controlFlow             chan struct{}
 }
 type WsConfig struct {
 	EndpointSelector *EndpointSelector
-	RemoteAddr     string
-	TLSConfig      *tls.Config
-	Token          string
-	SnifferLog     string
-	TunnelStatus   string
-	Nodelay        bool
-	Sniffer        bool
-	KeepAlive      time.Duration
-	SO_RCVBUF      int
-	SO_SNDBUF      int
-	MSS            int
-	RetryInterval  time.Duration
-	DialTimeOut    time.Duration
-	ConnPoolSize   int
-	WebPort        int
-	Mode           config.TransportType
-	AggressivePool bool
-	EdgeIP         string
-	RuntimeSettings *runtimecfg.Manager
+	RemoteAddr       string
+	TLSConfig        *tls.Config
+	Token            string
+	SnifferLog       string
+	TunnelStatus     string
+	Nodelay          bool
+	Sniffer          bool
+	KeepAlive        time.Duration
+	SO_RCVBUF        int
+	SO_SNDBUF        int
+	MSS              int
+	RetryInterval    time.Duration
+	DialTimeOut      time.Duration
+	ConnPoolSize     int
+	WebPort          int
+	Mode             config.TransportType
+	AggressivePool   bool
+	EdgeIP           string
+	RuntimeSettings  *runtimecfg.Manager
 }
 
 func NewWSClient(parentCtx context.Context, config *WsConfig, logger *logrus.Logger) *WsTransport {
@@ -116,11 +116,12 @@ func (c *WsTransport) Start() {
 		c.cancel = cycleCancel
 		c.restartMutex.Unlock()
 
-		c.controlChannel = nil
-		c.poolMaintainerOnce = sync.Once{}
 		c.controlReconnectMu.Lock()
+		c.controlChannel = nil
+		c.controlEndpoint = ""
 		c.controlReconnectPending = false
 		c.controlReconnectMu.Unlock()
+		c.poolMaintainerOnce = sync.Once{}
 		c.poolConnections = 0
 		c.poolSlotsInUse = 0
 		c.loadConnections = 0
@@ -130,7 +131,7 @@ func (c *WsTransport) Start() {
 		c.usageMonitor.SetTunnelStatus("Disconnected (WS)")
 		c.usageMonitor.SetRecoveryDiagnosticsProvider(func() any {
 			c.controlReconnectMu.Lock()
-			connected := c.controlChannel != nil
+			connected := controlChannelConnected(c.controlChannel != nil, c.controlReconnectPending)
 			c.controlReconnectMu.Unlock()
 			return buildRecoveryDiagnostics("WS", connected, c.config.EndpointSelector, &c.recovery, c.config.RuntimeSettings, time.Now())
 		})
@@ -172,13 +173,13 @@ func (c *WsTransport) restartControlChannel(expected *websocket.Conn) {
 	}
 	c.controlReconnectPending = true
 	if c.config.EndpointSelector != nil && c.controlEndpoint != "" {
-		c.config.EndpointSelector.MarkFailure(c.controlEndpoint)
+		c.config.EndpointSelector.MarkFailure(c.controlEndpoint, c.config.RuntimeSettings)
 	}
 	current := c.controlChannel
 	c.controlReconnectMu.Unlock()
 
 	_ = current.Close()
-	c.logger.WithFields(logrus.Fields{"event":"control_channel_lost","transport":"WS"}).Warn("control channel lost; reconnecting without restarting the tunnel pool")
+	c.logger.WithFields(logrus.Fields{"event": "control_channel_lost", "transport": "WS"}).Warn("control channel lost; reconnecting without restarting the tunnel pool")
 	c.launch(c.channelDialer)
 }
 
@@ -208,7 +209,7 @@ func (c *WsTransport) channelDialer() {
 				SocketReceiveBuffer: c.config.SO_RCVBUF, SocketSendBuffer: c.config.SO_SNDBUF, MSS: c.config.MSS,
 			})
 			endpointAttempt, endpointOK := selectEndpointAttempt(c.config.RemoteAddr, c.config.EndpointSelector)
-	endpoint := endpointAttempt.Address
+			endpoint := endpointAttempt.Address
 			selectedEndpoint = endpointAttempt
 			if !endpointOK {
 				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
@@ -216,10 +217,11 @@ func (c *WsTransport) channelDialer() {
 				}
 				continue
 			}
-			tunnelWSConn, response, err := network.WebSocketDialerWithResponse(c.ctx, endpoint, c.config.EdgeIP, "/channel", c.config.DialTimeOut, values.KeepAlive, true, c.config.Token, c.config.Mode, 3, values.SocketReceiveBuffer, values.SocketSendBuffer, values.MSS, c.config.TLSConfig)
+			dialTimeout := adaptiveDialTimeout(c.config.DialTimeOut, c.config.RuntimeSettings)
+			tunnelWSConn, response, err := network.WebSocketDialerWithResponse(c.ctx, endpoint, c.config.EdgeIP, "/channel", dialTimeout, values.KeepAlive, true, c.config.Token, c.config.Mode, 3, values.SocketReceiveBuffer, values.SocketSendBuffer, values.MSS, c.config.TLSConfig)
 			if err != nil {
 				if c.config.EndpointSelector != nil {
-					c.config.EndpointSelector.CompleteFailure(endpointAttempt, time.Now(), c.config.RuntimeSettings)
+					completeEndpointAttemptFailure(c.ctx, c.config.EndpointSelector, endpointAttempt, c.config.RuntimeSettings)
 				}
 				c.logger.Errorf("control channel dialer: %v", err)
 				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
@@ -247,14 +249,21 @@ func (c *WsTransport) channelDialer() {
 			c.controlEndpoint = endpoint
 			c.controlReconnectPending = false
 			c.controlReconnectMu.Unlock()
-			context.AfterFunc(c.ctx, func() { _ = tunnelWSConn.Close() })
-			c.logger.WithFields(logrus.Fields{"event":"control_channel_recovered","transport":"WS"}).Info("control channel established successfully")
+			stopClose := closeWhenContextDone(c.ctx, tunnelWSConn)
+			c.logger.WithFields(logrus.Fields{"event": "control_channel_recovered", "transport": "WS"}).Info("control channel established successfully")
 
 			c.config.TunnelStatus = fmt.Sprintf("Connected (%s)", c.config.Mode)
 			c.usageMonitor.SetTunnelStatus(fmt.Sprintf("Connected (%s)", c.config.Mode))
 
 			c.startPoolMaintainer()
-			c.launch(c.channelHandler)
+			if !c.launch(func() {
+				defer stopClose()
+				c.channelHandler(tunnelWSConn)
+			}) {
+				stopClose()
+				_ = tunnelWSConn.Close()
+				return
+			}
 
 			return
 		}
@@ -331,7 +340,7 @@ func (c *WsTransport) poolMaintainer() {
 				if _, changed, err := controller.Observe(telemetry); err != nil {
 					c.logger.Warnf("adaptive runtime controller rejected telemetry: %v", err)
 				} else if changed {
-					c.logger.WithFields(logrus.Fields{"event":"adaptive_settings_updated","transport":"WS","runtime_revision":c.config.RuntimeSettings.Snapshot().Revision}).Info("adaptive runtime controller updated transport settings")
+					c.logger.WithFields(logrus.Fields{"event": "adaptive_settings_updated", "transport": "WS", "runtime_revision": c.config.RuntimeSettings.Snapshot().Revision}).Info("adaptive runtime controller updated transport settings")
 				}
 				continue
 			}
@@ -350,19 +359,27 @@ func (c *WsTransport) poolMaintainer() {
 	}
 }
 
-func (c *WsTransport) channelHandler() {
-	controlChannel := c.controlChannel
+func (c *WsTransport) channelHandler(controlChannel *websocket.Conn) {
 	if controlChannel == nil {
+		return
+	}
+	c.controlReconnectMu.Lock()
+	if c.controlChannel != controlChannel || c.controlReconnectPending {
+		c.controlReconnectMu.Unlock()
 		return
 	}
 	peerSession := uint64(0)
 	detachPeer := func() {}
-	defer func() { detachPeer() }()
+	var coordinator *runtimecfg.PeerCoordinator
 	if manager := c.config.RuntimeSettings; manager != nil && c.peerProtocolVersion > 0 {
-		coordinator := manager.PeerCoordinator()
+		coordinator = manager.PeerCoordinator()
 		peerSession, detachPeer = coordinator.AttachWithCapabilitiesSession(func(payload []byte) error {
 			return utils.SendWebSocketControlPayloadLocked(&c.controlWriteMu, controlChannel, websocket.BinaryMessage, utils.SG_RuntimeUpdate, payload)
 		}, runtimecfg.PeerCapabilities{ProtocolVersion: c.peerProtocolVersion})
+	}
+	c.controlReconnectMu.Unlock()
+	defer func() { detachPeer() }()
+	if coordinator != nil {
 		if err := coordinator.StartHandshakeForSession(peerSession); err != nil {
 			c.logger.Warnf("peer runtime capability handshake failed: %v", err)
 			c.restartControlChannel(controlChannel)
@@ -388,8 +405,8 @@ func (c *WsTransport) channelHandler() {
 			default:
 				_, frame, err := controlChannel.ReadMessage()
 				if err != nil {
-						c.logger.Error("failed to read from channel connection. ", err)
-						c.restartControlChannel(controlChannel)
+					c.logger.Error("failed to read from channel connection. ", err)
+					c.restartControlChannel(controlChannel)
 					return
 				}
 				msg, parseErr := utils.ParseWebSocketControlMessage(frame)
@@ -427,7 +444,9 @@ func (c *WsTransport) channelHandler() {
 				}
 				pendingRTT = time.Time{}
 			}
-			c.config.RuntimeSettings.Telemetry().RecordRTTProbeAttempt()
+			if c.config.RuntimeSettings != nil {
+				c.config.RuntimeSettings.Telemetry().RecordRTTProbeAttempt()
+			}
 			pendingRTT = time.Now()
 			err := utils.SendWebSocketControlByteLocked(&c.controlWriteMu, controlChannel, websocket.BinaryMessage, utils.SG_RTT)
 			if err != nil {
@@ -483,8 +502,6 @@ func (c *WsTransport) channelHandler() {
 }
 
 func (c *WsTransport) tunnelDialer() {
-	
-	defer recordDialFailure()
 	c.logger.Debugf("initiating new websocket tunnel connection to address %s", c.config.RemoteAddr)
 
 	values := currentRuntimeValues(c.config.RuntimeSettings, runtimecfg.Values{
@@ -506,18 +523,19 @@ func (c *WsTransport) tunnelDialer() {
 		return
 	}
 	markDialSuccess, recordDialFailure := beginDialTelemetry(c.config.RuntimeSettings, &c.recovery, c.logger, "WS")
-	defer recordDialFailure()
+	defer func() { recordDialFailureIfActive(c.ctx, recordDialFailure) }()
 	endpointEstablished := false
 	defer func() {
 		if !endpointEstablished && c.config.EndpointSelector != nil {
 			if c.ctx.Err() == nil {
-				c.config.EndpointSelector.CompleteFailure(endpointAttempt, time.Now(), c.config.RuntimeSettings)
+				completeEndpointAttemptFailure(c.ctx, c.config.EndpointSelector, endpointAttempt, c.config.RuntimeSettings)
 			} else {
 				c.config.EndpointSelector.ReleaseAttempt(endpointAttempt)
 			}
 		}
 	}()
-	tunnelConn, _, err := network.WebSocketDialerWithResponse(c.ctx, endpoint, c.config.EdgeIP, "/tunnel", c.config.DialTimeOut, values.KeepAlive, c.config.Nodelay, c.config.Token, c.config.Mode, 3, recvBuf, sendBuf, values.MSS, c.config.TLSConfig)
+	dialTimeout := adaptiveDialTimeout(c.config.DialTimeOut, c.config.RuntimeSettings)
+	tunnelConn, _, err := network.WebSocketDialerWithResponse(c.ctx, endpoint, c.config.EdgeIP, "/tunnel", dialTimeout, values.KeepAlive, c.config.Nodelay, c.config.Token, c.config.Mode, 3, recvBuf, sendBuf, values.MSS, c.config.TLSConfig)
 	if err != nil {
 		c.logger.Errorf("tunnel server dialer: %v", err)
 		return
@@ -591,7 +609,7 @@ func (c *WsTransport) localDialer(tunnelCon *websocket.Conn, remoteAddr string, 
 	}
 	c.logger.Debugf("connected to local address %s successfully", remoteAddr)
 
-	handlers.WSConnectionHandler(c.ctx, tunnelCon, localConnection, c.logger, c.usageMonitor, int(port), c.config.Sniffer, c.config.RuntimeSettings.Telemetry())
+	handlers.WSConnectionHandler(c.ctx, tunnelCon, localConnection, c.logger, c.usageMonitor, int(port), c.config.Sniffer, telemetryCollector(c.config.RuntimeSettings))
 }
 
 // launchTunnelDialer reserves one slot across connection establishment and

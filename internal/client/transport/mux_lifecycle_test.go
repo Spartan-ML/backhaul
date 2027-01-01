@@ -21,6 +21,7 @@ func TestTCPMuxControlHandlerStopsOnContextCancellation(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	transport := &TcpMuxTransport{
+		config:         &TcpMuxConfig{},
 		ctx:            ctx,
 		cancel:         cancel,
 		controlChannel: control,
@@ -29,7 +30,7 @@ func TestTCPMuxControlHandlerStopsOnContextCancellation(t *testing.T) {
 	}
 	closeWhenContextDone(ctx, control)
 
-	transport.launch(transport.channelHandler)
+	transport.launch(func() { transport.channelHandler(control) })
 	done := make(chan struct{})
 	go func() {
 		transport.wg.Wait()
@@ -122,6 +123,7 @@ func TestWSControlHandlerStopsOnContextCancellation(t *testing.T) {
 	control, _ := newTestWebSocketPair(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	transport := &WsTransport{
+		config:         &WsConfig{},
 		ctx:            ctx,
 		cancel:         cancel,
 		controlChannel: control,
@@ -130,7 +132,7 @@ func TestWSControlHandlerStopsOnContextCancellation(t *testing.T) {
 	}
 	closeWhenContextDone(ctx, control)
 
-	transport.launch(transport.channelHandler)
+	transport.launch(func() { transport.channelHandler(control) })
 	done := make(chan struct{})
 	go func() {
 		transport.wg.Wait()
@@ -149,6 +151,7 @@ func TestWSMuxControlHandlerStopsOnContextCancellation(t *testing.T) {
 	control, _ := newTestWebSocketPair(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	transport := &WsMuxTransport{
+		config:         &WsMuxConfig{},
 		ctx:            ctx,
 		cancel:         cancel,
 		controlChannel: control,
@@ -157,7 +160,7 @@ func TestWSMuxControlHandlerStopsOnContextCancellation(t *testing.T) {
 	}
 	closeWhenContextDone(ctx, control)
 
-	transport.launch(transport.channelHandler)
+	transport.launch(func() { transport.channelHandler(control) })
 	done := make(chan struct{})
 	go func() {
 		transport.wg.Wait()
@@ -187,6 +190,7 @@ func TestWSMuxSessionHandlerExitsWhenPeerSessionCloses(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	transport := &WsMuxTransport{
+		config:          &WsMuxConfig{},
 		smuxConfig:      cfg,
 		ctx:             ctx,
 		logger:          logrus.New(),
@@ -218,6 +222,7 @@ func TestTCPControlHandlerStopsOnContextCancellation(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	transport := &TcpTransport{
+		config:         &TcpConfig{},
 		ctx:            ctx,
 		cancel:         cancel,
 		controlChannel: control,
@@ -226,7 +231,7 @@ func TestTCPControlHandlerStopsOnContextCancellation(t *testing.T) {
 	}
 	context.AfterFunc(ctx, func() { _ = control.Close() })
 
-	transport.launch(transport.channelHandler)
+	transport.launch(func() { transport.channelHandler(control) })
 	done := make(chan struct{})
 	go func() {
 		transport.wg.Wait()
@@ -248,6 +253,7 @@ func TestUDPControlHandlerStopsOnContextCancellation(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	transport := &UdpTransport{
+		config:         &UdpConfig{},
 		ctx:            ctx,
 		cancel:         cancel,
 		controlChannel: control,
@@ -256,7 +262,7 @@ func TestUDPControlHandlerStopsOnContextCancellation(t *testing.T) {
 	}
 	context.AfterFunc(ctx, func() { _ = control.Close() })
 
-	transport.launch(transport.channelHandler)
+	transport.launch(func() { transport.channelHandler(control) })
 	done := make(chan struct{})
 	go func() {
 		transport.wg.Wait()

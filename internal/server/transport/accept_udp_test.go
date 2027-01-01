@@ -174,7 +174,7 @@ func TestTCPToUDPIgnoresRemoteTimestampClockSkew(t *testing.T) {
 	defer cancel()
 	handlerDone := make(chan struct{})
 	go func() {
-		tcpToUDP(ctx, stream, udp, logrus.New(), nil, 53, false)
+		tcpToUDP(ctx, stream, udp, logrus.New(), nil, 53, false, nil)
 		close(handlerDone)
 	}()
 

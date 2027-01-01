@@ -12,7 +12,7 @@ import (
 // Telemetry is one point-in-time view of transport activity. Counter fields
 // are cumulative; rates and validity flags describe the latest sampling window.
 type Telemetry struct {
-	RTT                  time.Duration
+	RTT                   time.Duration
 	RTTVariation          time.Duration
 	RTTValid              bool
 	RTTProbeAttempts      uint64
@@ -27,7 +27,7 @@ type Telemetry struct {
 	ActiveConnections     int
 	ActiveStreams         int
 	Multiplexed           bool
-	PeerMuxCapacity        int
+	PeerMuxCapacity       int
 	HostCPUPercent        float64
 	HostCPUValid          bool
 	HostMemoryUsedPercent float64
@@ -41,9 +41,9 @@ type Telemetry struct {
 	PeerHostMetrics       HostMetrics
 	PeerHostMetricsValid  bool
 	ConnectionDemand      float64
-	DemandValid            bool
-	DialAttempts           uint64
-	DialFailures           uint64
+	DemandValid           bool
+	DialAttempts          uint64
+	DialFailures          uint64
 }
 
 const (
@@ -60,13 +60,13 @@ const (
 	minDemandRequestsPerSec = 0.5
 	maxIdleDemandPerSec     = 0.2
 
-	minHostNetworkSamples          = 20
-	tcpRetransmitDegradedRate       = 0.03
-	tcpRetransmitSevereRate         = 0.10
-	interfaceDropDegradedRate       = 0.01
-	interfaceDropSevereRate         = 0.05
-	hostCPUHighWatermark             = 85.0
-	hostMemoryHighWatermark          = 90.0
+	minHostNetworkSamples     = 20
+	tcpRetransmitDegradedRate = 0.03
+	tcpRetransmitSevereRate   = 0.10
+	interfaceDropDegradedRate = 0.01
+	interfaceDropSevereRate   = 0.05
+	hostCPUHighWatermark      = 85.0
+	hostMemoryHighWatermark   = 90.0
 )
 
 type counterRates struct {
@@ -134,9 +134,9 @@ type Controller struct {
 	sendBufferGrowSamples      int
 	sendBufferShrinkSamples    int
 
-	keepAliveGrowSamples  int
+	keepAliveGrowSamples   int
 	keepAliveShrinkSamples int
-	heartbeatGrowSamples int
+	heartbeatGrowSamples   int
 	heartbeatShrinkSamples int
 
 	peerUpdatePending bool
@@ -430,7 +430,7 @@ func poolHighWatermark(profile Profile, sample Telemetry) float64 {
 }
 
 const (
-	timerGrowthSamplesToApply = 3
+	timerGrowthSamplesToApply    = 3
 	timerReductionSamplesToApply = 8
 )
 

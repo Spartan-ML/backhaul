@@ -54,7 +54,6 @@ func ApplyTCPOptions(conn *net.TCPConn, keepAlive time.Duration, receiveBuffer, 
 	return nil
 }
 
-
 // TCPConnRegistry tracks established TCP sockets whose runtime buffer options
 // can be updated without replacing the connection. Register returns an
 // idempotent unregister function; closed sockets are removed automatically

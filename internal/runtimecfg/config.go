@@ -8,14 +8,14 @@ import (
 
 func DefaultPolicy() Policy {
 	return Policy{
-		Enabled:          false,
-		Profile:          ProfileBalanced,
-		MinPoolTarget:    1,
-		MaxPoolTarget:    MaxPoolTarget,
-		MinRetryInterval: 100 * time.Millisecond,
-		MaxRetryInterval: time.Hour,
-		MinKeepAlive:     time.Second,
-		MaxKeepAlive:     24 * time.Hour,
+		Enabled:             false,
+		Profile:             ProfileBalanced,
+		MinPoolTarget:       1,
+		MaxPoolTarget:       MaxPoolTarget,
+		MinRetryInterval:    100 * time.Millisecond,
+		MaxRetryInterval:    time.Hour,
+		MinKeepAlive:        time.Second,
+		MaxKeepAlive:        24 * time.Hour,
 		MinHeartbeat:        time.Second,
 		MaxHeartbeat:        time.Hour,
 		MinSocketBufferSize: DefaultMinAdaptiveSocketBuffer,

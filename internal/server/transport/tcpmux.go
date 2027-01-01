@@ -142,6 +142,8 @@ func (s *TcpMuxTransport) Start() {
 		s.cancel = cycleCancel
 		s.restartMutex.Unlock()
 
+		s.launch(func() { runPeerHostMetricsPublisher(cycleCtx, s.config.RuntimeSettings, s.logger) })
+
 		s.tunnelChannel = make(chan *smux.Session, s.config.ChannelSize)
 		s.handshakeChannel = make(chan net.Conn, 1)
 		s.localChannel = make(chan LocalTCPConn, s.config.ChannelSize)
@@ -157,8 +159,8 @@ func (s *TcpMuxTransport) Start() {
 		}
 
 		s.launch(s.tunnelListener)
-		s.channelHandshake()
-		if cycleCtx.Err() == nil && s.getControlChannel() != nil {
+		controlChannel := s.channelHandshake()
+		if cycleCtx.Err() == nil && controlChannel != nil {
 			s.config.TunnelStatus = "Connected (TCPMux)"
 			s.usageMonitor.SetTunnelStatus("Connected (TCPMux)")
 			numCPU := runtime.NumCPU()
@@ -166,7 +168,7 @@ func (s *TcpMuxTransport) Start() {
 				numCPU = 4
 			}
 			s.launch(s.parsePortMappings)
-			s.launch(s.channelHandler)
+			s.launch(func() { s.channelHandler(controlChannel) })
 			for i := 0; i < numCPU; i++ {
 				s.launch(s.handleLoop)
 			}
@@ -234,11 +236,11 @@ func (s *TcpMuxTransport) Restart() {
 	}
 }
 
-func (s *TcpMuxTransport) channelHandshake() {
+func (s *TcpMuxTransport) channelHandshake() net.Conn {
 	for {
 		select {
 		case <-s.ctx.Done():
-			return
+			return nil
 		case conn := <-s.handshakeChannel:
 			stopConnClose := context.AfterFunc(s.ctx, func() { _ = conn.Close() })
 			if err := conn.SetReadDeadline(time.Now().Add(15 * time.Second)); err != nil {
@@ -275,7 +277,11 @@ func (s *TcpMuxTransport) channelHandshake() {
 			}
 			// The authenticated connection is wrapped in contextBoundConn; unwrap
 			// it before looking for the underlying TCP socket.
-			wrappedConn, ok := conn.(*contextBoundConn)
+			candidate := conn
+			if replayed, isReplay := candidate.(*replayConn); isReplay {
+				candidate = replayed.Conn
+			}
+			wrappedConn, ok := candidate.(*contextBoundConn)
 			if !ok {
 				stopConnClose()
 				_ = conn.Close()
@@ -305,21 +311,20 @@ func (s *TcpMuxTransport) channelHandshake() {
 			}
 			stopConnClose()
 			s.logger.Info("control channel successfully established")
-			return
+			return conn
 		}
 	}
 }
-
 
 func (s *TcpMuxTransport) channelHandshakeSupervisor() {
 	if s.ctx.Err() != nil {
 		return
 	}
-	s.channelHandshake()
-	if s.ctx.Err() == nil && s.getControlChannel() != nil {
+	controlChannel := s.channelHandshake()
+	if s.ctx.Err() == nil && controlChannel != nil {
 		s.config.TunnelStatus = "Connected (TCPMUX)"
 		s.usageMonitor.SetTunnelStatus("Connected (TCPMUX)")
-		s.launch(s.channelHandler)
+		s.launch(func() { s.channelHandler(controlChannel) })
 	}
 }
 
@@ -341,22 +346,23 @@ func (s *TcpMuxTransport) restartControlChannel(expected net.Conn) {
 	s.launch(s.channelHandshakeSupervisor)
 }
 
-func (s *TcpMuxTransport) channelHandler() {
-	controlChannel := s.getControlChannel()
+func (s *TcpMuxTransport) channelHandler(controlChannel net.Conn) {
 	if controlChannel == nil {
+		return
+	}
+	s.controlMu.Lock()
+	if s.controlChannel != controlChannel {
+		s.controlMu.Unlock()
 		return
 	}
 	peerSession := uint64(0)
 	detachPeer := func() {}
 	if manager := s.config.RuntimeSettings; manager != nil {
-		controlChannel := s.getControlChannel()
 		peerSession, detachPeer = manager.PeerCoordinator().AttachWithCapabilitiesSession(func(payload []byte) error {
 			return utils.SendControlPayloadLocked(&s.controlWriteMu, controlChannel, utils.SG_RuntimeUpdate, payload)
 		}, runtimecfg.PeerCapabilities{ProtocolVersion: runtimecfg.PeerProtocolVersionV3, MuxCapacity: s.config.MuxCon})
 	}
-	if manager := s.config.RuntimeSettings; manager != nil {
-		startPeerHostMetricsPublisher(s.ctx, manager, s.logger)
-	}
+	s.controlMu.Unlock()
 	defer detachPeer()
 
 	heartbeatInterval := effectiveHeartbeatInterval(s.config.Heartbeat)

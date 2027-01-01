@@ -12,12 +12,12 @@ func TestCustomFormatterIncludesSortedStructuredFields(t *testing.T) {
 	entry := &logrus.Entry{
 		Logger: logrus.New(),
 		Data: logrus.Fields{
-			"transport": "TCP",
-			"event": "control_channel_lost",
+			"transport":     "TCP",
+			"event":         "control_channel_lost",
 			"failure_count": 3,
 		},
-		Time: time.Date(2026, time.December, 30, 12, 0, 0, 0, time.UTC),
-		Level: logrus.WarnLevel,
+		Time:    time.Date(2026, time.December, 30, 12, 0, 0, 0, time.UTC),
+		Level:   logrus.WarnLevel,
 		Message: "control channel lost",
 	}
 	formatted, err := (&CustomFormatter{}).Format(entry)
@@ -33,10 +33,10 @@ func TestCustomFormatterIncludesSortedStructuredFields(t *testing.T) {
 
 func TestCustomFormatterQuotesWhitespaceInFieldValues(t *testing.T) {
 	entry := &logrus.Entry{
-		Logger: logrus.New(),
-		Data: logrus.Fields{"reason": "connection timed out"},
-		Time: time.Date(2026, time.December, 30, 12, 0, 0, 0, time.UTC),
-		Level: logrus.WarnLevel,
+		Logger:  logrus.New(),
+		Data:    logrus.Fields{"reason": "connection timed out"},
+		Time:    time.Date(2026, time.December, 30, 12, 0, 0, 0, time.UTC),
+		Level:   logrus.WarnLevel,
 		Message: "recovery",
 	}
 	formatted, err := (&CustomFormatter{}).Format(entry)

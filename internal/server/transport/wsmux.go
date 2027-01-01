@@ -29,25 +29,25 @@ import (
 
 type WsMuxTransport struct {
 	controlWorkersOnce sync.Once
-	config         *WsMuxConfig
-	smuxConfig     *smux.Config
-	parentctx      context.Context
-	ctx            context.Context
-	cancel         context.CancelFunc
-	logger         *logrus.Logger
-	tunnelChannel  chan *smux.Session
-	localChannel   chan LocalTCPConn
-	reqNewConnChan chan struct{}
-	controlMu      sync.RWMutex
-	controlWriteMu sync.Mutex
-	controlChannel *websocket.Conn
-	usageMonitor   *web.Usage
-	restartMutex   sync.Mutex
-	wg             sync.WaitGroup
-	launchMu       sync.Mutex
-	stopping       bool
-	streamCounter  int32
-	sessionCounter int32
+	config             *WsMuxConfig
+	smuxConfig         *smux.Config
+	parentctx          context.Context
+	ctx                context.Context
+	cancel             context.CancelFunc
+	logger             *logrus.Logger
+	tunnelChannel      chan *smux.Session
+	localChannel       chan LocalTCPConn
+	reqNewConnChan     chan struct{}
+	controlMu          sync.RWMutex
+	controlWriteMu     sync.Mutex
+	controlChannel     *websocket.Conn
+	usageMonitor       *web.Usage
+	restartMutex       sync.Mutex
+	wg                 sync.WaitGroup
+	launchMu           sync.Mutex
+	stopping           bool
+	streamCounter      int32
+	sessionCounter     int32
 }
 
 type WsMuxConfig struct {
@@ -144,6 +144,8 @@ func (s *WsMuxTransport) Start() {
 		s.cancel = cycleCancel
 		s.restartMutex.Unlock()
 
+		s.launch(func() { runPeerHostMetricsPublisher(cycleCtx, s.config.RuntimeSettings, s.logger) })
+
 		s.tunnelChannel = make(chan *smux.Session, s.config.ChannelSize)
 		s.localChannel = make(chan LocalTCPConn, s.config.ChannelSize)
 		s.reqNewConnChan = make(chan struct{}, s.config.ChannelSize)
@@ -210,7 +212,6 @@ func (s *WsMuxTransport) Restart() {
 	}
 }
 
-
 func (s *WsMuxTransport) restartControlChannel(expected *websocket.Conn) {
 	if expected == nil || s.ctx.Err() != nil {
 		return
@@ -228,13 +229,15 @@ func (s *WsMuxTransport) restartControlChannel(expected *websocket.Conn) {
 	s.logger.Warn("control channel lost; awaiting replacement without restarting tunnel listeners")
 }
 
-func (s *WsMuxTransport) channelHandler() {
-	controlChannel := s.getControlChannel()
+func (s *WsMuxTransport) channelHandler(controlChannel *websocket.Conn) {
 	if controlChannel == nil {
-		s.restartControlChannel(controlChannel)
 		return
 	}
-
+	s.controlMu.Lock()
+	if s.controlChannel != controlChannel {
+		s.controlMu.Unlock()
+		return
+	}
 	peerSession := uint64(0)
 	detachPeer := func() {}
 	if manager := s.config.RuntimeSettings; manager != nil {
@@ -242,9 +245,7 @@ func (s *WsMuxTransport) channelHandler() {
 			return utils.SendWebSocketControlPayloadLocked(&s.controlWriteMu, controlChannel, websocket.BinaryMessage, utils.SG_RuntimeUpdate, payload)
 		}, runtimecfg.PeerCapabilities{ProtocolVersion: runtimecfg.PeerProtocolVersionV3, MuxCapacity: s.config.MuxCon})
 	}
-	if manager := s.config.RuntimeSettings; manager != nil {
-		startPeerHostMetricsPublisher(s.ctx, manager, s.logger)
-	}
+	s.controlMu.Unlock()
 	defer detachPeer()
 	heartbeatInterval := effectiveHeartbeatInterval(s.config.Heartbeat)
 	ticker := time.NewTicker(heartbeatInterval)
@@ -263,15 +264,15 @@ func (s *WsMuxTransport) channelHandler() {
 		defer close(controlDone)
 		for {
 			select {
-		case <-s.ctx.Done():
+			case <-s.ctx.Done():
 				return
 
 			default:
 				_, frame, err := controlChannel.ReadMessage()
 				// Exit if there's an error
 				if err != nil {
-							s.logger.Error("failed to read from channel connection. ", err)
-						s.restartControlChannel(controlChannel)
+					s.logger.Error("failed to read from channel connection. ", err)
+					s.restartControlChannel(controlChannel)
 					return
 				}
 				msg, parseErr := utils.ParseWebSocketControlMessage(frame)
@@ -415,7 +416,7 @@ func (s *WsMuxTransport) tunnelListener() {
 					_ = existingControl.Close()
 				}
 
-				context.AfterFunc(s.ctx, func() { _ = conn.Close() })
+				stopClose := context.AfterFunc(s.ctx, func() { _ = conn.Close() })
 
 				s.logger.Info("control channel established successfully")
 
@@ -424,7 +425,11 @@ func (s *WsMuxTransport) tunnelListener() {
 					numCPU = 4 // Max allowed handler is 4
 				}
 
-				if !s.launch(s.channelHandler) {
+				if !s.launch(func() {
+					defer stopClose()
+					s.channelHandler(conn)
+				}) {
+					stopClose()
 					_ = conn.Close()
 					return
 				}

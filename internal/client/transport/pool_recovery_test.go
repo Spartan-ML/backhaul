@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sirupsen/logrus"
 	"github.com/xtaci/smux"
@@ -16,6 +17,7 @@ func TestTunnelDialerReleasesPoolSlotAfterSetupFailure(t *testing.T) {
 	tcp := &TcpTransport{config: &TcpConfig{RemoteAddr: "127.0.0.1:1"}, ctx: ctx, logger: logger}
 	tcpMux := &TcpMuxTransport{config: &TcpMuxConfig{RemoteAddr: "127.0.0.1:1"}, smuxConfig: smux.DefaultConfig(), ctx: ctx, logger: logger}
 	ws := &WsTransport{config: &WsConfig{RemoteAddr: "127.0.0.1:1"}, ctx: ctx, logger: logger}
+	udp := &UdpTransport{config: &UdpConfig{RemoteAddr: "127.0.0.1:1", DialTimeOut: time.Second}, ctx: ctx, logger: logger}
 	wsMux := &WsMuxTransport{config: &WsMuxConfig{RemoteAddr: "127.0.0.1:1"}, smuxConfig: smux.DefaultConfig(), ctx: ctx, logger: logger}
 
 	tests := []struct {
@@ -27,6 +29,7 @@ func TestTunnelDialerReleasesPoolSlotAfterSetupFailure(t *testing.T) {
 		{name: "tcp", launch: tcp.launchTunnelDialer, wait: tcp.wg.Wait, slots: &tcp.poolSlotsInUse},
 		{name: "tcpmux", launch: tcpMux.launchTunnelDialer, wait: tcpMux.wg.Wait, slots: &tcpMux.poolSlotsInUse},
 		{name: "ws", launch: ws.launchTunnelDialer, wait: ws.wg.Wait, slots: &ws.poolSlotsInUse},
+		{name: "udp", launch: udp.launchTunnelDialer, wait: udp.wg.Wait, slots: &udp.poolSlotsInUse},
 		{name: "wsmux", launch: wsMux.launchTunnelDialer, wait: wsMux.wg.Wait, slots: &wsMux.poolSlotsInUse},
 	}
 

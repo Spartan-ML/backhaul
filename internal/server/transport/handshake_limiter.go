@@ -1,6 +1,6 @@
 package transport
 
-const maxConcurrentServerHandshakes = 64
+const maxConcurrentServerHandshakes = 256
 
 type handshakeLimiter struct {
 	slots chan struct{}

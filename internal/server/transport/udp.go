@@ -29,27 +29,27 @@ const (
 )
 
 type UdpTransport struct {
-	controlReady chan struct{}
+	controlReady       chan net.Conn
 	controlWorkersOnce sync.Once
-	config            *UdpConfig
-	parentctx         context.Context
-	ctx               context.Context
-	cancel            context.CancelFunc
-	logger            *logrus.Logger
-	tunnelChannel     chan *TunnelUDPConn
-	activeConnections map[string]*TunnelUDPConn
-	activeLocalFlows  map[string]struct{}
-	activeMu          sync.Mutex
-	reqNewConnChan    chan struct{}
-	controlMu         sync.RWMutex
-	controlWriteMu    sync.Mutex
-	controlChannel    net.Conn
-	restartMutex      sync.Mutex
-	launchMu          sync.Mutex
-	stopping          bool
-	wg                sync.WaitGroup
-	usageMonitor      *web.Usage
-	rtt               int64 // for Fun!
+	config             *UdpConfig
+	parentctx          context.Context
+	ctx                context.Context
+	cancel             context.CancelFunc
+	logger             *logrus.Logger
+	tunnelChannel      chan *TunnelUDPConn
+	activeConnections  map[string]*TunnelUDPConn
+	activeLocalFlows   map[string]struct{}
+	activeMu           sync.Mutex
+	reqNewConnChan     chan struct{}
+	controlMu          sync.RWMutex
+	controlWriteMu     sync.Mutex
+	controlChannel     net.Conn
+	restartMutex       sync.Mutex
+	launchMu           sync.Mutex
+	stopping           bool
+	wg                 sync.WaitGroup
+	usageMonitor       *web.Usage
+	rtt                int64 // for Fun!
 }
 
 type UdpConfig struct {
@@ -128,12 +128,14 @@ func (s *UdpTransport) Start() {
 		s.cancel = cycleCancel
 		s.restartMutex.Unlock()
 
+		s.launch(func() { runPeerHostMetricsPublisher(cycleCtx, s.config.RuntimeSettings, s.logger) })
+
 		s.tunnelChannel = make(chan *TunnelUDPConn, s.config.ChannelSize)
 		s.reqNewConnChan = make(chan struct{}, s.config.ChannelSize)
 		s.activeConnections = make(map[string]*TunnelUDPConn)
 		s.activeLocalFlows = make(map[string]struct{})
 		s.activeMu = sync.Mutex{}
-		s.controlReady = make(chan struct{}, 1)
+		s.controlReady = make(chan net.Conn, 1)
 		s.controlWorkersOnce = sync.Once{}
 		s.setControlChannel(nil)
 		s.config.TunnelStatus = fmt.Sprintf("Disconnected (%s)", "UDP")
@@ -216,14 +218,14 @@ func (s *UdpTransport) channelHandshake() {
 		select {
 		case <-s.ctx.Done():
 			return
-		case <-s.controlReady:
+		case controlChannel := <-s.controlReady:
 			s.config.TunnelStatus = "Connected (UDP)"
 			s.usageMonitor.SetTunnelStatus(s.config.TunnelStatus)
 			s.controlWorkersOnce.Do(func() {
 				s.launch(s.tunnelListener)
 				s.launch(s.parsePortMappings)
 			})
-			s.launch(s.channelHandler)
+			s.launch(func() { s.channelHandler(controlChannel) })
 		}
 	}
 }
@@ -282,13 +284,14 @@ func (s *UdpTransport) handleControlConnection(conn net.Conn) {
 	}
 
 	authenticated = true
+	stopConnClose()
 	s.logger.Info("UDP control channel successfully established")
 	select {
-	case s.controlReady <- struct{}{}:
-	default:
+	case s.controlReady <- conn:
+	case <-s.ctx.Done():
+		return
 	}
 }
-
 
 func (s *UdpTransport) restartControlChannel(expected net.Conn) {
 	if expected == nil || s.ctx.Err() != nil {
@@ -307,22 +310,23 @@ func (s *UdpTransport) restartControlChannel(expected net.Conn) {
 	s.logger.Warn("control channel lost; awaiting replacement without restarting UDP tunnel listeners")
 }
 
-func (s *UdpTransport) channelHandler() {
-	controlChannel := s.getControlChannel()
+func (s *UdpTransport) channelHandler(controlChannel net.Conn) {
 	if controlChannel == nil {
+		return
+	}
+	s.controlMu.Lock()
+	if s.controlChannel != controlChannel {
+		s.controlMu.Unlock()
 		return
 	}
 	peerSession := uint64(0)
 	detachPeer := func() {}
 	if manager := s.config.RuntimeSettings; manager != nil {
-		controlChannel := s.getControlChannel()
 		peerSession, detachPeer = manager.PeerCoordinator().AttachWithCapabilitiesSession(func(payload []byte) error {
 			return utils.SendControlPayloadLocked(&s.controlWriteMu, controlChannel, utils.SG_RuntimeUpdate, payload)
 		}, runtimecfg.PeerCapabilities{ProtocolVersion: runtimecfg.PeerProtocolVersionV3})
 	}
-	if manager := s.config.RuntimeSettings; manager != nil {
-		startPeerHostMetricsPublisher(s.ctx, manager, s.logger)
-	}
+	s.controlMu.Unlock()
 	defer detachPeer()
 
 	heartbeatInterval := effectiveHeartbeatInterval(s.config.Heartbeat)
@@ -341,13 +345,13 @@ func (s *UdpTransport) channelHandler() {
 		defer close(controlDone)
 		for {
 			select {
-		case <-s.ctx.Done():
+			case <-s.ctx.Done():
 				return
 			default:
 				message, err := utils.ReceiveControlMessage(controlChannel)
 				if err != nil {
-							s.logger.Error("failed to read from channel connection. ", err)
-						s.restartControlChannel(controlChannel)
+					s.logger.Error("failed to read from channel connection. ", err)
+					s.restartControlChannel(controlChannel)
 					return
 				}
 				select {
@@ -358,7 +362,6 @@ func (s *UdpTransport) channelHandler() {
 			}
 		}
 	})
-
 
 	for {
 		select {

@@ -23,20 +23,20 @@ import (
 )
 
 type Usage struct {
-	dataStore    sync.Map
-	listenAddr   string
-	shutdownCtx  context.Context
-	cancelFunc   context.CancelFunc
-	server       *http.Server
-	logger       *logrus.Logger
-	sniffer      bool
-	snifferLog   string
-	mu           sync.RWMutex
-	saveMu       sync.Mutex
-	statusMu     sync.RWMutex
-	totalTraffic uint64
-	tunnelStatus string
-	diagnosticsMu sync.RWMutex
+	dataStore           sync.Map
+	listenAddr          string
+	shutdownCtx         context.Context
+	cancelFunc          context.CancelFunc
+	server              *http.Server
+	logger              *logrus.Logger
+	sniffer             bool
+	snifferLog          string
+	mu                  sync.RWMutex
+	saveMu              sync.Mutex
+	statusMu            sync.RWMutex
+	totalTraffic        uint64
+	tunnelStatus        string
+	diagnosticsMu       sync.RWMutex
 	diagnosticsProvider func() any
 }
 
@@ -239,6 +239,7 @@ func (m *Usage) SetRecoveryDiagnosticsProvider(provider func() any) {
 }
 
 func (m *Usage) recoveryHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -251,7 +252,6 @@ func (m *Usage) recoveryHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
 	if err := json.NewEncoder(w).Encode(provider()); err != nil {
 		m.logger.Errorf("error encoding recovery diagnostics: %v", err)
 	}

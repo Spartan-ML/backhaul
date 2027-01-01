@@ -119,8 +119,8 @@ func currentRuntimeValues(manager *runtimecfg.Manager, fallback runtimecfg.Value
 }
 
 // replenishPoolWithRecovery admits one replacement worker only when the
- // transport's recovery gate permits it. Unlike initial pool sizing, this path
- // is rate-limited after repeated dial failures.
+// transport's recovery gate permits it. Unlike initial pool sizing, this path
+// is rate-limited after repeated dial failures.
 func replenishPoolWithRecovery(target int, inUse *int32, launch func() bool, gate *recoveryGate, manager *runtimecfg.Manager, now time.Time) int {
 	if target < 0 {
 		target = 0

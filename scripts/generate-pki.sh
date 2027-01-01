@@ -9,11 +9,42 @@ fi
 out_dir="$1"
 server_name="$2"
 
+is_ipv4() {
+  local -a octets
+  local octet
+  IFS='.' read -r -a octets <<< "$1"
+  [[ "${#octets[@]}" -eq 4 ]] || return 1
+  for octet in "${octets[@]}"; do
+    [[ "$octet" =~ ^[0-9]{1,3}$ ]] || return 1
+    [[ "${#octet}" -eq 1 || "$octet" != 0* ]] || return 1
+    (( 10#$octet <= 255 )) || return 1
+  done
+}
+
+is_dns_name() {
+  local -a labels
+  local label
+  [[ "${#1}" -le 253 && "$1" != .* && "$1" != *. && "$1" != *..* ]] || return 1
+  IFS='.' read -r -a labels <<< "$1"
+  for label in "${labels[@]}"; do
+    [[ "${#label}" -ge 1 && "${#label}" -le 63 ]] || return 1
+    [[ "$label" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]] || return 1
+  done
+}
+
 if [[ "$server_name" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  if ! is_ipv4 "$server_name"; then
+    echo "IPv4 address must contain four canonical octets between 0 and 255." >&2
+    exit 2
+  fi
   san="IP:$server_name"
 elif [[ "$server_name" == *:* && "$server_name" =~ ^[0-9A-Fa-f:.]+$ ]]; then
   san="IP:$server_name"
-elif [[ "$server_name" =~ ^[A-Za-z0-9.-]+$ && "$server_name" != .* && "$server_name" != *..* ]]; then
+elif [[ "$server_name" =~ ^[A-Za-z0-9.-]+$ ]]; then
+  if ! is_dns_name "$server_name"; then
+    echo "DNS name must use labels of 1-63 characters, without leading or trailing hyphens, and be at most 253 characters." >&2
+    exit 2
+  fi
   san="DNS:$server_name"
 else
   echo "Server identity must be a DNS name, IPv4 address, or IPv6 address." >&2

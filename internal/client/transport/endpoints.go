@@ -23,9 +23,9 @@ type EndpointAttempt struct {
 }
 
 type endpointHealth struct {
-	address          string
-	failures         uint32
-	retryAt          time.Time
+	address        string
+	failures       uint32
+	retryAt        time.Time
 	probingAttempt uint64
 	nextAttemptID  uint64
 	generation     uint64
@@ -112,9 +112,9 @@ func (s *EndpointSelector) MarkSuccess(address string) {
 	s.CompleteSuccess(attempt)
 }
 
-func (s *EndpointSelector) MarkFailure(address string) {
+func (s *EndpointSelector) MarkFailure(address string, managers ...*runtimecfg.Manager) {
 	attempt := s.beginAttempt(address)
-	s.CompleteFailure(attempt, time.Now())
+	s.CompleteFailure(attempt, time.Now(), managers...)
 }
 
 func (s *EndpointSelector) markFailureAt(address string, now time.Time) {
@@ -187,6 +187,9 @@ func (s *EndpointSelector) CompleteFailure(attempt EndpointAttempt, now time.Tim
 		if endpoint.address != attempt.Address || attempt.Generation != endpoint.generation || (attempt.Probe && endpoint.probingAttempt != attempt.ID) {
 			continue
 		}
+		if _, active := endpoint.inFlight[attempt.ID]; !active {
+			continue
+		}
 		delete(endpoint.inFlight, attempt.ID)
 		if attempt.Probe {
 			endpoint.generation++
@@ -214,8 +217,12 @@ func (s *EndpointSelector) CompleteFailure(attempt EndpointAttempt, now time.Tim
 
 // Diagnostics returns endpoint health without exposing configured addresses.
 func (s *EndpointSelector) Diagnostics(now time.Time) []EndpointRecoveryDiagnostic {
-	if s == nil { return nil }
-	if now.IsZero() { now = time.Now() }
+	if s == nil {
+		return nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	result := make([]EndpointRecoveryDiagnostic, 0, len(s.endpoints))
@@ -273,6 +280,7 @@ func (s *EndpointSelector) ReleaseProbe(address string) {
 	defer s.mu.Unlock()
 	for i := range s.endpoints {
 		if s.endpoints[i].address == address && s.endpoints[i].probingAttempt != 0 {
+			delete(s.endpoints[i].inFlight, s.endpoints[i].probingAttempt)
 			s.endpoints[i].probingAttempt = 0
 			return
 		}

@@ -21,15 +21,15 @@ import (
 
 // Client encapsulates the client configuration and state
 type Client struct {
-	config          *config.ClientConfig
-	ctx             context.Context
-	cancel          context.CancelFunc
-	logger          *logrus.Logger
-	tlsConfig       *tls.Config
-	dtlsOptions     []dtls.ClientOption
-	runtimeSettings *runtimecfg.Manager
+	config           *config.ClientConfig
+	ctx              context.Context
+	cancel           context.CancelFunc
+	logger           *logrus.Logger
+	tlsConfig        *tls.Config
+	dtlsOptions      []dtls.ClientOption
+	runtimeSettings  *runtimecfg.Manager
 	endpointSelector *transport.EndpointSelector
-	wg              sync.WaitGroup
+	wg               sync.WaitGroup
 }
 
 func NewClient(cfg *config.ClientConfig, parentCtx context.Context) (*Client, error) {
@@ -58,12 +58,12 @@ func NewClient(cfg *config.ClientConfig, parentCtx context.Context) (*Client, er
 	}
 	ctx, cancel := context.WithCancel(parentCtx)
 	return &Client{
-		config:      cfg,
-		ctx:         ctx,
-		cancel:      cancel,
-		logger:      utils.NewLogger(cfg.LogLevel),
-		tlsConfig:   tlsConfig,
-		dtlsOptions: dtlsOptions,
+		config:           cfg,
+		ctx:              ctx,
+		cancel:           cancel,
+		logger:           utils.NewLogger(cfg.LogLevel),
+		tlsConfig:        tlsConfig,
+		dtlsOptions:      dtlsOptions,
 		endpointSelector: endpointSelector,
 	}, nil
 }
@@ -136,30 +136,30 @@ func (c *Client) Start() {
 	switch c.config.Transport {
 	case config.TCP:
 		tcpConfig := &transport.TcpConfig{
-			RemoteAddr: c.config.RemoteAddr,
+			RemoteAddr:       c.config.RemoteAddr,
 			EndpointSelector: c.endpointSelector,
-			TLSConfig:      c.tlsConfig,
-			Nodelay:        c.config.Nodelay,
-			KeepAlive:      time.Duration(c.config.Keepalive) * time.Second,
-			SO_RCVBUF:      c.config.SO_RCVBUF,
-			SO_SNDBUF:      c.config.SO_SNDBUF,
-			MSS:            c.config.MSS,
-			RetryInterval:  time.Duration(c.config.RetryInterval) * time.Second,
-			DialTimeOut:    time.Duration(c.config.DialTimeout) * time.Second,
-			ConnPoolSize:   c.config.ConnectionPool,
-			Token:          c.config.Token,
-			Sniffer:        c.config.Sniffer,
-			WebPort:        c.config.WebPort,
-			SnifferLog:     c.config.SnifferLog,
-			AggressivePool: c.config.AggressivePool,
-			RuntimeSettings: c.runtimeSettings,
+			TLSConfig:        c.tlsConfig,
+			Nodelay:          c.config.Nodelay,
+			KeepAlive:        time.Duration(c.config.Keepalive) * time.Second,
+			SO_RCVBUF:        c.config.SO_RCVBUF,
+			SO_SNDBUF:        c.config.SO_SNDBUF,
+			MSS:              c.config.MSS,
+			RetryInterval:    time.Duration(c.config.RetryInterval) * time.Second,
+			DialTimeOut:      time.Duration(c.config.DialTimeout) * time.Second,
+			ConnPoolSize:     c.config.ConnectionPool,
+			Token:            c.config.Token,
+			Sniffer:          c.config.Sniffer,
+			WebPort:          c.config.WebPort,
+			SnifferLog:       c.config.SnifferLog,
+			AggressivePool:   c.config.AggressivePool,
+			RuntimeSettings:  c.runtimeSettings,
 		}
 		tcpClient := transport.NewTCPClient(c.ctx, tcpConfig, c.logger)
 		c.launch(tcpClient.Start)
 
 	case config.TCPMUX:
 		tcpMuxConfig := &transport.TcpMuxConfig{
-			RemoteAddr: c.config.RemoteAddr,
+			RemoteAddr:       c.config.RemoteAddr,
 			EndpointSelector: c.endpointSelector,
 			TLSConfig:        c.tlsConfig,
 			Nodelay:          c.config.Nodelay,
@@ -186,32 +186,32 @@ func (c *Client) Start() {
 
 	case config.WS, config.WSS:
 		WsConfig := &transport.WsConfig{
-			RemoteAddr: c.config.RemoteAddr,
+			RemoteAddr:       c.config.RemoteAddr,
 			EndpointSelector: c.endpointSelector,
-			Nodelay:        c.config.Nodelay,
-			KeepAlive:      time.Duration(c.config.Keepalive) * time.Second,
-			SO_RCVBUF:      c.config.SO_RCVBUF,
-			SO_SNDBUF:      c.config.SO_SNDBUF,
-			MSS:            c.config.MSS,
-			RetryInterval:  time.Duration(c.config.RetryInterval) * time.Second,
-			DialTimeOut:    time.Duration(c.config.DialTimeout) * time.Second,
-			ConnPoolSize:   c.config.ConnectionPool,
-			Token:          c.config.Token,
-			Sniffer:        c.config.Sniffer,
-			WebPort:        c.config.WebPort,
-			SnifferLog:     c.config.SnifferLog,
-			Mode:           c.config.Transport,
-			AggressivePool: c.config.AggressivePool,
-			EdgeIP:         c.config.EdgeIP,
-			TLSConfig:      c.tlsConfig,
-			RuntimeSettings: c.runtimeSettings,
+			Nodelay:          c.config.Nodelay,
+			KeepAlive:        time.Duration(c.config.Keepalive) * time.Second,
+			SO_RCVBUF:        c.config.SO_RCVBUF,
+			SO_SNDBUF:        c.config.SO_SNDBUF,
+			MSS:              c.config.MSS,
+			RetryInterval:    time.Duration(c.config.RetryInterval) * time.Second,
+			DialTimeOut:      time.Duration(c.config.DialTimeout) * time.Second,
+			ConnPoolSize:     c.config.ConnectionPool,
+			Token:            c.config.Token,
+			Sniffer:          c.config.Sniffer,
+			WebPort:          c.config.WebPort,
+			SnifferLog:       c.config.SnifferLog,
+			Mode:             c.config.Transport,
+			AggressivePool:   c.config.AggressivePool,
+			EdgeIP:           c.config.EdgeIP,
+			TLSConfig:        c.tlsConfig,
+			RuntimeSettings:  c.runtimeSettings,
 		}
 		WsClient := transport.NewWSClient(c.ctx, WsConfig, c.logger)
 		c.launch(WsClient.Start)
 
 	case config.WSMUX, config.WSSMUX:
 		wsMuxConfig := &transport.WsMuxConfig{
-			RemoteAddr: c.config.RemoteAddr,
+			RemoteAddr:       c.config.RemoteAddr,
 			EndpointSelector: c.endpointSelector,
 			Nodelay:          c.config.Nodelay,
 			KeepAlive:        time.Duration(c.config.Keepalive) * time.Second,
@@ -240,23 +240,23 @@ func (c *Client) Start() {
 
 	case config.UDP:
 		udpConfig := &transport.UdpConfig{
-			RemoteAddr: c.config.RemoteAddr,
+			RemoteAddr:       c.config.RemoteAddr,
 			EndpointSelector: c.endpointSelector,
-			KeepAlive:      time.Duration(c.config.Keepalive) * time.Second,
-			SO_RCVBUF:      c.config.SO_RCVBUF,
-			SO_SNDBUF:      c.config.SO_SNDBUF,
-			MSS:            c.config.MSS,
-			RetryInterval:  time.Duration(c.config.RetryInterval) * time.Second,
-			DialTimeOut:    time.Duration(c.config.DialTimeout) * time.Second,
-			ConnPoolSize:   c.config.ConnectionPool,
-			Token:          c.config.Token,
-			TLSConfig:      c.tlsConfig,
-			DTLSOptions:    c.dtlsOptions,
-			Sniffer:        c.config.Sniffer,
-			WebPort:        c.config.WebPort,
-			SnifferLog:     c.config.SnifferLog,
-			AggressivePool: c.config.AggressivePool,
-			RuntimeSettings: c.runtimeSettings,
+			KeepAlive:        time.Duration(c.config.Keepalive) * time.Second,
+			SO_RCVBUF:        c.config.SO_RCVBUF,
+			SO_SNDBUF:        c.config.SO_SNDBUF,
+			MSS:              c.config.MSS,
+			RetryInterval:    time.Duration(c.config.RetryInterval) * time.Second,
+			DialTimeOut:      time.Duration(c.config.DialTimeout) * time.Second,
+			ConnPoolSize:     c.config.ConnectionPool,
+			Token:            c.config.Token,
+			TLSConfig:        c.tlsConfig,
+			DTLSOptions:      c.dtlsOptions,
+			Sniffer:          c.config.Sniffer,
+			WebPort:          c.config.WebPort,
+			SnifferLog:       c.config.SnifferLog,
+			AggressivePool:   c.config.AggressivePool,
+			RuntimeSettings:  c.runtimeSettings,
 		}
 		udpClient := transport.NewUDPClient(c.ctx, udpConfig, c.logger)
 		c.launch(udpClient.Start)

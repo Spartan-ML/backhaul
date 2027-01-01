@@ -18,31 +18,31 @@ type TelemetryCollector struct {
 	activeStreams     atomic.Int64
 	multiplexed       atomic.Bool
 	peerMuxCapacity   atomic.Int64
-	connectionDemand   atomic.Uint64
-	demandValid        atomic.Bool
-	dialAttempts       atomic.Uint64
-	dialFailures       atomic.Uint64
-	probeAttempts      atomic.Uint64
-	probeFailures      atomic.Uint64
-	bytesReceived      atomic.Uint64
-	bytesSent          atomic.Uint64
+	connectionDemand  atomic.Uint64
+	demandValid       atomic.Bool
+	dialAttempts      atomic.Uint64
+	dialFailures      atomic.Uint64
+	probeAttempts     atomic.Uint64
+	probeFailures     atomic.Uint64
+	bytesReceived     atomic.Uint64
+	bytesSent         atomic.Uint64
 
-	rttMu          sync.RWMutex
-	smoothedRTT    time.Duration
-	rttVariation   time.Duration
-	lastRTTSample  time.Time
-	hasRTTSample   bool
+	rttMu         sync.RWMutex
+	smoothedRTT   time.Duration
+	rttVariation  time.Duration
+	lastRTTSample time.Time
+	hasRTTSample  bool
 
-	sampleMu       sync.Mutex
-	lastSampleAt   time.Time
+	sampleMu           sync.Mutex
+	lastSampleAt       time.Time
 	lastSampleReceived uint64
 	lastSampleSent     uint64
 
-	hostMetricsMu      sync.RWMutex
-	hostSampler        hostMetricsSampler
-	hostMetrics        HostMetrics
-	peerHostMetrics    HostMetrics
-	peerHostMetricsAt  time.Time
+	hostMetricsMu     sync.RWMutex
+	hostSampler       hostMetricsSampler
+	hostMetrics       HostMetrics
+	peerHostMetrics   HostMetrics
+	peerHostMetricsAt time.Time
 }
 
 // NewTelemetryCollector creates an empty transport telemetry collector.

@@ -18,8 +18,6 @@ func TestApplyDefaults(t *testing.T) {
 		{"server channel size", cfg.Server.ChannelSize, defaultChannelSize},
 		{"client retry interval", cfg.Client.RetryInterval, defaultRetryInterval},
 		{"client connection pool", cfg.Client.ConnectionPool, defaultConnectionPool},
-		{"server mux session", cfg.Server.MuxSession, defaultMuxSession},
-		{"client mux session", cfg.Client.MuxSession, defaultMuxSession},
 		{"server keepalive", cfg.Server.Keepalive, defaultKeepAlive},
 		{"client keepalive", cfg.Client.Keepalive, defaultKeepAlive},
 		{"server mux version", cfg.Server.MuxVersion, defaultMuxVersion},

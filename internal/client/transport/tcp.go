@@ -23,49 +23,49 @@ import (
 const maxConsecutiveMissedRTTProbes = 3
 
 type TcpTransport struct {
-	poolMaintainerOnce sync.Once
-	controlReconnectMu sync.Mutex
+	poolMaintainerOnce      sync.Once
+	controlReconnectMu      sync.Mutex
 	controlReconnectPending bool
-	controlEndpoint string
-	config          *TcpConfig
-	parentctx       context.Context
-	ctx             context.Context
-	cancel          context.CancelFunc
-	logger          *logrus.Logger
-	controlChannel  net.Conn
-	peerProtocolVersion int
-	controlWriteMu sync.Mutex
-	usageMonitor    *web.Usage
-	restartMutex    sync.Mutex
-	launchMu        sync.Mutex
-	stopping        bool
-	wg              sync.WaitGroup
-	poolConnections int32
-	poolSlotsInUse  int32
-	recovery        recoveryGate
-	loadConnections int32
-	controlFlow     chan struct{}
-	liveSockets     network.TCPConnRegistry
+	controlEndpoint         string
+	config                  *TcpConfig
+	parentctx               context.Context
+	ctx                     context.Context
+	cancel                  context.CancelFunc
+	logger                  *logrus.Logger
+	controlChannel          net.Conn
+	peerProtocolVersion     int
+	controlWriteMu          sync.Mutex
+	usageMonitor            *web.Usage
+	restartMutex            sync.Mutex
+	launchMu                sync.Mutex
+	stopping                bool
+	wg                      sync.WaitGroup
+	poolConnections         int32
+	poolSlotsInUse          int32
+	recovery                recoveryGate
+	loadConnections         int32
+	controlFlow             chan struct{}
+	liveSockets             network.TCPConnRegistry
 }
 type TcpConfig struct {
 	EndpointSelector *EndpointSelector
-	RemoteAddr     string
-	TLSConfig      *tls.Config
-	Token          string
-	SnifferLog     string
-	TunnelStatus   string
-	KeepAlive      time.Duration
-	RetryInterval  time.Duration
-	DialTimeOut    time.Duration
-	ConnPoolSize   int
-	WebPort        int
-	Nodelay        bool
-	Sniffer        bool
-	AggressivePool bool
-	MSS            int
-	SO_RCVBUF      int
-	SO_SNDBUF      int
-	RuntimeSettings *runtimecfg.Manager
+	RemoteAddr       string
+	TLSConfig        *tls.Config
+	Token            string
+	SnifferLog       string
+	TunnelStatus     string
+	KeepAlive        time.Duration
+	RetryInterval    time.Duration
+	DialTimeOut      time.Duration
+	ConnPoolSize     int
+	WebPort          int
+	Nodelay          bool
+	Sniffer          bool
+	AggressivePool   bool
+	MSS              int
+	SO_RCVBUF        int
+	SO_SNDBUF        int
+	RuntimeSettings  *runtimecfg.Manager
 }
 
 func NewTCPClient(parentCtx context.Context, config *TcpConfig, logger *logrus.Logger) *TcpTransport {
@@ -116,11 +116,12 @@ func (c *TcpTransport) Start() {
 		c.cancel = cycleCancel
 		c.restartMutex.Unlock()
 
-		c.controlChannel = nil
-		c.poolMaintainerOnce = sync.Once{}
 		c.controlReconnectMu.Lock()
+		c.controlChannel = nil
+		c.controlEndpoint = ""
 		c.controlReconnectPending = false
 		c.controlReconnectMu.Unlock()
+		c.poolMaintainerOnce = sync.Once{}
 		c.poolConnections = 0
 		c.poolSlotsInUse = 0
 		c.loadConnections = 0
@@ -130,7 +131,7 @@ func (c *TcpTransport) Start() {
 		c.usageMonitor.SetTunnelStatus("Disconnected (TCP)")
 		c.usageMonitor.SetRecoveryDiagnosticsProvider(func() any {
 			c.controlReconnectMu.Lock()
-			connected := c.controlChannel != nil
+			connected := controlChannelConnected(c.controlChannel != nil, c.controlReconnectPending)
 			c.controlReconnectMu.Unlock()
 			return buildRecoveryDiagnostics("TCP", connected, c.config.EndpointSelector, &c.recovery, c.config.RuntimeSettings, time.Now())
 		})
@@ -172,13 +173,13 @@ func (c *TcpTransport) restartControlChannel(expected net.Conn) {
 	}
 	c.controlReconnectPending = true
 	if c.config.EndpointSelector != nil && c.controlEndpoint != "" {
-		c.config.EndpointSelector.MarkFailure(c.controlEndpoint)
+		c.config.EndpointSelector.MarkFailure(c.controlEndpoint, c.config.RuntimeSettings)
 	}
 	current := c.controlChannel
 	c.controlReconnectMu.Unlock()
 
 	_ = current.Close()
-	c.logger.WithFields(logrus.Fields{"event":"control_channel_lost","transport":"TCP"}).Warn("control channel lost; reconnecting without restarting the tunnel pool")
+	c.logger.WithFields(logrus.Fields{"event": "control_channel_lost", "transport": "TCP"}).Warn("control channel lost; reconnecting without restarting the tunnel pool")
 	c.launch(c.channelDialer)
 }
 
@@ -209,7 +210,7 @@ func (c *TcpTransport) channelDialer() {
 			})
 			dialTimeout := adaptiveDialTimeout(c.config.DialTimeOut, c.config.RuntimeSettings)
 			endpointAttempt, endpointOK := selectEndpointAttempt(c.config.RemoteAddr, c.config.EndpointSelector)
-	endpoint := endpointAttempt.Address
+			endpoint := endpointAttempt.Address
 			selectedEndpoint = endpointAttempt
 			if !endpointOK {
 				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
@@ -220,7 +221,7 @@ func (c *TcpTransport) channelDialer() {
 			rawConn, err := network.TcpDialer(c.ctx, endpoint, "", dialTimeout, values.KeepAlive, true, 3, values.SocketReceiveBuffer, values.SocketSendBuffer, values.MSS)
 			if err != nil {
 				if c.config.EndpointSelector != nil {
-					c.config.EndpointSelector.CompleteFailure(endpointAttempt, time.Now(), c.config.RuntimeSettings)
+					completeEndpointAttemptFailure(c.ctx, c.config.EndpointSelector, endpointAttempt, c.config.RuntimeSettings)
 				}
 				c.logger.Errorf("channel dialer: %v", err)
 				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
@@ -231,7 +232,7 @@ func (c *TcpTransport) channelDialer() {
 			tunnelTCPConn, err := security.ClientTLSConn(c.ctx, rawConn, c.config.TLSConfig)
 			if err != nil {
 				if c.config.EndpointSelector != nil {
-					c.config.EndpointSelector.CompleteFailure(endpointAttempt, time.Now(), c.config.RuntimeSettings)
+					completeEndpointAttemptFailure(c.ctx, c.config.EndpointSelector, endpointAttempt, c.config.RuntimeSettings)
 				}
 				c.logger.Errorf("secure control channel handshake failed: %v", err)
 				if !waitRetryInterval(c.ctx, c.config.RuntimeSettings, values.RetryInterval) {
@@ -244,7 +245,7 @@ func (c *TcpTransport) channelDialer() {
 			err = utils.SendBinaryTransportString(tunnelTCPConn, c.config.Token, utils.SG_Chan)
 			if err != nil {
 				if c.config.EndpointSelector != nil {
-					c.config.EndpointSelector.CompleteFailure(endpointAttempt, time.Now(), c.config.RuntimeSettings)
+					completeEndpointAttemptFailure(c.ctx, c.config.EndpointSelector, endpointAttempt, c.config.RuntimeSettings)
 				}
 				c.logger.Errorf("failed to send security token: %v", err)
 				_ = tunnelTCPConn.Close()
@@ -257,7 +258,7 @@ func (c *TcpTransport) channelDialer() {
 			// Set a read deadline for the token response
 			if err := tunnelTCPConn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
 				if c.config.EndpointSelector != nil {
-					c.config.EndpointSelector.CompleteFailure(endpointAttempt, time.Now(), c.config.RuntimeSettings)
+					completeEndpointAttemptFailure(c.ctx, c.config.EndpointSelector, endpointAttempt, c.config.RuntimeSettings)
 				}
 				c.logger.Errorf("failed to set read deadline: %v", err)
 				_ = tunnelTCPConn.Close()
@@ -271,7 +272,7 @@ func (c *TcpTransport) channelDialer() {
 			message, responseCode, err := utils.ReceiveBinaryTransportString(tunnelTCPConn)
 			if err != nil {
 				if c.config.EndpointSelector != nil {
-					c.config.EndpointSelector.CompleteFailure(endpointAttempt, time.Now(), c.config.RuntimeSettings)
+					completeEndpointAttemptFailure(c.ctx, c.config.EndpointSelector, endpointAttempt, c.config.RuntimeSettings)
 				}
 				if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 					c.logger.Warn("timeout while waiting for control channel response")
@@ -287,7 +288,7 @@ func (c *TcpTransport) channelDialer() {
 			// Resetting the deadline (removes any existing deadline)
 			if err := tunnelTCPConn.SetReadDeadline(time.Time{}); err != nil {
 				if c.config.EndpointSelector != nil {
-					c.config.EndpointSelector.CompleteFailure(endpointAttempt, time.Now(), c.config.RuntimeSettings)
+					completeEndpointAttemptFailure(c.ctx, c.config.EndpointSelector, endpointAttempt, c.config.RuntimeSettings)
 				}
 				c.logger.Errorf("failed to clear control channel read deadline: %v", err)
 				_ = tunnelTCPConn.Close()
@@ -312,23 +313,30 @@ func (c *TcpTransport) channelDialer() {
 					c.peerProtocolVersion = 0
 				}
 				c.controlReconnectMu.Lock()
-			c.controlChannel = tunnelTCPConn
-			c.controlEndpoint = endpoint
-			c.controlReconnectPending = false
-			c.controlReconnectMu.Unlock()
-				context.AfterFunc(c.ctx, func() { _ = tunnelTCPConn.Close() })
-				c.logger.WithFields(logrus.Fields{"event":"control_channel_recovered","transport":"TCP"}).Info("control channel established successfully")
+				c.controlChannel = tunnelTCPConn
+				c.controlEndpoint = endpoint
+				c.controlReconnectPending = false
+				c.controlReconnectMu.Unlock()
+				stopClose := closeWhenContextDone(c.ctx, tunnelTCPConn)
+				c.logger.WithFields(logrus.Fields{"event": "control_channel_recovered", "transport": "TCP"}).Info("control channel established successfully")
 
 				c.config.TunnelStatus = "Connected (TCP)"
 				c.usageMonitor.SetTunnelStatus("Connected (TCP)")
 				c.startPoolMaintainer()
-				c.launch(c.channelHandler)
+				if !c.launch(func() {
+					defer stopClose()
+					c.channelHandler(tunnelTCPConn)
+				}) {
+					stopClose()
+					_ = tunnelTCPConn.Close()
+					return
+				}
 
 				return
 
 			} else {
 				if c.config.EndpointSelector != nil {
-					c.config.EndpointSelector.CompleteFailure(endpointAttempt, time.Now(), c.config.RuntimeSettings)
+					completeEndpointAttemptFailure(c.ctx, c.config.EndpointSelector, endpointAttempt, c.config.RuntimeSettings)
 				}
 				c.logger.Error("invalid authentication token received; reconnecting")
 				tunnelTCPConn.Close() // Close connection if the token is invalid
@@ -377,7 +385,7 @@ func (c *TcpTransport) poolMaintainer() {
 			if !ok {
 				return
 			}
-			if updated, err := c.liveSockets.ApplyBuffers(snapshot.Values.SocketReceiveBuffer, snapshot.Values.SocketSendBuffer); err != nil {
+			if updated, err := c.liveSockets.ApplyRuntimeOptions(snapshot.Values.KeepAlive, snapshot.Values.SocketReceiveBuffer, snapshot.Values.SocketSendBuffer); err != nil {
 				c.logger.Warnf("applied runtime socket buffers to %d live tunnel sockets with errors: %v", updated, err)
 			} else {
 				c.logger.Debugf("applied runtime socket buffers to %d live tunnel sockets", updated)
@@ -416,7 +424,7 @@ func (c *TcpTransport) poolMaintainer() {
 				if _, changed, err := controller.Observe(telemetry); err != nil {
 					c.logger.Warnf("adaptive runtime controller rejected telemetry: %v", err)
 				} else if changed {
-					c.logger.WithFields(logrus.Fields{"event":"adaptive_settings_updated","transport":"TCP","runtime_revision":c.config.RuntimeSettings.Snapshot().Revision}).Info("adaptive runtime controller updated transport settings")
+					c.logger.WithFields(logrus.Fields{"event": "adaptive_settings_updated", "transport": "TCP", "runtime_revision": c.config.RuntimeSettings.Snapshot().Revision}).Info("adaptive runtime controller updated transport settings")
 				}
 				continue
 			}
@@ -435,19 +443,27 @@ func (c *TcpTransport) poolMaintainer() {
 	}
 }
 
-func (c *TcpTransport) channelHandler() {
-	controlChannel := c.controlChannel
+func (c *TcpTransport) channelHandler(controlChannel net.Conn) {
 	if controlChannel == nil {
+		return
+	}
+	c.controlReconnectMu.Lock()
+	if c.controlChannel != controlChannel || c.controlReconnectPending {
+		c.controlReconnectMu.Unlock()
 		return
 	}
 	peerSession := uint64(0)
 	detachPeer := func() {}
-	defer func() { detachPeer() }()
+	var coordinator *runtimecfg.PeerCoordinator
 	if manager := c.config.RuntimeSettings; manager != nil && c.peerProtocolVersion > 0 {
-		coordinator := manager.PeerCoordinator()
+		coordinator = manager.PeerCoordinator()
 		peerSession, detachPeer = coordinator.AttachWithCapabilitiesSession(func(payload []byte) error {
 			return utils.SendControlPayloadLocked(&c.controlWriteMu, controlChannel, utils.SG_RuntimeUpdate, payload)
 		}, runtimecfg.PeerCapabilities{ProtocolVersion: c.peerProtocolVersion})
+	}
+	c.controlReconnectMu.Unlock()
+	defer func() { detachPeer() }()
+	if coordinator != nil {
 		if err := coordinator.StartHandshakeForSession(peerSession); err != nil {
 			c.logger.Warnf("peer runtime capability handshake failed: %v", err)
 			c.restartControlChannel(controlChannel)
@@ -596,8 +612,6 @@ func (c *TcpTransport) channelHandler() {
 
 // Dialing to the tunnel server, chained functions, without retry
 func (c *TcpTransport) tunnelDialer() {
-	
-	defer recordDialFailure()
 	c.logger.Debugf("initiating new connection to tunnel server at %s", c.config.RemoteAddr)
 
 	values := currentRuntimeValues(c.config.RuntimeSettings, runtimecfg.Values{KeepAlive: c.config.KeepAlive, SocketReceiveBuffer: c.config.SO_RCVBUF, SocketSendBuffer: c.config.SO_SNDBUF, MSS: c.config.MSS})
@@ -610,12 +624,12 @@ func (c *TcpTransport) tunnelDialer() {
 		return
 	}
 	markDialSuccess, recordDialFailure := beginDialTelemetry(c.config.RuntimeSettings, &c.recovery, c.logger, "TCP")
-	defer recordDialFailure()
+	defer func() { recordDialFailureIfActive(c.ctx, recordDialFailure) }()
 	endpointEstablished := false
 	defer func() {
 		if !endpointEstablished && c.config.EndpointSelector != nil {
 			if c.ctx.Err() == nil {
-				c.config.EndpointSelector.CompleteFailure(endpointAttempt, time.Now(), c.config.RuntimeSettings)
+				completeEndpointAttemptFailure(c.ctx, c.config.EndpointSelector, endpointAttempt, c.config.RuntimeSettings)
 			} else {
 				c.config.EndpointSelector.ReleaseAttempt(endpointAttempt)
 			}

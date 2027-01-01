@@ -92,14 +92,13 @@ func TestReplenishPoolWithRecoveryLaunchesAtMostOneWorker(t *testing.T) {
 	}
 }
 
-
 func TestRecoveryDelayUsesFreshPeerNetworkMetrics(t *testing.T) {
 	manager := retryTestManager(t, time.Second)
 	now := time.Now()
 	manager.Telemetry().SetPeerHostMetrics(runtimecfg.HostMetrics{
-		TCPRetransmitRate: 0.05,
+		TCPRetransmitRate:  0.05,
 		TCPRetransmitValid: true,
-		TCPOutSegments: 100,
+		TCPOutSegments:     100,
 	}, now)
 
 	if got := recoveryDelay(10*time.Second, congestedRecoveryCap, manager, now); got != 20*time.Second {
@@ -111,10 +110,10 @@ func TestRecoveryDelayIgnoresHostResourcePressure(t *testing.T) {
 	manager := retryTestManager(t, time.Second)
 	now := time.Now()
 	manager.Telemetry().SetPeerHostMetrics(runtimecfg.HostMetrics{
-		HostCPUPercent: 95,
-		HostCPUValid: true,
+		HostCPUPercent:        95,
+		HostCPUValid:          true,
 		HostMemoryUsedPercent: 95,
-		HostMemoryValid: true,
+		HostMemoryValid:       true,
 	}, now)
 
 	if got := recoveryDelay(10*time.Second, congestedRecoveryCap, manager, now); got != 10*time.Second {
@@ -126,9 +125,9 @@ func TestRecoveryDelayIgnoresStalePeerNetworkMetrics(t *testing.T) {
 	manager := retryTestManager(t, time.Second)
 	now := time.Now()
 	manager.Telemetry().SetPeerHostMetrics(runtimecfg.HostMetrics{
-		InterfaceDropRate: 0.05,
+		InterfaceDropRate:  0.05,
 		InterfaceDropValid: true,
-		InterfacePackets: 100,
+		InterfacePackets:   100,
 	}, now.Add(-runtimecfg.PeerHostMetricsTTL-time.Second))
 
 	if got := recoveryDelay(10*time.Second, congestedRecoveryCap, manager, now); got != 10*time.Second {
