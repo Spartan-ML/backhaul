@@ -2,14 +2,14 @@
 set -Eeuo pipefail
 
 REPO="Spartan-ML/backhaul"
-RAW_BASE="https://raw.githubusercontent.com/${REPO}/main"
 BIN="/usr/local/bin/backhaul"
 CTL="/usr/local/sbin/backhaulctl"
 LIB="/usr/local/lib/backhaul"
 UNIT="/etc/systemd/system/backhaul@.service"
 TMP=""
+RAW_BASE=""
 
-fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
+fail() { printf 'Error: %s\\n' "$*" >&2; exit 1; }
 cleanup() { [[ -z "${TMP:-}" ]] || rm -rf -- "$TMP"; }
 trap cleanup EXIT
 
@@ -30,25 +30,29 @@ esac
 
 TMP="$(mktemp -d)"
 api="$TMP/release.json"
-printf 'Fetching latest Backhaul release metadata...\n'
-curl --fail --silent --show-error --location "$(
-  printf 'https://api.github.com/repos/%s/releases/latest' "$REPO"
-)" -o "$api" || fail "Cannot access the GitHub release API. If the repository is private, make it public before using this installer."
+printf 'Fetching latest Backhaul release metadata...\\n'
+curl --fail --silent --show-error --location "https://api.github.com/repos/$REPO/releases/latest" -o "$api" || fail "Cannot access the GitHub release API. If the repository is private, make it public before using this installer."
 
-readarray -t urls < <(python3 - "$api" "$asset" <<'PY'
+readarray -t metadata < <(python3 - "$api" "$asset" <<'PY'
 import json,sys
 d=json.load(open(sys.argv[1]))
 assets={a["name"]:a["browser_download_url"] for a in d.get("assets",[])}
+print(d.get("tag_name",""))
 for n in (sys.argv[2],"checksums.txt"):
     print(assets.get(n,""))
 PY
 )
-[[ ${#urls[@]} -eq 2 && -n "${urls[0]}" && -n "${urls[1]}" ]] || fail "Release is missing $asset or checksums.txt."
-curl --fail --silent --show-error --location "${urls[0]}" -o "$TMP/$asset"
-curl --fail --silent --show-error --location "${urls[1]}" -o "$TMP/checksums.txt"
+[[ ${#metadata[@]} -eq 3 && -n "${metadata[0]}" ]] || fail "Latest release metadata is invalid."
+tag="${metadata[0]}"
+[[ "$tag" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] || fail "Latest release has an invalid version tag: $tag"
+[[ -n "${metadata[1]}" && -n "${metadata[2]}" ]] || fail "Release $tag is missing $asset or checksums.txt."
+RAW_BASE="https://raw.githubusercontent.com/$REPO/$tag"
+
+curl --fail --silent --show-error --location "${metadata[1]}" -o "$TMP/$asset"
+curl --fail --silent --show-error --location "${metadata[2]}" -o "$TMP/checksums.txt"
 (
   cd "$TMP"
-  grep -E "[[:space:]]${asset//./\\.}$" checksums.txt | sha256sum --check --status
+  grep -E "[[:space:]]${asset//./\\\\.}$" checksums.txt | sha256sum --check --status
 ) || fail "Release checksum verification failed."
 
 mkdir -p /usr/local/bin /usr/local/sbin "$LIB" /etc/backhaul/instances /etc/backhaul/backups
@@ -89,8 +93,8 @@ UNITFILE
 
 chmod 0644 "$UNIT"
 systemctl daemon-reload
-printf '\nBackhaul installed: '
+printf '\\nBackhaul %s installed: ' "$tag"
 "$BIN" -v
-printf 'Manager: backhaulctl\n'
-printf 'Create your first tunnel: backhaulctl add\n'
-printf 'Documentation: https://github.com/%s#installation\n' "$REPO"
+printf 'Manager: backhaulctl\\n'
+printf 'Create your first tunnel: backhaulctl add\\n'
+printf 'Documentation: https://github.com/%s#installation\\n' "$REPO"
