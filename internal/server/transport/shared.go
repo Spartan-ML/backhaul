@@ -205,7 +205,8 @@ func (c *TunnelUDPConn) Close() {
 
 func controlHandshakeCapability(manager *runtimecfg.Manager) byte {
 	if manager != nil {
-		return utils.SG_RuntimeUpdateV3
+		// V4 advertises the distinct SG_Ping RTT acknowledgement protocol.
+		return utils.SG_RuntimeUpdateV4
 	}
 	return utils.SG_Chan
 }
