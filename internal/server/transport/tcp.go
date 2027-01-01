@@ -314,6 +314,13 @@ func (s *TcpTransport) channelHandler(controlChannel net.Conn) {
 	heartbeatInterval := effectiveHeartbeatInterval(s.config.Heartbeat)
 	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
+
+	// Probe the control channel independently of heartbeat writes. A successful
+	// write does not prove that the peer can still receive or respond.
+	rttTicker := time.NewTicker(10 * time.Second)
+	defer rttTicker.Stop()
+	var pendingRTT time.Time
+	missedRTTProbes := 0
 	var runtimeUpdates <-chan runtimecfg.Snapshot
 	if s.config.RuntimeSettings != nil {
 		runtimeUpdates = s.config.RuntimeSettings.Subscribe(s.ctx)
@@ -386,6 +393,26 @@ func (s *TcpTransport) channelHandler(controlChannel net.Conn) {
 			}
 			s.logger.Trace("heartbeat signal sent successfully")
 
+		case <-rttTicker.C:
+			if !pendingRTT.IsZero() {
+				if time.Since(pendingRTT) < 30*time.Second {
+					continue
+				}
+				missedRTTProbes++
+				pendingRTT = time.Time{}
+				if missedRTTProbes >= 3 {
+					s.logger.Warnf("control channel stalled: %d consecutive RTT probes unanswered", missedRTTProbes)
+					s.restartControlChannel(controlChannel)
+					return
+				}
+			}
+			pendingRTT = time.Now()
+			if err := utils.SendControlByteLocked(&s.controlWriteMu, controlChannel, utils.SG_RTT); err != nil {
+				s.logger.Errorf("failed to send RTT probe: %v", err)
+				s.restartControlChannel(controlChannel)
+				return
+			}
+
 		case message, ok := <-messageChan:
 			if !ok {
 				s.logger.Error("channel closed, likely due to an error in TCP read")
@@ -405,7 +432,10 @@ func (s *TcpTransport) channelHandler(controlChannel net.Conn) {
 				return
 
 			} else if message.Code == utils.SG_RTT {
-				if err := utils.SendControlByteLocked(&s.controlWriteMu, controlChannel, utils.SG_RTT); err != nil {
+				if !pendingRTT.IsZero() {
+					pendingRTT = time.Time{}
+					missedRTTProbes = 0
+				} else if err := utils.SendControlByteLocked(&s.controlWriteMu, controlChannel, utils.SG_RTT); err != nil {
 					s.logger.Errorf("failed to reply to RTT probe: %v", err)
 					s.restartControlChannel(controlChannel)
 					return
