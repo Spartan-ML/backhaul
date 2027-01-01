@@ -1,10 +1,16 @@
 package transport
 
 import (
+	"context"
+	"net"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/musix/backhaul/internal/runtimecfg"
 	"github.com/musix/backhaul/internal/utils"
+	"github.com/musix/backhaul/internal/web"
+	"github.com/sirupsen/logrus"
 )
 
 func TestTCPRTTAcknowledgementCode(t *testing.T) {
@@ -39,5 +45,59 @@ func TestControlHandshakeCapabilitiesRemainTransportSpecific(t *testing.T) {
 	}
 	if got := tcpControlHandshakeCapability(manager); got != utils.SG_RuntimeUpdateV4 {
 		t.Fatalf("modern TCP handshake capability = %d, want %d", got, utils.SG_RuntimeUpdateV4)
+	}
+}
+
+func TestTCPControlRTTNegotiationUsesDistinctAcknowledgements(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	serverConn, clientConn := net.Pipe()
+	logger := logrus.New()
+	logger.SetOutput(io.Discard)
+	server := &TcpTransport{
+		ctx:          ctx,
+		parentctx:    ctx,
+		config:       &TcpConfig{Heartbeat: time.Hour},
+		logger:       logger,
+		usageMonitor: web.NewDataStore("", ctx, "", false, "", logger),
+	}
+	server.setControlChannel(serverConn)
+
+	done := make(chan struct{})
+	go func() {
+		server.channelHandler(serverConn)
+		close(done)
+	}()
+
+	writeMu := &sync.Mutex{}
+	if err := utils.SendControlByteLocked(writeMu, clientConn, utils.SG_Ping); err != nil {
+		t.Fatalf("send RTT capability marker: %v", err)
+	}
+	_ = clientConn.SetReadDeadline(time.Now().Add(time.Second))
+	message, err := utils.ReceiveControlMessage(clientConn)
+	if err != nil {
+		t.Fatalf("receive RTT capability acknowledgement: %v", err)
+	}
+	if message.Code != utils.SG_Ping {
+		t.Fatalf("capability acknowledgement = %d, want %d", message.Code, utils.SG_Ping)
+	}
+
+	if err := utils.SendControlByteLocked(writeMu, clientConn, utils.SG_RTT); err != nil {
+		t.Fatalf("send RTT probe: %v", err)
+	}
+	message, err = utils.ReceiveControlMessage(clientConn)
+	if err != nil {
+		t.Fatalf("receive RTT probe acknowledgement: %v", err)
+	}
+	if message.Code != utils.SG_Ping {
+		t.Fatalf("RTT acknowledgement = %d, want %d", message.Code, utils.SG_Ping)
+	}
+
+	cancel()
+	_ = clientConn.Close()
+	_ = serverConn.Close()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("TCP control handler did not stop")
 	}
 }
