@@ -74,9 +74,9 @@ make_bundle() {
 remote_addr = "$endpoint"
 transport = "$transport"
 token_env = "BACKHAUL_TOKEN"
-tls_cert = "$ROOT/instances/$(basename "$d")/pki/client.crt"
-tls_key = "$ROOT/instances/$(basename "$d")/pki/client.key"
-tls_ca = "$ROOT/instances/$(basename "$d")/pki/ca.crt"
+tls_cert = "$ROOT/instances/__INSTANCE__/pki/client.crt"
+tls_key = "$ROOT/instances/__INSTANCE__/pki/client.key"
+tls_ca = "$ROOT/instances/__INSTANCE__/pki/ca.crt"
 tls_server_name = "$server_name"
 connection_pool = 8
 retry_interval = 3
@@ -172,6 +172,7 @@ PY
   tar -xzf "$tmp/bundle.tar.gz" -C "$d" --no-same-owner
   chmod 0700 "$d" "$d/pki"
   chmod 0600 "$d/environment" "$d/pki/client.key"
+  sed -i "s/__INSTANCE__/$name/g" "$d/config.toml"
   chmod 0644 "$d/config.toml" "$d/pki/ca.crt" "$d/pki/client.crt"
   rm -rf "$tmp"
   trap - RETURN
@@ -224,7 +225,13 @@ PY
   cp -a "$BIN" "$old"
   install -m 0755 "$tmp/backhaul" "$BIN.new"
   mv -f "$BIN.new" "$BIN"
-  systemctl restart 'backhaul@*.service' 2>/dev/null || true
+  for d in "$INSTANCES"/*; do
+    [[ -d "$d" ]] || continue
+    name="${d##*/}"
+    if systemctl is-active --quiet "backhaul@$name.service"; then
+      systemctl restart "backhaul@$name.service"
+    fi
+  done
   printf 'Updated Backhaul binary: '; "$BIN" -v
   rm -rf "$tmp"
 }
@@ -253,7 +260,11 @@ uninstall_all() {
   printf 'This removes Backhaul-managed instances, binary, manager and systemd unit. It does not modify UFW/nftables, 3x-ui, Xray, ACME or other certificates.\n'
   read -r -p "Type UNINSTALL to continue: " answer
   [[ "$answer" == UNINSTALL ]] || exit 0
-  systemctl disable --now 'backhaul@*.service' 2>/dev/null || true
+  for d in "$INSTANCES"/*; do
+    [[ -d "$d" ]] || continue
+    name="${d##*/}"
+    systemctl disable --now "backhaul@$name.service" 2>/dev/null || true
+  done
   rm -f "$UNIT"
   systemctl daemon-reload
   rm -f "$BIN" "$CTL"
@@ -284,7 +295,7 @@ cmd="${1:-help}"; shift || true
 case "$cmd" in
   add) add_instance ;;
   list) list_instances ;;
-  status) if [[ -n "${1:-}" ]]; then systemctl status "backhaul@$1.service" --no-pager; else systemctl --no-pager --type=service --state=running 'backhaul@*.service' || true; list_instances; fi ;;
+  status) if [[ -n "${1:-}" ]]; then valid_name "$1" || fail "Invalid instance name."; systemctl status "backhaul@$1.service" --no-pager; else list_instances; fi ;;
   start|stop|restart|logs) need_root; [[ -n "${1:-}" ]] || fail "Usage: backhaulctl $cmd <name>"; valid_name "$1" || fail "Invalid instance name."; case "$cmd" in logs) journalctl -u "backhaul@$1.service" -f ;; *) systemctl "$cmd" "backhaul@$1.service" ;; esac ;;
   remove) remove_instance "${1:-}" ;;
   update) update_binary ;;
