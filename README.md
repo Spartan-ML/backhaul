@@ -66,25 +66,68 @@ Keep `pki/ca.key` offline. Provision the server with `server.crt`, `server.key`,
 
 ## Installation
 
-1. **Download** the latest release from the [GitHub releases page](https://github.com/Spartan-ML/backhaul/releases).
-2. **Extract** the archive (adjust the `filename` if needed):  
+### One-command installer (Linux with systemd)
 
-   ```bash
-   tar -xzf backhaul_linux_amd64.tar.gz
-   ``` 
-3. **Run** the executable:  
+On a supported Linux VPS (amd64 or arm64), run:
 
-   ```bash
-   ./backhaul
-   ```
-4. You can also build from source if preferred:  
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/Spartan-ML/backhaul/main/install.sh)
+```
 
-   ```bash
-   git clone https://github.com/Spartan-ML/backhaul.git
-   cd backhaul
-   go build
-   ./backhaul
-   ```
+The installer downloads the latest GitHub release, verifies its SHA-256 checksum, installs the shared binary and the `backhaulctl` manager, and registers a systemd template service. It requires root privileges, systemd, curl, Python 3, tar, and sha256sum. The installer does not configure or reset a firewall and does not modify existing TLS certificates, ACME data, 3x-ui, or Xray.
+
+> The one-line command requires this GitHub repository to be public. If the repository is private, GitHub's unauthenticated raw-file and release endpoints cannot be used by this command.
+
+### Create a server and enroll a client
+
+Run `backhaulctl add` on the server VPS and select the `server` role. The manager asks for the certificate hostname/IP, bind address, transport, public client endpoint, and optional forwarded port mappings. It creates a separate CA and server identity under that instance's directory, creates a strong shared token, and prints a Base64 client-enrollment bundle.
+
+Copy the complete single-line bundle to the client VPS using a secure channel. Install Backhaul there using the same installer, run `backhaulctl add`, select `client`, and paste the bundle when prompted. The client bundle contains the client certificate/private key, public CA certificate, token, and client configuration. It does **not** contain the CA private key or server private key. Base64 is encoding, not encryption; treat the bundle as a secret.
+
+Each instance has its own directory under `/etc/backhaul/instances/<name>/` and runs as `backhaul@<name>.service`. The manager uses dedicated Backhaul paths and does not replace system-wide certificates.
+
+### Instance management
+
+```bash
+backhaulctl list
+backhaulctl status
+backhaulctl status primary
+backhaulctl start primary
+backhaulctl stop primary
+backhaulctl restart primary
+backhaulctl logs primary
+backhaulctl remove primary
+backhaulctl update
+backhaulctl backup
+backhaulctl doctor
+```
+
+- `add`: interactively create a server instance or enroll a client instance.
+- `remove <name>`: stop and remove only the named instance.
+- `update`: download the latest release, verify its checksum, replace the shared binary, and restart currently active Backhaul instances.
+- `backup`: create a protected archive of instance configurations and credentials. Keep backups private; they contain private keys and tokens.
+- `doctor`: show local service, instance, and listening-socket information without changing the system.
+- `uninstall`: after an explicit confirmation, remove Backhaul-managed instances, binary, manager, and systemd unit. It does not modify firewall rules, 3x-ui, Xray, ACME, or unrelated certificates.
+
+The manager does not automatically open ports or change UFW/nftables rules. Configure the required TCP or UDP control port and forwarded listener ports in your provider firewall and host firewall as appropriate. Review `SECURITY.md` before exposing any forwarded services.
+
+### Manual installation
+
+For manual operation without the manager, download the appropriate archive from the [GitHub releases page](https://github.com/Spartan-ML/backhaul/releases), verify it against `checksums.txt`, extract it, and run the binary with a configuration file:
+
+```bash
+tar -xzf backhaul_linux_amd64.tar.gz
+./backhaul -c config.toml
+```
+
+You can also build from source:
+
+```bash
+git clone https://github.com/Spartan-ML/backhaul.git
+cd backhaul
+go build
+./backhaul -c config.toml
+```
 
 ## Development
 
