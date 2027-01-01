@@ -44,7 +44,7 @@ PY
 )
 [[ ${#metadata[@]} -eq 3 && -n "${metadata[0]}" ]] || fail "Latest release metadata is invalid."
 tag="${metadata[0]}"
-[[ "$tag" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] || fail "Latest release has an invalid version tag: $tag"
+[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] || fail "Latest release has an invalid version tag: $tag"
 [[ -n "${metadata[1]}" && -n "${metadata[2]}" ]] || fail "Release $tag is missing $asset or checksums.txt."
 RAW_BASE="https://raw.githubusercontent.com/$REPO/$tag"
 
@@ -52,7 +52,7 @@ curl --fail --silent --show-error --location "${metadata[1]}" -o "$TMP/$asset"
 curl --fail --silent --show-error --location "${metadata[2]}" -o "$TMP/checksums.txt"
 (
   cd "$TMP"
-  grep -E "[[:space:]]${asset//./\\\\.}$" checksums.txt | sha256sum --check --status
+  grep -F "  $asset" checksums.txt | sha256sum --check --status
 ) || fail "Release checksum verification failed."
 
 mkdir -p /usr/local/bin /usr/local/sbin "$LIB" /etc/backhaul/instances /etc/backhaul/backups
