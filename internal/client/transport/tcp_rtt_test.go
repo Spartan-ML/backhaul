@@ -9,10 +9,10 @@ import (
 
 func TestPeerCapabilitiesFromHandshake(t *testing.T) {
 	tests := []struct {
-		name             string
-		code             byte
-		wantVersion      int
-		wantRTTAck       bool
+		name        string
+		code        byte
+		wantVersion int
+		wantRTTAck  bool
 	}{
 		{name: "RTT acknowledgement protocol v4", code: utils.SG_RuntimeUpdateV4, wantVersion: runtimecfg.PeerProtocolVersionV3, wantRTTAck: true},
 		{name: "runtime protocol v3 legacy RTT", code: utils.SG_RuntimeUpdateV3, wantVersion: runtimecfg.PeerProtocolVersionV3},
