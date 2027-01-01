@@ -247,7 +247,7 @@ func (s *TcpTransport) channelHandshake() net.Conn {
 				_ = conn.Close()
 				continue
 			}
-			if err := utils.SendBinaryTransportString(conn, s.config.Token, controlHandshakeCapability(s.config.RuntimeSettings)); err != nil {
+			if err := utils.SendBinaryTransportString(conn, s.config.Token, tcpControlHandshakeCapability(s.config.RuntimeSettings)); err != nil {
 				s.logger.Errorf("failed to complete control-channel handshake: %v", err)
 				stopConnClose()
 				_ = conn.Close()
