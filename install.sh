@@ -9,7 +9,7 @@ UNIT="/etc/systemd/system/backhaul@.service"
 TMP=""
 RAW_BASE=""
 
-fail() { printf 'Error: %s\\n' "$*" >&2; exit 1; }
+fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 cleanup() { [[ -z "${TMP:-}" ]] || rm -rf -- "$TMP"; }
 trap cleanup EXIT
 
@@ -30,7 +30,7 @@ esac
 
 TMP="$(mktemp -d)"
 api="$TMP/release.json"
-printf 'Fetching latest Backhaul release metadata...\\n'
+printf 'Fetching latest Backhaul release metadata...\n'
 curl --fail --silent --show-error --location "https://api.github.com/repos/$REPO/releases/latest" -o "$api" || fail "Cannot access the GitHub release API. If the repository is private, make it public before using this installer."
 
 readarray -t metadata < <(python3 - "$api" "$asset" <<'PY'
@@ -93,8 +93,8 @@ UNITFILE
 
 chmod 0644 "$UNIT"
 systemctl daemon-reload
-printf '\\nBackhaul %s installed: ' "$tag"
+printf '\nBackhaul %s installed: ' "$tag"
 "$BIN" -v
-printf 'Manager: backhaulctl\\n'
-printf 'Create your first tunnel: backhaulctl add\\n'
-printf 'Documentation: https://github.com/%s#installation\\n' "$REPO"
+printf 'Manager: backhaulctl\n'
+printf 'Create your first tunnel: backhaulctl add\n'
+printf 'Documentation: https://github.com/%s#installation\n' "$REPO"
