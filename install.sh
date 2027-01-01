@@ -18,6 +18,7 @@ command -v systemctl >/dev/null || fail "systemd is required."
 command -v curl >/dev/null || fail "curl is required."
 command -v python3 >/dev/null || fail "python3 is required."
 command -v sha256sum >/dev/null || fail "sha256sum is required."
+command -v openssl >/dev/null || fail "openssl is required for certificate provisioning."
 command -v tar >/dev/null || fail "tar is required."
 
 arch="$(uname -m)"
@@ -53,8 +54,8 @@ curl --fail --silent --show-error --location "${urls[1]}" -o "$TMP/checksums.txt
 mkdir -p /usr/local/bin /usr/local/sbin "$LIB" /etc/backhaul/instances /etc/backhaul/backups
 tar -xzf "$TMP/$asset" -C "$TMP"
 [[ -f "$TMP/backhaul" ]] || fail "Release archive does not contain the backhaul executable."
-install -m 0755 "$TMP/backhaul" "$TMP/backhaul.new"
-mv -f "$TMP/backhaul.new" "$BIN"
+install -m 0755 "$TMP/backhaul" "$BIN.new"
+mv -f "$BIN.new" "$BIN"
 
 curl --fail --silent --show-error --location "$RAW_BASE/scripts/backhaulctl.sh" -o "$TMP/backhaulctl"
 curl --fail --silent --show-error --location "$RAW_BASE/scripts/generate-pki.sh" -o "$TMP/generate-pki.sh"
