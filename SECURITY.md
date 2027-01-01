@@ -14,7 +14,7 @@ This protects traffic between the two Backhaul peers and authenticates both peer
 
 ## Create the private CA and peer certificates
 
-Run the generator on a trusted administration machine:
+For manual provisioning, run the generator on a trusted administration machine. The managed installer instead generates the CA on the Backhaul server and keeps the CA private key in that instance's protected PKI directory:
 
 ```bash
 ./scripts/generate-pki.sh ./pki tunnel.example.net
