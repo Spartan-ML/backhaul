@@ -33,6 +33,15 @@ choose_transport() {
   case "$value" in tcp|tcpmux|ws|wss|wsmux|wssmux|udp) ;; *) fail "Unsupported transport: $value" ;; esac
   printf '%s' "$value"
 }
+check_control_port() {
+  local bind="$1" transport="$2" port="${1##*:}" proto="tcp"
+  [[ "$transport" == "udp" ]] && proto="udp"
+  if command -v ss >/dev/null 2>&1; then
+    if ss -H -ln "$proto" 2>/dev/null | awk -v suffix=":$port" '$4 ~ (suffix "$") { found=1 } END { exit !found }'; then
+      fail "The $proto control port $port is already in use. Choose another port."
+    fi
+  fi
+}
 write_runtime() {
   cat >> "$1" <<'RUNTIME'
 
@@ -98,13 +107,16 @@ EOF
   rm -f "$d/client-enrollment.tar.gz"
 }
 add_server() {
-  local name="$1" d host bind transport endpoint port token mappings mapping q first=1
+  local name="$1" d host bind transport endpoint endpoint_default token mappings mapping
   prompt host "Public DNS name or IP (certificate identity)"
   [[ -n "$host" ]] || fail "A public hostname/IP is required."
   prompt bind "Server bind address" "0.0.0.0:3080"
   [[ "$bind" =~ ^[^[:space:]]+:[0-9]{1,5}$ ]] || fail "Bind address must be host:port."
   transport="$(choose_transport)"
-  prompt endpoint "Client connection endpoint (public-host:port)" "$host:${bind##*:}"
+  check_control_port "$bind" "$transport"
+  endpoint_default="$host:${bind##*:}"
+  [[ "$host" == *:* ]] && endpoint_default="[$host]:${bind##*:}"
+  prompt endpoint "Client connection endpoint (public-host:port)" "$endpoint_default"
   [[ "$endpoint" =~ ^[^[:space:]]+:[0-9]{1,5}$ ]] || fail "Endpoint must be host:port."
   prompt mappings "Forwarded listener mappings, comma-separated (blank for none)" ""
   token="$(openssl rand -hex 48)"
