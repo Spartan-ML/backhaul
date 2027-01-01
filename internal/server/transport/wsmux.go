@@ -39,6 +39,7 @@ type WsMuxTransport struct {
 	localChannel       chan LocalTCPConn
 	reqNewConnChan     chan struct{}
 	controlMu          sync.RWMutex
+	statusMu           sync.Mutex
 	controlWriteMu     sync.Mutex
 	controlChannel     *websocket.Conn
 	usageMonitor       *web.Usage
@@ -118,6 +119,13 @@ func (s *WsMuxTransport) getControlChannel() *websocket.Conn {
 	return s.controlChannel
 }
 
+func (s *WsMuxTransport) setTunnelStatus(status string) {
+	s.statusMu.Lock()
+	defer s.statusMu.Unlock()
+	s.config.TunnelStatus = status
+	s.usageMonitor.SetTunnelStatus(status)
+}
+
 func (s *WsMuxTransport) launch(task func()) bool {
 	s.launchMu.Lock()
 	if s.stopping {
@@ -153,9 +161,9 @@ func (s *WsMuxTransport) Start() {
 		s.sessionCounter = 0
 		s.controlWorkersOnce = sync.Once{}
 		s.setControlChannel(nil)
-		s.config.TunnelStatus = fmt.Sprintf("Disconnected (%s)", "WSMUX")
-		s.usageMonitor.SetTunnelStatus(fmt.Sprintf("Disconnected (%s)", "WSMUX"))
-		s.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", s.config.WebPort), cycleCtx, s.config.SnifferLog, s.config.Sniffer, s.config.TunnelStatus, s.logger)
+		disconnectedStatus := fmt.Sprintf("Disconnected (%s)", "WSMUX")
+		s.setTunnelStatus(disconnectedStatus)
+		s.usageMonitor = web.NewDataStore(fmt.Sprintf("127.0.0.1:%v", s.config.WebPort), cycleCtx, s.config.SnifferLog, s.config.Sniffer, disconnectedStatus, s.logger)
 		if s.config.WebPort > 0 || s.config.Sniffer {
 			s.launch(s.usageMonitor.Monitor)
 		}
@@ -223,8 +231,7 @@ func (s *WsMuxTransport) restartControlChannel(expected *websocket.Conn) {
 	}
 	s.controlChannel = nil
 	s.controlMu.Unlock()
-	s.config.TunnelStatus = fmt.Sprintf("Disconnected (%s)", "WSMUX")
-	s.usageMonitor.SetTunnelStatus(s.config.TunnelStatus)
+	s.setTunnelStatus(fmt.Sprintf("Disconnected (%s)", "WSMUX"))
 	_ = expected.Close()
 	s.logger.Warn("control channel lost; awaiting replacement without restarting tunnel listeners")
 }
@@ -447,8 +454,7 @@ func (s *WsMuxTransport) tunnelListener() {
 					}
 				})
 
-				s.config.TunnelStatus = fmt.Sprintf("Connected (%s)", s.config.Mode)
-				s.usageMonitor.SetTunnelStatus(fmt.Sprintf("Connected (%s)", s.config.Mode))
+				s.setTunnelStatus(fmt.Sprintf("Connected (%s)", s.config.Mode))
 
 			} else if strings.HasPrefix(r.URL.Path, "/tunnel") {
 				session, err := smux.Client(conn.NetConn(), s.smuxConfig)
